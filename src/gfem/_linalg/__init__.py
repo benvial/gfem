@@ -149,7 +149,9 @@ DIRECT_BYTES_PER_UNKNOWN = 48 * 2**10
 #: Bytes per unknown of the p-multigrid by order, its direct set's
 #: higher-order DOFs aside: the operator and its symmetric copy, the
 #: vertex-star factors, the Whitney factor and the Krylov vectors, at or
-#: above every measured peak at order 2 (`pmg_estimate`).
+#: above every measured peak at order 2 (`pmg_estimate`). A gauged solve takes
+#: twice that: its measured peaks are 2.4-2.7 times the ungauged ones (11.4 and
+#: 21.6 KiB per unknown), which keeps the margin the ungauged constant has.
 PMG_BYTES_PER_UNKNOWN = {2: 8 * 2**10, 3: 16 * 2**10}
 
 
@@ -163,11 +165,17 @@ class PmgInputs(NamedTuple):
         count: Counts the direct set from the mesh
             (`gfem._linalg.pmg.direct_set_count`); called only where direct
             does not fit.
+        gauged: Whether the solve runs through the tree-cotree gauge, whose
+            p-multigrid takes twice the bytes per unknown.
+        may_ungauge: Whether a gauged solve that does not fit may run
+            ungauged where that fits (``gauge="auto"``).
     """
 
     order: int
     limit: int
     count: Callable[[], DirectSetCount]
+    gauged: bool = False
+    may_ungauge: bool = False
 
 
 class AutoChoice(NamedTuple):
@@ -180,6 +188,8 @@ class AutoChoice(NamedTuple):
         pmg_estimate: The p-multigrid's estimate, in bytes, where the rule
             weighed it; else ``None``.
         direct_set: The direct set's DOFs it counted; else ``None``.
+        ungauged: Whether ``"pmg_gmres"`` is chosen to run ungauged: only the
+            ungauged estimate fits (`PmgInputs.may_ungauge`).
     """
 
     kind: Kind
@@ -187,6 +197,7 @@ class AutoChoice(NamedTuple):
     estimate: int
     pmg_estimate: int | None = None
     direct_set: int | None = None
+    ungauged: bool = False
 
 
 def auto_linear_solver(
@@ -232,22 +243,35 @@ def auto_linear_solver(
     if pmg is not None:
         count = pmg.count()
         direct = count.direct
-        pmg_bytes = pmg_estimate(
-            unknowns,
-            direct=direct,
-            whitney=count.whitney,
-            order=pmg.order,
-            in_flight=in_flight,
-            general=general,
-        )
+        sizes: dict[str, Any] = {
+            "unknowns": unknowns,
+            "direct": direct,
+            "whitney": count.whitney,
+            "order": pmg.order,
+            "in_flight": in_flight,
+            "general": general,
+        }
+        pmg_bytes = pmg_estimate(**sizes, gauged=pmg.gauged)
         below = pmg_bytes <= pmg.limit
         why += (
-            f"; p-multigrid est. {pmg_bytes / gib:.1f} GiB (direct set "
+            f"; {'gauged ' if pmg.gauged else ''}p-multigrid est. "
+            f"{pmg_bytes / gib:.1f} GiB (direct set "
             f"{100 * direct / max(unknowns, 1):.1f} %) {'<=' if below else '>'} "
             f"{pmg.limit / gib:.3g} GiB memory"
         )
         if below:
             return AutoChoice("pmg_gmres", why, estimate, pmg_bytes, direct)
+        if pmg.gauged and pmg.may_ungauge:
+            plain = pmg_estimate(**sizes)
+            if plain <= pmg.limit:
+                why += (
+                    "; the gauge's memory does not fit beside pmg_gmres, ungauged "
+                    f"p-multigrid est. {plain / gib:.1f} GiB <= "
+                    f"{pmg.limit / gib:.3g} GiB memory"
+                )
+                return AutoChoice(
+                    "pmg_gmres", why, estimate, plain, direct, ungauged=True
+                )
     if reason is not None:
         why += f"; {reason}"
     return AutoChoice(default, why, estimate, pmg_bytes, direct)
@@ -261,6 +285,7 @@ def pmg_estimate(
     order: int,
     in_flight: int,
     general: bool = False,
+    gauged: bool = False,
 ) -> int:
     r"""Bytes of ``in_flight`` p-multigrid solves of ``unknowns``.
 
@@ -270,9 +295,11 @@ def pmg_estimate(
     direct factor. A ``general`` operator (a Bloch phase) takes $1.5\,c_p$,
     its smoother's dense block inverses over the band factors (1.5-1.7 times
     their bytes, measured), and $2\,c_d$, the LU of its direct level
-    (`direct_estimate`).
+    (`direct_estimate`). A ``gauged`` solve (the tree-cotree gauge) takes
+    $2 c_p$: the gauge space's operator, its scaled copies and the smoother's
+    larger symmetric copy.
     """
-    per_unknown = PMG_BYTES_PER_UNKNOWN[order]
+    per_unknown = PMG_BYTES_PER_UNKNOWN[order] * (2 if gauged else 1)
     higher = DIRECT_BYTES_PER_UNKNOWN * (direct - whitney)
     if general:
         per_unknown = per_unknown * 3 // 2

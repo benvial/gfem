@@ -322,8 +322,8 @@ class SystemOperator:
                 system's adjoint solves refactorize one base from the plan
                 pool where they can (`_adjoint_system`).
             gauge: The tree-cotree gauge basis of ``operator``'s space, to
-                solve through it: a serial CPU direct solve of a
-                complex symmetric operator, decided by the driven rule;
+                solve through it: a serial CPU direct or ``pmg_gmres`` solve of
+                a complex symmetric operator, decided by the driven rule;
                 ``None`` solves ungauged.
         """
         if surfaces:
@@ -372,7 +372,10 @@ class SystemOperator:
         if self._gauge is None:
             return pieces
         kinds = [piece.kind for piece in operator.pieces]
-        return GaugedPieces(pieces, self._gauge, kinds)
+        # only the refinement step after a direct solve reads the V pieces
+        return GaugedPieces(
+            pieces, self._gauge, kinds, keep_pieces=linear.kind == "direct"
+        )
 
     def sweep(
         self,
@@ -695,7 +698,12 @@ class SystemOperator:
                 self._gauge,
                 pieces.scaling(self._weights(omega)),
                 ndof=self.operator.space.ndof,
-                residual=functools.partial(pieces.residual, self._weights(omega)),
+                # GMRES converged in the field norm: no step after it
+                residual=(
+                    functools.partial(pieces.residual, self._weights(omega))
+                    if self._linear.kind == "direct"
+                    else None
+                ),
                 borrow=borrow,
             )
         if not self.corrected:

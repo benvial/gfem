@@ -587,6 +587,7 @@ ports, whose S has a closed form far below the mesh's low-frequency floor
 | Gauged direct solve at 10 kHz, 1 MHz and 100 MHz | ABCD closed form of the line | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
 | Same solve with `gauge="none"` at 10 kHz | Off from the closed form (the gauge is needed) | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
 | Adjoint gradient of $S_{11}$ in the permittivity at 10 kHz | Derivative of the closed form | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
+| Gauged `pmg_gmres` at $k_0 h_\mathrm{min}$ from $10^{-2}$ to $10^{-8}$: field, S, gradient and a sweep with preconditioner reuse | Gauged direct solve and the closed form, within 10 times the GMRES tolerance | {gfem-test}`tests/unit/test_gauge_pmg.py` | Every change |
 | Adaptive sweep through the gauge | Closed form below the floor; uniform gauged sweep above | {gfem-test}`tests/unit/test_gauge_adaptive.py` | Every change |
 | Gauge basis | Tree-cotree construction | {gfem-test}`tests/unit/test_gauge_basis.py` | Every change |
 

@@ -160,7 +160,7 @@ from gfem._engine.floquet_ports import (
     check_excitable,
     floquet_piece,
 )
-from gfem._engine.gauge import GaugeChoice, resolve_gauge
+from gfem._engine.gauge import GaugeChoice, _gauge_cutoff, resolve_gauge
 from gfem._engine.incident import (
     check_contact,
     check_incident_model,
@@ -5650,22 +5650,44 @@ def _auto_inputs(
         "in_flight": min(workers, len(problem.frequency)),
         "general": problem.wave_vector is not None,
         "budget": default_retain_memory(),
-        "pmg": _pmg_inputs(model, options),
+        "pmg": _pmg_inputs(model, problem, options),
     }
 
 
-def _pmg_inputs(model: Model, options: SolverOptions) -> PmgInputs | None:
-    """The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
+def _pmg_inputs(
+    model: Model, problem: Driven, options: SolverOptions
+) -> PmgInputs | None:
+    r"""The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
 
-    ``pmg_gmres`` solves order 2 and 3 and an ungauged solve
-    (``gauge="tree_cotree"`` needs ``direct``); periodic pairs, a Bloch wave
-    vector and Floquet ports are in its scope. The direct set is counted on
-    first call, once.
+    ``pmg_gmres`` solves order 2 and 3; periodic pairs, a Bloch wave vector and
+    Floquet ports are in its scope (and out of the gauge's). Its estimate is
+    the gauged one where the solve is to be gauged: ``gauge="tree_cotree"``,
+    or ``"auto"`` in the gauge's scope with :math:`k_0 h_{\min}` at the lowest
+    frequency below the cutoff or unknown (a traced frequency). ``"auto"`` may
+    run the p-multigrid ungauged where only that fits. The direct set is
+    counted on first call, once.
     """
-    if options.order not in PMG_BYTES_PER_UNKNOWN or options.gauge == "tree_cotree":
+    if options.order not in PMG_BYTES_PER_UNKNOWN:
         return None
     count = functools.cache(functools.partial(_direct_set, model, options.order))
-    return PmgInputs(options.order, memory_limit(), count)
+    gauged = options.gauge == "tree_cotree"
+    if options.gauge == "auto":
+        in_scope = (
+            problem.wave_vector is None
+            and not _floquet.floquet_ports_in(model.ports)
+            and not any(isinstance(b, Periodic) for b in model.boundaries)
+        )
+        k0h = _k0h_low(model, problem, options)
+        gauged = in_scope and (
+            k0h is None or k0h < _gauge_cutoff(options.gauge_tolerance)
+        )
+    return PmgInputs(
+        options.order,
+        memory_limit(),
+        count,
+        gauged=gauged,
+        may_ungauge=options.gauge == "auto",
+    )
 
 
 def _direct_set(model: Model, order: int) -> DirectSetCount:
@@ -5731,11 +5753,24 @@ def _resolve(
     )
     if gauge is not None:
         return linear, gauge
-    auto_reason = None
+    auto_reason = memory = None
     if inputs and linear.kind != "direct":
-        auto_reason = auto_linear_solver(DEFAULT_SOLVER, **inputs).reason
+        picked = auto_linear_solver(DEFAULT_SOLVER, **inputs)
+        auto_reason = picked.reason
+        # the p-multigrid chosen to run ungauged: the gauge's memory did not fit
+        memory = (
+            "the gauge's memory does not fit beside pmg_gmres"
+            if picked.ungauged
+            else None
+        )
     choice = _resolve_gauge(
-        model, problem, options, comm=comm, kind=linear.kind, auto_reason=auto_reason
+        model,
+        problem,
+        options,
+        comm=comm,
+        kind=linear.kind,
+        auto_reason=auto_reason,
+        memory=memory,
     )
     return linear, choice
 
@@ -5786,6 +5821,7 @@ def _resolve_gauge(
     comm: Any,
     kind: str,
     auto_reason: str | None = None,
+    memory: str | None = None,
 ) -> GaugeChoice:
     """``options.gauge`` resolved for a ``kind`` solve (`resolve_gauge`), logged.
 
@@ -5804,6 +5840,7 @@ def _resolve_gauge(
         floquet=bool(_floquet.floquet_ports_in(model.ports)),
         k0h_low=_k0h_low(model, problem, options),
         tolerance=options.gauge_tolerance,
+        memory=memory,
     )
     if not _provisional(problem, options, choice):
         report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)

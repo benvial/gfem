@@ -33,7 +33,8 @@ gauged pattern :math:`|T|^\mathsf{T} |P| \, |T|`, :math:`P` the element graph
 of :math:`V`; the gauge template is a complex NGSolve matrix on :math:`Y`
 whose free CSR is that pattern, in its order.
 
-Not for periodic pairs, Bloch wave vectors or ranks: `resolve_gauge` decides
+Not for periodic pairs, Bloch wave vectors or ranks, and only for the
+``direct`` and ``pmg_gmres`` linear solvers: `resolve_gauge` decides
 whether a driven solve runs through the gauge (``SolverOptions.gauge``).
 """
 
@@ -830,12 +831,13 @@ def resolve_gauge(
     floquet: bool = False,
     k0h_low: float | None = None,
     tolerance: float = 1e-6,
+    memory: str | None = None,
 ) -> GaugeChoice:
     r"""Resolve ``SolverOptions.gauge`` for one driven solve.
 
     The gauge applies to a solve whose linear solver resolved to
-    ``"direct"`` on the CPU in one process, for a model with no periodic
-    pair, Bloch wave vector or Floquet port. ``"auto"`` gauges such a solve
+    ``"direct"`` or ``"pmg_gmres"`` on the CPU in one process, for a model with
+    no periodic pair, Bloch wave vector or Floquet port. ``"auto"`` gauges such a solve
     where :math:`k_0 h_{\min}` at its lowest frequency is below
     the cutoff of ``tolerance`` (or unknown; `_gauge_cutoff`) and runs every
     other one ungauged;
@@ -859,6 +861,10 @@ def resolve_gauge(
             concrete frequencies); only ``"auto"`` reads it.
         tolerance: ``SolverOptions.gauge_tolerance``, the S error ``"auto"``
             accepts from the ungauged solve; only ``"auto"`` reads it.
+        memory: Why the gauge's memory does not fit beside ``pmg_gmres``
+            (``linear_solver="auto"`` chose the p-multigrid to run ungauged,
+            `gfem._linalg.AutoChoice.ungauged`), or ``None``; only ``"auto"``
+            reads it, and runs ungauged for it.
 
     Raises:
         gfem.DistributedUnsupportedError: ``"tree_cotree"`` across ranks.
@@ -898,6 +904,13 @@ def resolve_gauge(
                 f"lowest frequency, at or above gauge='auto''s cutoff of "
                 f"{text}): gauge='tree_cotree' keeps these digits.",
             )
+        if gauge == "auto" and memory is not None:
+            return GaugeChoice(
+                on=False,
+                reason=memory,
+                clause=f"The solve is ungauged ({memory}): gauge='tree_cotree' or "
+                "linear_solver='direct' keeps these digits.",
+            )
         return GaugeChoice(on=True)
     reason, remedy = out
     if remedy is None:
@@ -924,10 +937,10 @@ def _out_of_scope(
     with a periodic pair).
     """
     solver: tuple[str, str | None] | None = None
-    if kind in KRYLOV_KINDS:
+    if kind == "bddc_gmres":
         chose = f"'auto' chose {kind!r}" if linear_solver == "auto" else repr(kind)
-        solver = f"linear_solver={chose}", "linear_solver='direct'"
-    elif kind != "direct":
+        solver = f"linear_solver={chose}", "linear_solver='direct' or 'pmg_gmres'"
+    elif kind not in ("direct", "pmg_gmres"):
         solver = f"linear_solver={kind!r}", None
     model = next(
         (
@@ -993,14 +1006,14 @@ def _refusal(
         if linear_solver == "auto" and kind in KRYLOV_KINDS:
             numbers = "" if auto_reason is None else f" ({auto_reason})"
             return (
-                "gauge='tree_cotree' needs the direct solver, but "
-                f"linear_solver='auto' chose {kind!r}{numbers}. Set "
-                "linear_solver='direct' to lift that memory guard, "
+                "gauge='tree_cotree' needs linear_solver='direct' or 'pmg_gmres', "
+                f"but linear_solver='auto' chose {kind!r}{numbers}. Set "
+                "linear_solver='direct' or 'pmg_gmres' to lift that memory guard, "
                 f"{_OR_AUTO}."
             )
         return (
-            f"gauge='tree_cotree' needs linear_solver='direct', not {kind!r}. Use "
-            f"linear_solver='direct', {_OR_AUTO}."
+            "gauge='tree_cotree' needs linear_solver='direct' or 'pmg_gmres', "
+            f"not {kind!r}. Use linear_solver='direct' or 'pmg_gmres', {_OR_AUTO}."
         )
     return (
         f"gauge='tree_cotree' does not take {reason} in this version of gfem. "

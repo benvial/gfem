@@ -120,7 +120,7 @@ Tree-cotree gauge
   A change of basis for a driven solve's unknowns that writes gradients
   $\nabla \phi$ as node potentials along a spanning tree, so a direct
   solve keeps its digits at low frequency ($k_0 h_\mathrm{min} < 10^{-6}$).
-  Default for one-process CPU direct solves whose lowest
+  Default for one-process CPU direct and `pmg_gmres` solves whose lowest
   $k_0 h_\mathrm{min}$ is below $10^{-5}$ (`SolverOptions.gauge`,
   `SolverOptions.gauge_tolerance`).
   See {doc}`recipes/solve-a-device`.

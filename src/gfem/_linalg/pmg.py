@@ -576,24 +576,37 @@ class PmgHandle(KrylovHandle):
         )
 
     def _set_up(self, form: ngs.BilinearForm) -> VCycle:
-        """Assemble ``form``, then build the V-cycle on its matrix."""
+        """Assemble ``form``, then build the V-cycle on its matrix.
+
+        A form with a ``multigrid`` method (the gauged piece sum's,
+        `gfem._linalg.gauge.GaugedForm`) gives the level structure itself, on
+        the gauge space: the V-cycle is otherwise the same.
+        """
         with _timing.phase("assemble"):
             form.Assemble()
         space = form.space
         is_complex = bool(space.is_complex)
         cells = mesh_cells(space.mesh) if self._cells is None else self._cells()
-        direct = direct_set(space, *cells[:4], pairs=cells.pairs)
-        symmetric = None
-        if equals_its_transpose(self.symmetry, is_complex=is_complex):
-            symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
-            for integrator in form.integrators:
-                symmetric += integrator
-            symmetric.Assemble()
-        free = free_mask(self._freedofs, int(space.ndof))
+        form_symmetric = equals_its_transpose(self.symmetry, is_complex=is_complex)
+        multigrid = getattr(form, "multigrid", None)
+        if multigrid is not None:
+            direct, blocks, symmetric, free = multigrid(cells, symmetric=form_symmetric)
+        else:
+            direct = direct_set(space, *cells[:4], pairs=cells.pairs)
+            symmetric = None
+            if form_symmetric:
+                symmetric = ngs.BilinearForm(
+                    space, symmetric=True, symmetric_storage=True
+                )
+                for integrator in form.integrators:
+                    symmetric += integrator
+                symmetric.Assemble()
+            free = free_mask(self._freedofs, int(space.ndof))
+            blocks = vertex_stars(space, free, cells.pairs)
         cycle = VCycle(
             form,
             symmetric,
-            vertex_stars(space, free, cells.pairs),
+            blocks,
             direct,
             self.symmetry,
             is_complex=is_complex,

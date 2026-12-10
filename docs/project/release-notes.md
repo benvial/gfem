@@ -14,6 +14,8 @@ Direct solves:
 
 - **`gfem[rslab]`.** `pip install "gfem[rslab]"` gives a faster CPU direct solver, rslab (MIT, Linux, macOS, Windows), for `linear_solver="direct"` and the 2D port mode solve where MKL is absent; it is picked automatically ({doc}`../get-started`, {doc}`licence`).
 
+- **Gauge on `pmg_gmres`.** `gauge="tree_cotree"` (and `"auto"` below its cutoff) now applies to `linear_solver="pmg_gmres"`: the p-multigrid is built on the gauged system and GMRES stops in the field norm, so S, fields and gradients keep the gauged direct solve's digits at low frequency. `linear_solver="auto"` weighs twice the memory for a gauged p-multigrid and `gauge="auto"` falls back to an ungauged one where only that fits ({doc}`../recipes/large-driven-model`).
+
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).

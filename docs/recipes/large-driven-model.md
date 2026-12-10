@@ -116,9 +116,15 @@ How gfem itself is checked: {doc}`../verification`.
 - **No GPU and no 2D model.**
 - **Driven problems only**: eigenmode, electrostatic, thermal and DC
   conduction problems raise and name their own default.
-- **Not gauged**: below the low-frequency floor it warns like every ungauged
-  solve ({py:obj}`gfem.LowFrequencyWarning`), and `gauge="tree_cotree"`
-  raises.
+- **The gauge costs memory**: with `gauge="tree_cotree"`, and with
+  `gauge="auto"` below the cutoff, the {term}`tree-cotree gauge` runs on the
+  p-multigrid and keeps S, the field and gradients within the tolerance of the
+  gauged direct solve down to $k_0 h_\mathrm{min} = 10^{-8}$, where the
+  ungauged V-cycle loses the field. The gauge space's operator and the smoother's
+  copy double the per-unknown bytes (`"auto"` weighs twice as much), and
+  an `"auto"` gauge runs ungauged, and says so in the log, where only the
+  ungauged solve fits. One process; `"bddc_gmres"`, periodic pairs, Bloch wave
+  vectors, Floquet ports and MPI ranks are not gauged.
 - **Optimization loops**: each design builds the solver again, starting its
   iterations from the previous design's solution.
 - **Reuse across a sweep**: a reused BDDC or p-multigrid preconditioner is set

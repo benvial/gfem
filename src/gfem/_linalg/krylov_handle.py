@@ -52,7 +52,7 @@ from gfem import _timing
 from gfem._linalg import Operator, Symmetry
 from gfem._linalg.base import NgsHandle, host_bytes, local_matrix
 from gfem._linalg.cg import Cg
-from gfem._linalg.gmres import Gmres
+from gfem._linalg.gmres import Gmres, StopNorm
 from gfem.errors import LinearSolverConvergenceError
 
 if TYPE_CHECKING:
@@ -166,7 +166,7 @@ class KrylovHandle(NgsHandle):
         `refactorize`. ``width`` right-hand-side columns per solve and
         ``solves`` solve calls are expected; they reach the setups only.
         """
-        form = operator.form
+        form = self._form_of(operator)
         if operator.layout is not None:
             self.layout = operator.layout
         self._check_operator(operator)
@@ -188,6 +188,16 @@ class KrylovHandle(NgsHandle):
 
     def _check_operator(self, operator: Operator) -> None:
         """Hook: refuse an operator the preconditioner cannot serve."""
+
+    def _form_of(self, operator: Operator) -> ngs.BilinearForm:
+        """The form the handle assembles and solves: ``operator``'s own.
+
+        A piece sum that offers one (``krylov_form``, the gauged piece sum's
+        `gfem._linalg.gauge.GaugedForm`) gives its own, whose matrix is the sum.
+        """
+        pieces = getattr(operator.piece_sum, "pieces", None)
+        make = getattr(pieces, "krylov_form", None)
+        return operator.form if make is None else make(operator)
 
     def _set_up(self, form: ngs.BilinearForm) -> Preconditioner:
         """Assemble ``form`` and set the preconditioner up on it.
@@ -363,9 +373,15 @@ class KrylovHandle(NgsHandle):
         ``tolerance`` defaults to the handle's.
         """
         tolerance = self.tolerance if tolerance is None else tolerance
+        stop = self._stop_norm()
         if reference is None:
             return Gmres(
-                matrix, pre.mat, tol=tolerance, maxiter=maxiter, layout=self.layout
+                matrix,
+                pre.mat,
+                tol=tolerance,
+                maxiter=maxiter,
+                layout=self.layout,
+                stop_norm=stop,
             )
         return Gmres(
             matrix,
@@ -373,7 +389,21 @@ class KrylovHandle(NgsHandle):
             atol=tolerance * reference,
             maxiter=maxiter,
             layout=self.layout,
+            stop_norm=stop,
         )
+
+    def _stop_norm(self) -> StopNorm | None:
+        r"""The norm GMRES stops in: the held form's field norm if it has one.
+
+        A gauged form stands for the field :math:`T (d \circ y)`, and the
+        Euclidean norm of the scaled gauge coordinates misjudges it (field
+        errors of tens of times the tolerance on a thin conductor), so the stop
+        reads the field's norm. Other forms stop on the Euclidean norm of the
+        preconditioned residual.
+        """
+        form = self._form
+        stop = getattr(form, "stop_norm", None)
+        return None if stop is None else stop()
 
     def refactorize(
         self,
@@ -416,7 +446,7 @@ class KrylovHandle(NgsHandle):
         whether a cold GMRES solve may reuse the preconditioner;
         ``frequency`` is ignored (only the direct solver reads it).
         """
-        form = operator.form
+        form = self._form_of(operator)
         with self._lock:
             _, pre, _ = self._held()
             if solves is not None:
@@ -596,16 +626,22 @@ class KrylovHandle(NgsHandle):
 
         ``r`` is scratch space.
         """
-        layout = self.layout
         r.data = pre.mat * b
-        reference = layout.state_norm(r)
+        reference = self._residual_norm(r)
         r.data = b - matrix * x
         b_res = r.CreateVector()
         b_res.data = pre.mat * r
-        if layout.state_norm(b_res) >= reference:
+        if self._residual_norm(b_res) >= reference:
             x[:] = 0
-            layout.mark_state(x)
+            self.layout.mark_state(x)
         return reference
+
+    def _residual_norm(self, v: ngs.BaseVector) -> float:
+        """The norm GMRES stops in (`_stop_norm`) of a preconditioned residual."""
+        stop = self._stop_norm()
+        if stop is None:
+            return self.layout.state_norm(v)
+        return stop.norm(v.FV().NumPy())
 
     def _warm(
         self, B: np.ndarray, x0: np.ndarray, *, measure: bool, prepared: float
@@ -682,7 +718,7 @@ class KrylovHandle(NgsHandle):
                     self.last_reason = "capped"
                     matrix, pre, _ = self._held()
                     r.data = pre.mat * b
-                    reference = layout.state_norm(r)
+                    reference = self._residual_norm(r)
                     solver = self._gmres(
                         matrix, pre, maxiter=self.maxiter, reference=reference
                     )

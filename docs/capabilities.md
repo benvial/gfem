@@ -143,7 +143,7 @@ feature also runs in 2D.
 | Option | Pick it for | Problems | Gradients | Page |
 |---|---|---|---|---|
 | `linear_solver="direct"` | A factorization that fits in memory; optimization loops | All | Yes | {doc}`recipes/s-parameter-gradient` |
-| `linear_solver="pmg_gmres"` | Driven models several wavelengths across | Driven, order 2-3, one CPU process; periodic, Bloch and Floquet models included | Yes | {doc}`recipes/large-driven-model` |
+| `linear_solver="pmg_gmres"` | Driven models several wavelengths across | Driven, order 2-3, one CPU process; periodic, Bloch and Floquet models included; the tree-cotree gauge on the other models | Yes | {doc}`recipes/large-driven-model` |
 | `linear_solver="bddc_gmres"` | MPI ranks, periodic and Bloch models, electrostatics | Driven, electrostatic, thermal; no PML | Matrix | {doc}`recipes/distributed-solve` |
 | `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal | n/a | {doc}`recipes/petsc-slepc` |
 | `device="cuda"` | One NVIDIA GPU, experimental | Driven, direct | n/a | {doc}`recipes/gpu-direct-solver` |
