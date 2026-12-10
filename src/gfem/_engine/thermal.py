@@ -974,7 +974,8 @@ class SteadyThermalRule(ThermalRule):
         check_properties(model, self.active, self.reads)
         density, face = self._checked_loads(mesh)
         if self._laws:
-            return self._forward_newton(model, density, face, keep=keep)
+            with task_manager(self.options.threads):
+                return self._forward_newton(model, density, face, keep=keep)
         uniform = self.boundaries.uniform
         with task_manager(self.options.threads):
             space, built = self._space(model)
@@ -1069,7 +1070,11 @@ class SteadyThermalRule(ThermalRule):
                 )
             else:
                 temperature = t0
-            self._warn_range(operator, temperature)
+            # the source-free state is solved (and read) only when the boundary
+            # data differ; a uniform one is a constant no solve reads
+            self._warn_range(
+                operator, temperature, *([] if uniform is not None else [t0])
+            )
         finally:
             operator.release()
         rise = temperature - t0
@@ -1098,10 +1103,25 @@ class SteadyThermalRule(ThermalRule):
             weight += area
         return total / weight
 
-    def _warn_range(self, operator: _Conduction, temperature: np.ndarray) -> None:
-        """Warn once when a table law is read outside its temperatures."""
+    def _warn_range(
+        self, operator: _Conduction, temperature: np.ndarray, *others: np.ndarray
+    ) -> None:
+        """Warn once when a table law is read outside its temperatures.
+
+        ``temperature`` is the heated state; ``others`` are the further solved
+        states (the source-free one), whose reads count in the same warning.
+        """
+        spans: dict[str, tuple[Any, float, float]] = {}
+        for state in (temperature, *others):
+            for region, law, low, high in operator.read_ranges(state):
+                old = spans.get(region)
+                spans[region] = (
+                    law,
+                    low if old is None else min(low, old[1]),
+                    high if old is None else max(high, old[2]),
+                )
         lines = []
-        for region, law, low, high in operator.read_ranges(temperature):
+        for region, (law, low, high) in spans.items():
             span = law._range  # noqa: SLF001
             if span is not None and (low < span[0] or high > span[1]):
                 lines.append(
