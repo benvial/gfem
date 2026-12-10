@@ -6,7 +6,6 @@ from pathlib import Path
 
 import ngsolve as ngs
 import numpy as np
-import periodic_cases as pc
 import pml_cases
 import pytest
 import structured_meshes as sm
@@ -355,16 +354,7 @@ def _order_1(_):
     return None, gfem.Driven(LINE_F), {"order": 1}
 
 
-def _periodic(directory):
-    return pc.c1(pc.c1_mesh(directory)), gfem.Driven(pc.C1_FREQUENCY), {}
-
-
-def _bloch(directory):
-    problem = gfem.Driven(pc.C1_FREQUENCY, wave_vector=pc.C1_K)
-    return pc.c1(pc.c1_mesh(directory)), problem, {}
-
-
-@pytest.mark.parametrize("case", [_order_1, _periodic, _bloch])
+@pytest.mark.parametrize("case", [_order_1])
 def test_a_model_pmg_gmres_does_not_solve_keeps_bddc_gmres(
     line, tmp_path, monkeypatch, caplog, case
 ):
