@@ -367,8 +367,19 @@ def test_a_model_pmg_gmres_does_not_solve_keeps_bddc_gmres(
     assert (record.pmg_estimate, record.direct_set) == (None, None)
 
 
-def test_tree_cotree_keeps_the_refusal_of_auto_s_iterative_choice(line, monkeypatch):
+def test_tree_cotree_takes_auto_s_pmg_gmres_where_the_gauged_estimate_fits(
+    line, monkeypatch
+):
     _over_budget(monkeypatch)
+    options = gfem.SolverOptions(gauge="tree_cotree")
+    rule = DrivenRule(line, gfem.Driven(LINE_F), options)
+    assert rule.linear.kind == "pmg_gmres"
+    assert rule.gauge.on
+
+
+def test_tree_cotree_keeps_the_refusal_of_auto_s_iterative_choice(line, monkeypatch):
+    # neither direct's nor the gauged p-multigrid's estimate fits
+    _over_budget(monkeypatch, 1)
     options = gfem.SolverOptions(gauge="tree_cotree")
     with pytest.raises(ValueError, match="linear_solver='auto' chose 'bddc_gmres'"):
         DrivenRule(line, gfem.Driven(LINE_F), options)
