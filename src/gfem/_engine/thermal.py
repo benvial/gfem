@@ -42,6 +42,8 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import warnings
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import jax
@@ -60,7 +62,7 @@ from gfem._boundaries import (
     check_thermal_values,
 )
 from gfem._checks import is_traced
-from gfem._engine import heat_flow, quadrature
+from gfem._engine import heat_flow, newton, points, quadrature
 from gfem._engine.cache import Entry, _alone, retain_budget
 from gfem._engine.coefficients import element_values, p0, surface_p0
 from gfem._engine.domain import boundary_region
@@ -96,13 +98,23 @@ from gfem._engine.sensitivity import (
     is_thermal_value,
 )
 from gfem._engine.solve_request import SolveRequest
-from gfem._linalg import Handle, Kind, Operator, ResolvedLinearSolver, report
+from gfem._linalg import (
+    Handle,
+    Kind,
+    Operator,
+    ResolvedLinearSolver,
+    factorize,
+    report,
+)
 from gfem._linalg.base import free_mask
 from gfem._pytree import register_fields
+from gfem._temperature_law import TemperatureLaw, temperature_law_regions
 from gfem.errors import (
     MeshRefinementUnsupportedError,
     MissingMaterialPropertyError,
     RegionNotFoundError,
+    TemperatureRangeWarning,
+    ThermalConvergenceError,
 )
 from gfem.mesh import Mesh
 from gfem.model import Model
@@ -901,9 +913,12 @@ class SteadyThermalRule(ThermalRule):
 
     #: The operator family (a key of `sensitivity.PROPERTIES`).
     form = "steady_thermal"
-    #: The properties whose temperature laws this rule solves (none yet: the
-    #: solve gate refuses a law on a property the problem's physics reads).
-    temperature_laws: ClassVar[frozenset[str]] = frozenset()
+    #: The properties whose temperature laws this rule solves. The solve gate
+    #: refuses a law on any other property the problem's physics reads;
+    #: ``conductivity`` is never read by a steady thermal solve.
+    temperature_laws: ClassVar[frozenset[str]] = frozenset(
+        {"thermal_conductivity", "conductivity"}
+    )
     #: The problem as built.
     spec: SteadyThermal
     problem_name = "steady thermal"
@@ -925,6 +940,19 @@ class SteadyThermalRule(ThermalRule):
         """
         if not isinstance(problem, SteadyThermal):
             raise TypeError(f"Expected gfem.SteadyThermal, got {problem!r}.")
+        #: The thermal-domain regions whose conductivity follows the temperature.
+        self._laws = _conductivity_laws(model)
+        #: Whether the model or the problem holds tracers (a transformed solve).
+        self._traced = is_traced((model, problem))
+        if self._laws and options.linear_solver not in ("auto", "direct"):
+            region = next(iter(self._laws))
+            raise NotImplementedError(
+                f"SteadyThermal with a temperature-dependent thermal_conductivity "
+                f"(region {region!r}) solves by Newton on a nonsymmetric Jacobian, "
+                "which only the direct linear solver factors: got "
+                f"linear_solver={options.linear_solver!r}. Use "
+                "SolverOptions(linear_solver='direct') (or 'auto')."
+            )
         super().__init__(model, problem, options)
         _check_sinks(model, self.active, self.boundaries.sinks)
 
@@ -943,6 +971,8 @@ class SteadyThermalRule(ThermalRule):
         mesh = model.mesh
         check_properties(model, self.active, self.reads)
         density, face = self._checked_loads(mesh)
+        if self._laws:
+            return self._forward_newton(model, density, face, keep=keep)
         uniform = self.boundaries.uniform
         with task_manager(self.options.threads):
             space, built = self._space(model)
@@ -977,6 +1007,141 @@ class SteadyThermalRule(ThermalRule):
         else:
             release(handle)
         return {"temperature": temperature, "rise": rise}, entry
+
+    def _forward_newton(
+        self,
+        model: Model,
+        density: np.ndarray,
+        face: np.ndarray | None,
+        *,
+        keep: bool,
+    ) -> tuple[dict[str, np.ndarray], Entry | None]:
+        r"""The forward of a model with a temperature-dependent conductivity.
+
+        Newton on the residual of `_Conduction` (see the module doc) for the
+        source-free temperature (a uniform constant when the boundary data
+        share one value) and then for the temperature under the sources,
+        started from one linear solve with the conductivity frozen at the
+        source-free state. A Newton failure retries by ramping the load
+        (`newton.continuation`).
+
+        Raises:
+            ThermalConvergenceError: Newton, with load continuation, did not
+                converge.
+        """
+        uniform = self.boundaries.uniform
+        space, built = self._space(model)
+        free = free_mask(space.FreeDofs(), space.ndof)
+        source = self._source_load(built, space, density, face)
+        lift, load = self._boundary_data(built, space)
+        operator = _Conduction(self, model, built, space, free)
+        try:
+            if uniform is not None:
+                t0 = self._constant(space, uniform)
+            else:
+                mean = self._mean_temperature(built)
+                flat = self._constant(space, mean)
+                boundary_mass = operator.boundary_mass @ flat
+
+                def lift_at(s: float) -> np.ndarray:
+                    return flat + s * (lift - flat)
+
+                def force_at(s: float) -> np.ndarray:
+                    return s * load + (1.0 - s) * boundary_mass
+
+                t0 = operator.solve(
+                    lift_at, force_at, base=flat, reference=flat, what="source-free"
+                )
+            if np.any(source):
+                t0_free = t0
+
+                def heated_force(s: float) -> np.ndarray:
+                    return s * source + load
+
+                temperature = operator.solve(
+                    lambda _s: t0_free,
+                    heated_force,
+                    base=t0,
+                    reference=t0,
+                    what="heated",
+                )
+            else:
+                temperature = t0
+            self._warn_range(operator, temperature)
+        finally:
+            operator.release()
+        rise = temperature - t0
+        entry = None
+        if keep:
+            entry = Entry(
+                physics=self.physics,
+                handle=None,
+                fields={"temperature": temperature, "rise": rise},
+            )
+        return {"temperature": temperature, "rise": rise}, entry
+
+    def _mean_temperature(self, built: EngineMesh) -> float:
+        """The area-weighted mean of the fixed temperatures and ambients (K)."""
+        total = weight = 0.0
+        items = [*self.boundaries.fixed]
+        items += [(s, a) for s, _, a in self.boundaries.convection]
+        for surface, value in items:
+            area = ngs.Integrate(
+                ngs.CF(1.0),
+                built.mesh,
+                ngs.BND,
+                definedon=boundary_region(built, (surface,)),
+            )
+            total += value * area
+            weight += area
+        return total / weight
+
+    def _warn_range(self, operator: _Conduction, temperature: np.ndarray) -> None:
+        """Warn once when a table law is read outside its temperatures."""
+        lines = []
+        for region, law, low, high in operator.read_ranges(temperature):
+            span = law._range  # noqa: SLF001
+            if span is not None and (low < span[0] or high > span[1]):
+                lines.append(
+                    f"region {region!r} thermal_conductivity: table "
+                    f"{span[0]:g} to {span[1]:g} K, solved {low:.6g} to {high:.6g} K"
+                )
+        if lines:
+            warnings.warn(
+                "SteadyThermal read a temperature-dependent property outside its "
+                "table, where the table holds its end value: "
+                + "; ".join(lines)
+                + ". Extend the table over the temperatures reached, or filter "
+                "gfem.TemperatureRangeWarning.",
+                TemperatureRangeWarning,
+                stacklevel=5,
+            )
+
+    def vjp_problem(self, problem: Any) -> Loads:
+        """The problem's differentiable leaves (`ThermalRule.vjp_problem`).
+
+        Raises:
+            NotImplementedError: A thermal-domain conductivity follows the
+                temperature: its gradients are not built yet.
+        """
+        self._refuse_traced()
+        return super().vjp_problem(problem)
+
+    def _refuse_traced(self) -> None:
+        """Refuse a differentiated or jitted solve of a temperature law.
+
+        The one place that does: a Newton solve has no backward pass in this
+        version.
+        """
+        if self._laws and self._traced:
+            region = next(iter(self._laws))
+            raise NotImplementedError(
+                "SteadyThermal with a temperature-dependent thermal_conductivity "
+                f"(region {region!r}) does not support jax.grad, jax.jit or "
+                "jax.vmap over the model or the problem in this version of gfem: "
+                "its gradients are a follow-up. Solve it outside a transformed "
+                "function, or give the region a constant conductivity."
+            )
 
     def output_specs(self, model: Model) -> dict[str, jax.ShapeDtypeStruct]:
         """Shape and dtype of each forward output (from the mesh topology)."""
@@ -1155,6 +1320,279 @@ class SteadyThermalRule(ThermalRule):
             power=power,
             _thickness=self._mesh.section_thickness,
             _face_heat=(source_face_density(self.spec, self._mesh) if sheets else None),
+        )
+
+
+def _conductivity_laws(model: Model) -> dict[str, TemperatureLaw]:
+    """The temperature laws of the thermal-domain regions' conductivity, by region."""
+    domain = model._domain_of(_PHYSICS)  # noqa: SLF001
+    mesh = model.mesh
+    laws: dict[str, TemperatureLaw] = {}
+    for region in temperature_law_regions(model, "thermal_conductivity"):
+        law = model.materials[region].thermal_conductivity
+        if (
+            isinstance(law, TemperatureLaw)
+            and region in mesh.volumes
+            and domain.active[mesh.elements(region)].any()
+        ):
+            laws[region] = law
+    return laws
+
+
+class _Conduction:
+    r"""The conduction operator :math:`K(T)` of a temperature-dependent solve.
+
+    The conductivity is evaluated at the points of the pinned rule
+    (`gfem._engine.points.rule_space`): a law region reads
+    :math:`k(T_q)` and :math:`k'(T_q)` there, any other region its constant.
+    The forms then integrate those point values with the same rule, so the
+    residual :math:`R(T) = K(T)\,T - F` and the Jacobian
+
+    .. math::
+
+        J_{ij} = K_{ij} + \int k'(T)\,\phi_j\,\nabla T\cdot\nabla\psi_i\,dx
+
+    are one discrete system whatever the element order. ``K`` includes the
+    convection mass; ``F`` is the caller's load (file units).
+    """
+
+    def __init__(
+        self,
+        rule: SteadyThermalRule,
+        model: Model,
+        built: EngineMesh,
+        space: ngs.FESpace,
+        free: np.ndarray,
+    ) -> None:
+        self.rule = rule
+        self.space = space
+        self.free = free
+        self._index = np.flatnonzero(free)
+        order = rule.options.order
+        rule_space = points.rule_space(model, order, is_complex=False)
+        per_cell = rule_space.ndof // len(built.cell_order)
+        constant = element_values(model, "thermal_conductivity", temperature_law=np.nan)
+        constant = np.where(rule.active, constant, 0.0)
+        self._constant = np.repeat(constant[built.cell_order], per_cell)
+        mesh = model.mesh
+        self.laws: list[tuple[str, TemperatureLaw, np.ndarray]] = []
+        for region, law in rule._laws.items():  # noqa: SLF001
+            mine = np.zeros(len(mesh.volume_elements), bool)
+            mine[mesh.elements(region)] = True
+            mine &= rule.active
+            cells = np.flatnonzero(mine[built.cell_order])
+            dofs = (cells[:, None] * per_cell + np.arange(per_cell)).ravel()
+            self.laws.append((region, law, dofs))
+        self._vertices = vertex_dofs(space)
+        self.t = ngs.GridFunction(space)
+        self.t_q = ngs.GridFunction(rule_space)
+        self.k_q = ngs.GridFunction(rule_space)
+        self.dk_q = ngs.GridFunction(rule_space)
+        u, v = space.TnT()
+        dx = quadrature.dx(order)
+        self._conduction = ngs.BilinearForm(space)
+        self._conduction += self.k_q * ngs.grad(u) * ngs.grad(v) * dx
+        self._slope = ngs.BilinearForm(space)
+        self._slope += self.dk_q * u * (ngs.grad(self.t) * ngs.grad(v)) * dx
+        mass = ngs.BilinearForm(space)
+        for surface, h, _ in rule.boundaries.convection:
+            region = boundary_region(built, (surface,))
+            mass += h * built.scale * u * v * quadrature.ds(order, definedon=region)
+        mass.Assemble()
+        #: The convection mass (file units), constant.
+        self.boundary_mass = _sparse(mass.mat)
+        self._state: tuple[np.ndarray, Any] | None = None
+        self._handle: Any = None
+
+    # --- the state at a temperature ------------------------------------------
+
+    def _at(self, full: np.ndarray) -> dict[str, Any]:
+        """The conductivity at the points of ``full``; ``ok`` False if it is no state.
+
+        A state is admissible when every temperature (at the vertices and at
+        the law's points) is finite and positive and every law value is
+        finite and positive: a linear law past its singular temperature
+        reaches a negative value, so it is caught here.
+        """
+        if self._state is not None and np.array_equal(self._state[0], full):
+            return self._state[1]
+        state: dict[str, Any] = {"ok": False}
+        self._state = (full.copy(), state)
+        if not (np.isfinite(full).all() and (full[self._vertices] > 0).all()):
+            return state
+        self.t.vec.FV().NumPy()[:] = full
+        self.t_q.Set(self.t)
+        t_q = self.t_q.vec.FV().NumPy().copy()
+        k, dk = self._constant.copy(), np.zeros_like(self._constant)
+        for _, law, dofs in self.laws:
+            tq = t_q[dofs]
+            if not (np.isfinite(tq).all() and (tq > 0).all()):
+                return state
+            with np.errstate(all="ignore"):
+                k[dofs] = law._evaluate(tq, xp=np)  # noqa: SLF001
+                dk[dofs] = law._slope(tq, xp=np)  # noqa: SLF001
+            if not (np.isfinite(k[dofs]).all() and (k[dofs] > 0).all()):
+                return state
+            if not np.isfinite(dk[dofs]).all():
+                return state
+        state.update(ok=True, k=k, dk=dk, t_q=t_q)
+        return state
+
+    def admissible(self, full: np.ndarray) -> bool:
+        """Whether ``full`` is a temperature the laws can evaluate."""
+        return bool(self._at(full)["ok"])
+
+    def stiffness(self, full: np.ndarray) -> scipy.sparse.csr_matrix:
+        """:math:`K(T)`, conduction plus convection mass, on every DOF."""
+        state = self._at(full)
+        if "K" not in state:
+            self.k_q.vec.FV().NumPy()[:] = state["k"]
+            self._conduction.Assemble()
+            state["K"] = scipy.sparse.csr_matrix(
+                _sparse(self._conduction.mat) + self.boundary_mass
+            )
+        return state["K"]
+
+    def jacobian(self, full: np.ndarray) -> scipy.sparse.csr_matrix:
+        r""":math:`J(T)` on every DOF (:math:`K` when no law has a slope)."""
+        state = self._at(full)
+        K = self.stiffness(full)
+        if not state["dk"].any():
+            return K
+        self.t.vec.FV().NumPy()[:] = full
+        self.dk_q.vec.FV().NumPy()[:] = state["dk"]
+        self._slope.Assemble()
+        return scipy.sparse.csr_matrix(K + _sparse(self._slope.mat))
+
+    def read_ranges(
+        self, full: np.ndarray
+    ) -> list[tuple[str, TemperatureLaw, float, float]]:
+        """The lowest and highest temperature at each law region's points."""
+        state = self._at(full)
+        return [
+            (
+                region,
+                law,
+                float(state["t_q"][dofs].min()),
+                float(state["t_q"][dofs].max()),
+            )
+            for region, law, dofs in self.laws
+            if state["ok"] and law._range is not None  # noqa: SLF001
+        ]
+
+    # --- Newton --------------------------------------------------------------
+
+    def _free_handle(self) -> None:
+        if self._handle is not None:
+            self._handle.free()
+            self._handle = None
+
+    def release(self) -> None:
+        """Free the held factors."""
+        self._free_handle()
+
+    def _linear_guess(
+        self, reference: np.ndarray, start: np.ndarray, force: np.ndarray
+    ) -> np.ndarray | None:
+        """``start`` plus one linear step with ``k`` frozen at ``reference``.
+
+        ``None`` when ``reference`` is no admissible state.
+        """
+        if not self.admissible(reference):
+            return None
+        K = self.stiffness(reference)
+        i = self._index
+        handle = factorize(K[i][:, i], general=True)
+        try:
+            step = np.asarray(handle.solve(force[i] - (K @ start)[i]), dtype=float)
+        finally:
+            handle.free()
+        guess = start.copy()
+        guess[i] += step
+        return guess if self.admissible(guess) else None
+
+    def solve(
+        self,
+        lift_at: Callable[[float], np.ndarray],
+        force_at: Callable[[float], np.ndarray],
+        *,
+        base: np.ndarray,
+        reference: np.ndarray,
+        what: str,
+    ) -> np.ndarray:
+        r"""The temperature :math:`K(T)T = F` at load factor 1 (all DOFs).
+
+        ``lift_at(s)`` and ``force_at(s)`` are the fixed values and the load
+        at load factor ``s`` (``s = 0``: the state ``base``, which solves
+        it). The first attempt starts at one linear step from ``reference``
+        (k frozen there); a failure ramps ``s`` from ``base``.
+
+        Raises:
+            ThermalConvergenceError: Newton did not converge, ramp included.
+        """
+        i = self._index
+        rule = self.rule
+        first = [True]
+        # the guess takes the fixed values of the full load, not of ``base``
+        start = base.copy()
+        start[~self.free] = lift_at(1.0)[~self.free]
+        guess = self._linear_guess(reference, start, force_at(1.0))
+
+        def full_of(s: float, x: np.ndarray) -> np.ndarray:
+            full = lift_at(s).copy()
+            full[i] = x
+            return full
+
+        def solve_at(s: float, x: np.ndarray) -> newton.NewtonOutcome:
+            if first[0] and s == 1.0 and guess is not None:
+                x = guess[i]
+            first[0] = False
+            force = force_at(s)
+
+            def residual(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                full = full_of(s, x)
+                K = self.stiffness(full)
+                R = K @ full - force
+                scale = abs(K) @ np.abs(full) + np.abs(force)
+                return R[i], scale[i]
+
+            def factor(x: np.ndarray) -> Any:
+                self._free_handle()
+                full = full_of(s, x)
+                J = self.jacobian(full)
+                self._handle = factorize(J[i][:, i], general=True)
+                return self._handle
+
+            return newton.newton(
+                residual,
+                factor,
+                x,
+                admissible=lambda x: self.admissible(full_of(s, x)),
+                problem=rule.problem_name,
+            )
+
+        out = newton.continuation(solve_at, base[i], problem=rule.problem_name)
+        if not out.converged:
+            raise ThermalConvergenceError(
+                self._failure(out, full_of(out.reached, out.x), what)
+            )
+        return full_of(1.0, out.x)
+
+    def _failure(
+        self, out: newton.ContinuationOutcome, full: np.ndarray, what: str
+    ) -> str:
+        regions = ", ".join(repr(r) for r, _, _ in self.laws)
+        peak = float(np.max(full[self._vertices]))
+        return (
+            f"SteadyThermal ({what} temperature): Newton did not converge after "
+            f"{out.iterations} iterations; last scaled residual "
+            f"{out.outcome.scaled_residual:.3e}, highest temperature reached "
+            f"{peak:.6g} K. Load continuation was tried (smallest step "
+            f"{out.smallest_step:g}, solved up to {out.reached:g} of the load). "
+            "Lower the heat sources or the boundary temperature differences, "
+            f"refine the mesh, or check the range of the temperature laws of "
+            f"{regions} (a conductivity that falls to zero below the reached "
+            "temperature leaves no steady state)."
         )
 
 

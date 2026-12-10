@@ -391,8 +391,23 @@ class SteadyThermal:
 
     The result (`gfem.SteadyThermalResult`) holds the temperature and its
     rise: the part linear in the heat sources given here, which scales
-    with their power. The boundary data (fixed temperatures, ambients and
-    heat fluxes) set the source-free temperature the rise is added to.
+    with their power when every conductivity is constant. The boundary data
+    (fixed temperatures, ambients and heat fluxes) set the source-free
+    temperature the rise is added to.
+
+    A region whose ``thermal_conductivity`` is a `gfem.TemperatureLaw` makes
+    the problem nonlinear: the solve is a damped Newton iteration, started
+    from one linear solve, that falls back to ramping the heat sources (and
+    the boundary data's departure from their mean) when the plain iteration
+    fails. The rise is then still the temperature minus the source-free
+    temperature, which is no longer linear in the sources. Newton factors a
+    nonsymmetric matrix, so only ``linear_solver="auto"`` or ``"direct"``
+    solve it (another choice raises `NotImplementedError`), and this version
+    gives no gradients through it: `jax.grad`, `jax.jit` and `jax.vmap` over
+    such a model raise `NotImplementedError`, and `gfem.heat_flow` refuses
+    its result. `gfem.ThermalConvergenceError` is raised when Newton does not
+    converge, and `gfem.TemperatureRangeWarning` when a table law is read
+    outside its table.
 
     Example:
         A heater dissipating 10 mW over a substrate held at 293.15 K::

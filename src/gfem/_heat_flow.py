@@ -44,6 +44,7 @@ from gfem._field_kernels import (
     rebuild,
 )
 from gfem._probe import NODES_REASON
+from gfem._temperature_law import refuse_temperature_law, temperature_law_regions
 
 if TYPE_CHECKING:
     from gfem._engine.heat_flow import Side
@@ -76,6 +77,20 @@ def heat_flow(
 
     ``result`` was checked to be solved on ``model`` (``gfem.measurements._heat_side``).
     """
+    for region in temperature_law_regions(model, "thermal_conductivity"):
+        # the balance is linear in the conductivity matrix: with k(T) it would
+        # be wrong, not only unsupported
+        refuse_temperature_law(
+            model.materials[region],
+            "thermal_conductivity",
+            region,
+            f"gfem.{who}",
+            remedy=(
+                "Its heat balance reads a constant conductivity. Read the "
+                "result's `power` and the boundary data instead, or give the "
+                "region the law's value at one temperature."
+            ),
+        )
     order = result.temperature.order
     rule = steady_rule(model, order)
     # the side is topology (a predicate side has concrete nodes, checked):

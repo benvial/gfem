@@ -451,9 +451,10 @@ class SteadyThermalResult:
             `temperature` minus the source-free temperature (the solve with
             the problem's heat sources off and the model's boundary data
             kept). It is linear in the heat sources and scales with their
-            power; when every fixed temperature and ambient share one value
-            and no `gfem.HeatFlux` is given, it is the temperature minus
-            that value.
+            power when every conductivity is constant (a
+            `gfem.TemperatureLaw` conductivity makes it nonlinear in them);
+            when every fixed temperature and ambient share one value and no
+            `gfem.HeatFlux` is given, it is the temperature minus that value.
         heat: The summed power density of the problem's heat sources as
             solved, a `Field` (quantity ``"q"``, in W/m^3) constant on each
             tetrahedron (L2 of order 0) over the thermal domain.
