@@ -1,13 +1,14 @@
 """The families of a differentiable input, and an input's role in a solve.
 
 An input kind is a tuple whose first entry names its owner: ``"material"``,
-``"law"``, ``"mu_law"``, ``"boundary"``, ``"port"``, ``"nodes"``, ``"model"`` or
-``"problem"``. A few kinds are finer than their owner and are families of
-their own: the specific family wins over the owner, so a wave or Floquet
-port's offset is a ``"port offset"`` and not a ``"port"``, a thermal boundary
-value is a ``"thermal value"`` and not a ``"boundary"``, and a background
-stack's planes are ``"background"`` and not ``"model"``. The families are
-disjoint.
+``"law"``, ``"mu_law"``, ``"temperature_law"``, ``"boundary"``, ``"port"``,
+``"nodes"``, ``"model"`` or ``"problem"``. A temperature law's parameter is
+``("temperature_law", region, property, parameter)``. A few kinds are finer
+than their owner and are families of their own: the specific family wins over
+the owner, so a wave or Floquet port's offset is a ``"port offset"`` and not
+a ``"port"``, a thermal boundary value is a ``"thermal value"`` and not a
+``"boundary"``, and a background stack's planes are ``"background"`` and not
+``"model"``. The families are disjoint.
 
 A rule's ``role(kind)`` is then one `input_role` call: the families it leaves
 unread, and for the material properties and the law parameters it reads, which
@@ -97,8 +98,9 @@ def input_family(kind: tuple) -> str:
 
     ``"background"`` (a background stack's planes), ``"port offset"`` (not a
     ``"port"``), ``"thermal value"`` (not a ``"boundary"``), else ``kind[0]``:
-    ``"material"``, ``"law"``, ``"boundary"``, ``"port"``, ``"nodes"``,
-    ``"problem"``, or whatever other owner a kind names.
+    ``"material"``, ``"law"``, ``"mu_law"``, ``"temperature_law"``,
+    ``"boundary"``, ``"port"``, ``"nodes"``, ``"problem"``, or whatever other
+    owner a kind names.
     """
     if is_background_kind(kind):
         return "background"
@@ -120,13 +122,15 @@ def input_role(
 
     A kind whose `input_family` is in ``unread`` is not read. Of a
     ``"material"`` property, ``properties`` are the ones read (``None``: every
-    property); of a ``"law"`` parameter (``kind[-1]``), ``law_parameters`` are
-    (``None``: every parameter). Every other kind is read.
+    property), and the same holds for a ``"temperature_law"`` parameter, which
+    belongs to the property ``kind[2]``; of a ``"law"`` parameter
+    (``kind[-1]``), ``law_parameters`` are (``None``: every parameter). Every
+    other kind is read.
     """
     family = input_family(kind)
     if family in unread:
         return "unread"
-    if family == "material" and properties is not None:
+    if family in ("material", "temperature_law") and properties is not None:
         return "read" if kind[2] in properties else "unread"
     if family == "law" and law_parameters is not None:
         return "read" if kind[-1] in law_parameters else "unread"

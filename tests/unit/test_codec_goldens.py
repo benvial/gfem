@@ -568,6 +568,11 @@ spec(
 _HEAT = gfem.HeatSource.uniform("oxide", power=1.0)
 spec(gfem.SteadyThermal, {}, {"heat": {"heat": _HEAT}})
 spec(
+    gfem.ElectroThermal,
+    {"terminals": {"a": "top"}, "ground": "bottom", "voltage": 0.5},
+    {"current": {"voltage": None, "current": {"a": 1e-3}}, "heat": {"heat": _HEAT}},
+)
+spec(
     gfem.TransientThermal,
     {"duration": 1.0, "steps": 4},
     {
@@ -606,6 +611,29 @@ def extra(
     """A case built by ``make``; ``new`` says it is built field by field."""
     EXTRAS.append((cls, name, make, new))
 
+
+# a temperature law writes its form and only the parameters that form uses
+for _name, _law in (
+    (
+        "linear",
+        lambda _w: gfem.TemperatureLaw.linear(2.0, 1e-3, reference_temperature=300.0),
+    ),
+    (
+        "reciprocal_linear",
+        lambda _w: gfem.TemperatureLaw.reciprocal_linear(
+            2.3e6, 3.9e-3, reference_temperature=300.0
+        ),
+    ),
+    (
+        "power",
+        lambda _w: gfem.TemperatureLaw.power(148.0, -1.3, reference_temperature=300.0),
+    ),
+    (
+        "table",
+        lambda _w: gfem.TemperatureLaw.table([200.0, 300.0, 400.0], [1.0, 2.0, 5.0]),
+    ),
+):
+    extra(gfem.TemperatureLaw, _name, _law)
 
 extra(
     gfem.Doping,
@@ -1016,6 +1044,21 @@ spec(
         "rise": _field(w),
         "heat": _field(w),
         "power": _jarr(1),
+    },
+    {"thickness": {"_thickness": 0.5}, "face_heat": {"_face_heat": _jarr(2)}},
+    new=True,
+)
+spec(
+    gfem.ElectroThermalResult,
+    lambda w: {
+        "temperature": _field(w),
+        "rise": _field(w),
+        "heat": _field(w),
+        "power": _jarr(1),
+        "potential": _field(w),
+        "terminals": ("a",),
+        "voltage": _jarr(1),
+        "current": _jarr(1),
     },
     {"thickness": {"_thickness": 0.5}, "face_heat": {"_face_heat": _jarr(2)}},
     new=True,
@@ -1467,7 +1510,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 95
+    assert len(registered) == 98
 
 
 # Per class, the arguments left out of its encoding at their default.

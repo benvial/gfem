@@ -45,6 +45,7 @@ from gfem._optical_shift import (
 from gfem._port_section import port_geometry
 from gfem._pytree import register_fields
 from gfem._symmetry import refuse_planes
+from gfem._temperature_law import refuse_em_temperature_laws
 from gfem.acousto_optic import (
     _Caller,
     _check_displacement,
@@ -1076,6 +1077,7 @@ def optomechanical_overlap(
         TypeError: Inside `jax.jit`, the mechanical mesh's node coordinates are
             staged (the support is read at their values).
     """
+    refuse_em_temperature_laws(model, "gfem.optomechanical_overlap")
     refuse_planes(
         model,
         "gfem.optomechanical_overlap",
@@ -1399,6 +1401,7 @@ def optomechanical_coupling(
             A model with symmetry planes is refused.
         NonDifferentiableError: As `optomechanical_overlap`.
     """
+    refuse_em_temperature_laws(model, "gfem.optomechanical_coupling")
     refuse_planes(
         model,
         "gfem.optomechanical_coupling",

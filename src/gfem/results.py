@@ -471,9 +471,10 @@ class SteadyThermalResult:
             `temperature` minus the source-free temperature (the solve with
             the problem's heat sources off and the model's boundary data
             kept). It is linear in the heat sources and scales with their
-            power; when every fixed temperature and ambient share one value
-            and no `gfem.HeatFlux` is given, it is the temperature minus
-            that value.
+            power when every conductivity is constant (a
+            `gfem.TemperatureLaw` conductivity makes it nonlinear in them);
+            when every fixed temperature and ambient share one value and no
+            `gfem.HeatFlux` is given, it is the temperature minus that value.
         heat: The summed power density of the problem's heat sources as
             solved, a `Field` (quantity ``"q"``, in W/m^3) constant on each
             tetrahedron (L2 of order 0) over the thermal domain.
@@ -535,6 +536,88 @@ class SteadyThermalResult:
 
 register_fields(
     SteadyThermalResult, ("temperature", "rise", "heat", "power", "_face_heat")
+)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class ElectroThermalResult(SteadyThermalResult):
+    """The result of a `gfem.ElectroThermal` problem.
+
+    A `gfem.SteadyThermalResult`, so `region_mean`, the thermo-optic
+    functions and the exports take it: ``temperature`` and ``rise`` are the
+    joint steady state, ``heat`` the solved Joule power density plus the
+    problem's ``heat`` (the exact mean on each tetrahedron) and ``power`` its
+    total in W. ``rise`` is the temperature minus the source-free one (drive
+    off and ``heat`` off).
+
+    Attributes:
+        potential: The electric potential, a `Field` (quantity ``"V"``, in
+            V) on H1 of the solve order over the conductors that carry
+            current.
+        terminals: The terminal names (static labels).
+        voltage: The terminal voltages in V, shape ``(n_terminals,)``, in
+            `terminals` order (the drive's, or solved for a current or power
+            drive).
+        current: The terminal currents in A into each terminal, shape
+            ``(n_terminals,)`` (the drive's, or solved for a voltage drive).
+    """
+
+    potential: Field = dataclasses.field(kw_only=True)
+    terminals: tuple[str, ...] = dataclasses.field(kw_only=True)
+    voltage: jax.Array = dataclasses.field(kw_only=True)
+    current: jax.Array = dataclasses.field(kw_only=True)
+
+    def to_xarray(self) -> xarray.Dataset:
+        """The total power, terminal voltages and currents as an `xarray.Dataset`.
+
+        As `gfem.SteadyThermalResult.to_xarray`, with ``voltage`` (V) and
+        ``current`` (A) along the dimension ``terminal``, labelled by
+        `terminals`. Needs the ``xarray`` extra: ``pip install "gfem[xarray]"``.
+
+        Raises:
+            ImportError: xarray is not installed.
+            TypeError: The result holds JAX tracers.
+        """
+        base = super().to_xarray()
+        xr = _xarray(self)
+        data = {
+            "voltage": _variable(("terminal",), self.voltage, "V"),
+            "current": _variable(("terminal",), self.current, "A"),
+        }
+        coords = {"terminal": list(self.terminals)}
+        return base.merge(xr.Dataset(data, coords=coords))
+
+    def __repr__(self) -> str:
+        head = f"ElectroThermalResult(terminals={list(self.terminals)}"
+        try:
+            voltage = np.asarray(self.voltage)
+            current = np.asarray(self.current)
+            power = float(np.asarray(self.power))
+        except (TypeError, jax.errors.TracerArrayConversionError):
+            return head + ")"
+        parts = ", ".join(
+            f"{t}: {v:.6g} V, {i:.6g} A"
+            for t, v, i in zip(self.terminals, voltage, current, strict=True)
+        )
+        if self._thickness is None:
+            total = f"power {power:.6g} W"
+        else:
+            total = f"power per length {power / self._thickness:.6g} W/m"
+        return f"{head}, {parts}, {total})"
+
+
+register_fields(
+    ElectroThermalResult,
+    (
+        "temperature",
+        "rise",
+        "heat",
+        "power",
+        "_face_heat",
+        "potential",
+        "voltage",
+        "current",
+    ),
 )
 
 

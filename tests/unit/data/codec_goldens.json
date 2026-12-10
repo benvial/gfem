@@ -2520,6 +2520,48 @@
    },
    "value_key": "9fd05720d096a9c996e6adb2714c245db45266bbdbf22cc2065c7dd44253ad9b"
   },
+  "ElectroThermal": {
+   "tag": "ElectroThermal",
+   "file": "{\"$type\": \"ElectroThermal\", \"terminals\": {\"a\": [\"top\"]}, \"ground\": [\"bottom\"], \"voltage\": {\"a\": 0.5}, \"heat\": []}",
+   "key": "{\"$type\":\"ElectroThermal\",\"terminals\":{\"a\":[\"top\"]},\"ground\":[\"bottom\"],\"voltage\":{\"a\":0.5},\"heat\":[]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "afeff6f5adecf113be5a0f6cbdf8d150f3ae8b3d50cf35bf954bba6bf04ee403"
+  },
+  "ElectroThermal+current": {
+   "tag": "ElectroThermal",
+   "file": "{\"$type\": \"ElectroThermal\", \"terminals\": {\"a\": [\"top\"]}, \"ground\": [\"bottom\"], \"current\": {\"a\": 0.001}, \"heat\": []}",
+   "key": "{\"$type\":\"ElectroThermal\",\"terminals\":{\"a\":[\"top\"]},\"ground\":[\"bottom\"],\"current\":{\"a\":0.001},\"heat\":[]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "db9e78ed1da5f8749cbf858c69e5621d8a3e3bdf930bc7b6186d3f5254f2c0d1"
+  },
+  "ElectroThermal+heat": {
+   "tag": "ElectroThermal",
+   "file": "{\"$type\": \"ElectroThermal\", \"terminals\": {\"a\": [\"top\"]}, \"ground\": [\"bottom\"], \"voltage\": {\"a\": 0.5}, \"heat\": [{\"$type\": \"HeatSource\", \"regions\": [\"oxide\"], \"_kind\": \"uniform\", \"_quantity\": \"power\", \"_amount\": {\"$array\": \".heat[0]._amount\"}, \"_density\": null, \"_face_density\": null, \"_total\": null, \"_sheet_total\": null, \"_thickness\": null}]}",
+   "key": "{\"$type\":\"ElectroThermal\",\"terminals\":{\"a\":[\"top\"]},\"ground\":[\"bottom\"],\"voltage\":{\"a\":0.5},\"heat\":[{\"$type\":\"HeatSource\",\"regions\":[\"oxide\"],\"_kind\":\"uniform\",\"_quantity\":\"power\",\"_amount\":{\"$array\":\".heat[0]._amount\"},\"_density\":null,\"_face_density\":null,\"_total\":null,\"_sheet_total\":null,\"_thickness\":null}]}",
+   "arrays": {
+    "file": {
+     ".heat[0]._amount": {
+      "dtype": "<f8",
+      "shape": [],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    },
+    "key": {
+     ".heat[0]._amount": {
+      "dtype": "<f8",
+      "shape": [],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    }
+   },
+   "value_key": "fde60fb832e48c7cceb92ea75ad554977e29edb9c5ff95b729935d192be4c658"
+  },
   "TransientThermal": {
    "tag": "TransientThermal",
    "file": "{\"$type\": \"TransientThermal\", \"heat\": [], \"duration\": 1.0, \"steps\": 4, \"initial_temperature\": null, \"traces\": {}, \"keep_fields\": false, \"_switches\": [0.0], \"_scales\": {\"$array\": \"._scales\"}}",
@@ -5170,6 +5212,350 @@
    },
    "value_key": "3ed4db2a1d56250600a9fe1b1b8fe9e6aea01beac6cbc1652168e7628bc2d513"
   },
+  "ElectroThermalResult": {
+   "tag": "ElectroThermalResult",
+   "file": "{\"$type\": \"ElectroThermalResult\", \"temperature\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".temperature.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"rise\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".rise.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"heat\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".heat.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"power\": {\"$array\": \".power\"}, \"_thickness\": null, \"_face_heat\": null, \"potential\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".potential.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"terminals\": [\"a\"], \"voltage\": {\"$array\": \".voltage\"}, \"current\": {\"$array\": \".current\"}}",
+   "key": "{\"$type\":\"ElectroThermalResult\",\"temperature\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".temperature.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"rise\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".rise.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"heat\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".heat.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"power\":{\"$array\":\".power\"},\"_thickness\":null,\"_face_heat\":null,\"potential\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".potential.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"terminals\":[\"a\"],\"voltage\":{\"$array\":\".voltage\"},\"current\":{\"$array\":\".current\"}}",
+   "arrays": {
+    "file": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    },
+    "key": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    }
+   },
+   "value_key": "5ddd1b2955385d4a57b80253531191ca774ad883ad3585fcf5fad47488ebe753"
+  },
+  "ElectroThermalResult+thickness": {
+   "tag": "ElectroThermalResult",
+   "file": "{\"$type\": \"ElectroThermalResult\", \"temperature\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".temperature.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"rise\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".rise.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"heat\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".heat.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"power\": {\"$array\": \".power\"}, \"_thickness\": 0.5, \"_face_heat\": null, \"potential\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".potential.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"terminals\": [\"a\"], \"voltage\": {\"$array\": \".voltage\"}, \"current\": {\"$array\": \".current\"}}",
+   "key": "{\"$type\":\"ElectroThermalResult\",\"temperature\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".temperature.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"rise\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".rise.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"heat\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".heat.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"power\":{\"$array\":\".power\"},\"_thickness\":0.5,\"_face_heat\":null,\"potential\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".potential.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"terminals\":[\"a\"],\"voltage\":{\"$array\":\".voltage\"},\"current\":{\"$array\":\".current\"}}",
+   "arrays": {
+    "file": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    },
+    "key": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    }
+   },
+   "value_key": "268a70dbb2e7552f53faf34fbd6eccef7ba10c7b56f5d64a396c1a1b5a4cdcf9"
+  },
+  "ElectroThermalResult+face_heat": {
+   "tag": "ElectroThermalResult",
+   "file": "{\"$type\": \"ElectroThermalResult\", \"temperature\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".temperature.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"rise\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".rise.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"heat\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".heat.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"power\": {\"$array\": \".power\"}, \"_thickness\": null, \"_face_heat\": {\"$array\": \"._face_heat\"}, \"potential\": {\"$type\": \"Field\", \"coefficients\": {\"$array\": \".potential.coefficients\"}, \"mesh\": {\"$type\": \"Mesh\", \"path\": \"tet.msh\", \"sha256\": \"871697cdef464f1422d02481937a3981e686999c25ddbd5c5df1c08075974d94\", \"length_unit\": \"um\"}, \"quantity\": \"E\", \"unit\": \"V/m\", \"space\": \"hcurl\", \"order\": 1, \"support\": [\"oxide\"], \"omega\": null, \"_excluded\": [], \"_reduced\": false}, \"terminals\": [\"a\"], \"voltage\": {\"$array\": \".voltage\"}, \"current\": {\"$array\": \".current\"}}",
+   "key": "{\"$type\":\"ElectroThermalResult\",\"temperature\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".temperature.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"rise\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".rise.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"heat\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".heat.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"power\":{\"$array\":\".power\"},\"_thickness\":null,\"_face_heat\":{\"$array\":\"._face_heat\"},\"potential\":{\"$type\":\"Field\",\"coefficients\":{\"$array\":\".potential.coefficients\"},\"mesh\":{\"$type\":\"Mesh\",\"length_unit\":\"um\",\"regions\":[[\"oxide\",1,3],[\"bottom\",2,2],[\"side\",3,2],[\"top\",4,2]],\"topology_sha256\":\"86ce8ad792b863523e1fa58be50f8ca06fcbe597caaaa9360986db7868597594\"},\"quantity\":\"E\",\"unit\":\"V/m\",\"space\":\"hcurl\",\"order\":1,\"support\":[\"oxide\"],\"omega\":null,\"_excluded\":[],\"_reduced\":false},\"terminals\":[\"a\"],\"voltage\":{\"$array\":\".voltage\"},\"current\":{\"$array\":\".current\"}}",
+   "arrays": {
+    "file": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     "._face_heat": {
+      "dtype": "<f8",
+      "shape": [
+       2
+      ],
+      "sha256": "dc91ce9a50ddc828740aa26743716897fdb2bb64f1db662fe263a59be56145ae"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    },
+    "key": {
+     ".temperature.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".rise.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".heat.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".power": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     "._face_heat": {
+      "dtype": "<f8",
+      "shape": [
+       2
+      ],
+      "sha256": "dc91ce9a50ddc828740aa26743716897fdb2bb64f1db662fe263a59be56145ae"
+     },
+     ".potential.coefficients": {
+      "dtype": "<c16",
+      "shape": [
+       4
+      ],
+      "sha256": "9dbc88db4a972054604bd81b1a38911bee4e623d1074072e7240e2aae9ca91b3"
+     },
+     ".voltage": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     },
+     ".current": {
+      "dtype": "<f8",
+      "shape": [
+       1
+      ],
+      "sha256": "6c3c396ed6b5c36dcae172271f462051b1266b851e92df3deea8ac65478fd712"
+     }
+    }
+   },
+   "value_key": "ff14051e183d43a886a7a16ae2233401c623dbf9e4cfb5aebc3edb9abb25c58d"
+  },
   "TransientThermalResult": {
    "tag": "TransientThermalResult",
    "file": "{\"$type\": \"TransientThermalResult\", \"time\": {\"$array\": \".time\"}, \"traces\": {\"t\": {\"$array\": \".traces['t']\"}}, \"_rises\": {\"$array\": \"._rises\"}, \"_source_free\": null, \"power\": {\"$array\": \".power\"}, \"kept_times\": [], \"switch_times\": [], \"_thickness\": null}",
@@ -7103,6 +7489,46 @@
     }
    },
    "value_key": "5a0a096d8b06b296a1d5e08f2a7364e798dcddf91b6017fc4c863169f9d2115d"
+  },
+  "TemperatureLaw+linear": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"linear\", \"value\": 2.0, \"coefficient\": 0.001, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"linear\",\"value\":2.0,\"coefficient\":0.001,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "5954f6f46d3aaca1c15acaa2784f2b2ea48ee044c4c95b499500eacc872786d7"
+  },
+  "TemperatureLaw+reciprocal_linear": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"reciprocal_linear\", \"value\": 2300000.0, \"coefficient\": 0.0039, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"reciprocal_linear\",\"value\":2300000.0,\"coefficient\":0.0039,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "335318c5ca9b3f7ae251a401f8366cd3e68951cc33fea4e8b69653ba91d1ab16"
+  },
+  "TemperatureLaw+power": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"power\", \"value\": 148.0, \"exponent\": -1.3, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"power\",\"value\":148.0,\"exponent\":-1.3,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "888dab320eb45f43ce2d9feb9ac830366678af2b590702722da21b5aa889f944"
+  },
+  "TemperatureLaw+table": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"table\", \"values\": [1.0, 2.0, 5.0], \"temperatures\": [200.0, 300.0, 400.0]}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"table\",\"values\":[1.0,2.0,5.0],\"temperatures\":[200.0,300.0,400.0]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "c219189500778ca68e439e14bcdb84290c127411f65e6125113d2f09af065f73"
   },
   "Doping+uniform": {
    "tag": "Doping",

@@ -47,6 +47,7 @@ from gfem._optical_shift import (
 )
 from gfem._pytree import register_fields
 from gfem._symmetry import refuse_planes
+from gfem._temperature_law import refuse_em_temperature_laws
 
 if TYPE_CHECKING:
     from gfem.mesh import Mesh
@@ -458,6 +459,7 @@ def electro_optic_shift(
             with a ``mode`` result solved outside the differentiated
             function; on a lossy section, traced node coordinates or ``mu_r``.
     """
+    refuse_em_temperature_laws(model, "gfem.electro_optic_shift")
     refuse_planes(
         (model, potential, mode),
         "gfem.electro_optic_shift",

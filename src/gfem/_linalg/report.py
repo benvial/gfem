@@ -290,6 +290,71 @@ def seed_solve(
     )
 
 
+def newton_step(
+    *, problem: str, iteration: int, residual: float, damping: float
+) -> None:
+    """Log one damped Newton iteration at DEBUG, once its step is taken.
+
+    ``iteration`` counts from 1; ``residual`` is the row-scaled residual
+    norm after the step; ``damping`` the accepted step fraction (1 for a full
+    step). Attributes ``problem`` and the same names.
+    """
+    if not LOGGER.isEnabledFor(logging.DEBUG):
+        return
+    LOGGER.debug(
+        "%s Newton iteration %d: scaled residual %.3e, damping %g",
+        problem,
+        iteration,
+        residual,
+        damping,
+        extra={
+            "problem": problem,
+            "iteration": iteration,
+            "residual": residual,
+            "damping": damping,
+        },
+    )
+
+
+def newton_solve(
+    *,
+    problem: str,
+    converged: bool,
+    iterations: int,
+    continuation_steps: int,
+    smallest_step: float | None,
+) -> None:
+    """Log one nonlinear solve at INFO: Newton iterations and ramp steps.
+
+    ``iterations`` totals the Newton iterations of every attempt;
+    ``continuation_steps`` counts the load-factor steps solved after the
+    full-load attempt failed (0 when it succeeded), ``smallest_step`` the
+    smallest step size tried (``None`` without continuation). Attributes
+    ``problem`` and the same names.
+    """
+    if not LOGGER.isEnabledFor(logging.INFO):
+        return
+    ramp = (
+        ""
+        if smallest_step is None
+        else f", {continuation_steps} continuation steps (smallest {smallest_step:g})"
+    )
+    LOGGER.info(
+        "%s Newton solve %s after %d iterations%s",
+        problem,
+        "converged" if converged else "did not converge",
+        iterations,
+        ramp,
+        extra={
+            "problem": problem,
+            "converged": converged,
+            "iterations": iterations,
+            "continuation_steps": continuation_steps,
+            "smallest_step": smallest_step,
+        },
+    )
+
+
 def port_mode_sweep(
     *,
     ports: Sequence[str],

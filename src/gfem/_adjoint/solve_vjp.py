@@ -94,6 +94,7 @@ from jax.custom_derivatives import SymbolicZero
 
 from gfem import _mpi, _timing
 from gfem._engine.solve_request import SolveRequest
+from gfem._temperature_law import LAW_PROPERTIES
 from gfem.errors import NonDifferentiableError
 
 __all__ = ["adjoint_tolerance", "input_kind", "solve_vjp"]
@@ -130,6 +131,10 @@ def input_kind(path: Sequence[Any], owner: str) -> tuple:  # noqa: PLR0911
     if names[0] == "mesh":
         return ("nodes",)
     if names[0] == "materials":
+        # a temperature law's parameter (materials[region].<property>.<parameter>)
+        # is a "temperature_law" kind of its own, not a permittivity-law one
+        if len(names) > 3 and names[2] in LAW_PROPERTIES:
+            return ("temperature_law", names[1], names[2], names[3])
         # a permittivity law's leaf (eps_r.eps_inf, or a term's parameter
         # eps_r.terms[i].<name>) is a "law" kind: region, then "eps_inf", or
         # the term's index and the parameter's name
@@ -174,6 +179,8 @@ def _describe(kind: tuple) -> str:  # noqa: PLR0911
         return hidden[kind]
     if kind[0] == "nodes":
         return "the mesh node coordinates (model.mesh.nodes)"
+    if kind[0] == "temperature_law":
+        return f"model.materials[{kind[1]!r}].{kind[2]}.{kind[3]}"
     if kind[0] in ("material", "law", "mu_law"):
         tail = kind[2:]
         law = ""

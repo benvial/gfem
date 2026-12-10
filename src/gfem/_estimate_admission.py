@@ -710,7 +710,9 @@ def _lossy_elements(model: Model) -> np.ndarray:
             # placeholder (no traced value read), its loss is the law's
             values = np.asarray(lossy_eps(model, law=1.0))
         else:
-            values = np.asarray(element_tensors(model, name))
+            values = np.asarray(
+                element_tensors(model, name, active=model._domain.active)  # noqa: SLF001
+            )
         lossy = values.imag if name in ("eps_r", "mu_r") else values
         lossy = np.abs(lossy) > 0
         out |= lossy.reshape(len(out), -1).any(axis=1)

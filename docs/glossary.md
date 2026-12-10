@@ -523,9 +523,15 @@ Insulated surface
   An exterior surface of the {term}`thermal domain` that no thermal boundary
   names: no heat crosses it (`Model.default_insulated` lists the named ones). See {doc}`recipes/heater-temperature`.
 
+Temperature law
+  A conductivity that depends on the temperature: a {py:obj}`gfem.TemperatureLaw`
+  given as a material's `thermal_conductivity` or `conductivity`. A steady solve
+  then iterates to the temperature that its own conductivity sets. See {doc}`recipes/temperature-dependent-properties`.
+
 Temperature rise
   The temperature minus the {term}`source-free temperature`, in kelvin: the
-  part of the temperature linear in the heat sources. When every boundary
+  part of the temperature linear in the heat sources when every conductivity is
+  constant. When every boundary
   shares one temperature, it is the temperature above that one. See {doc}`recipes/heater-temperature`.
 
 Source-free temperature

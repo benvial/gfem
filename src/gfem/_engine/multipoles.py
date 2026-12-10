@@ -77,7 +77,9 @@ def _contrast(
     ``(n,)``, or ``(n, 3, 3)`` when any material is a tensor.
     """
     eps = eps_at(model, omega)
-    sigma = element_tensors(model, "conductivity").real
+    read = np.zeros(len(model.mesh.volume_elements), bool)
+    read[rows] = True
+    sigma = element_tensors(model, "conductivity", active=read).real
     if eps.ndim != sigma.ndim:
         eye = np.eye(3)
         eps, sigma = (

@@ -1,0 +1,51 @@
+{
+ "figure": "temperature-dependent-properties",
+ "format": "svg",
+ "size_px": [
+  600,
+  269
+ ],
+ "alt": "Mean temperature rise of the heater against the drive current from 2 to 10 mA: with a constant conductivity the rise grows as the square of the current, and with the TiN law it bends above it, reaching 74.5 K at 10 mA",
+ "axes": [
+  {
+   "x": "heater current (mA)",
+   "y": "heater mean rise (K)"
+  }
+ ],
+ "dimensionless": [],
+ "colours": {
+  "light": [
+   "#262626",
+   "#2a78d6",
+   "#3d3d3d",
+   "#6b6b6b",
+   "#9a9a96",
+   "#dcdcdc",
+   "#eb6834"
+  ],
+  "dark": [
+   "#333333",
+   "#3987e5",
+   "#5a5a57",
+   "#9a9a96",
+   "#c8c8c5",
+   "#d95926",
+   "#ececea"
+  ]
+ },
+ "colormaps": {
+  "light": [],
+  "dark": []
+ },
+ "fields": [],
+ "vectors": [],
+ "media": [],
+ "sources": {
+  "code": "7b589f278d65ff97fb043677ccea0221afd36f42be8df7dace882883915934d9",
+  "draw": "8c4957d74119f50cb4fac1c34e7c00e134cc48ec627db70781a9419adc60c08e",
+  "script": "8c3f4820fbdf98ce91050448252d0c795f72b74bbc565a9f143af02e5323abb1",
+  "files": {
+   "docs/tutorials/data/heater_w2.msh": "40c7d51666f53aee74e54f1c1af2fdf8ea9a0b84c0312bf335708ead2d79dc59"
+  }
+ }
+}

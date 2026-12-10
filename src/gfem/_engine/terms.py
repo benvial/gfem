@@ -874,7 +874,7 @@ def conductivity_piece(
     dx = quadrature.dx(order, definedonelements=tets)
     active = model._domain.active  # noqa: SLF001
     # an anisotropic material gives its 3x3 tensor
-    sigma = element_tensors(model, "conductivity").real
+    sigma = element_tensors(model, "conductivity", active=active).real
     sigma = np.where(active.reshape((-1,) + (1,) * (sigma.ndim - 1)), sigma, 0.0)
     # eta0 sigma scale (real symmetric sigma); its derivative eta0 leaves
     # out the length scale

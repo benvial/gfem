@@ -50,7 +50,14 @@ from gfem._sources import (
 )
 from gfem._text import hertz_band
 from gfem.semiconductor import Doping
-from gfem.thermal import HeatSource, Trace, _check_finite
+from gfem.thermal import (
+    HeatSource,
+    Trace,
+    _check_finite,
+    _check_non_negative,
+    _one_drive,
+    _per_name,
+)
 
 if TYPE_CHECKING:
     from gfem._pml import PML
@@ -63,6 +70,7 @@ __all__ = [
     "Driven",
     "Eigenmode",
     "ElectricDipole",
+    "ElectroThermal",
     "Electrostatic",
     "GaussianBeam",
     "IncidentField",
@@ -399,8 +407,23 @@ class SteadyThermal:
 
     The result (`gfem.SteadyThermalResult`) holds the temperature and its
     rise: the part linear in the heat sources given here, which scales
-    with their power. The boundary data (fixed temperatures, ambients and
-    heat fluxes) set the source-free temperature the rise is added to.
+    with their power when every conductivity is constant. The boundary data
+    (fixed temperatures, ambients and heat fluxes) set the source-free
+    temperature the rise is added to.
+
+    A region whose ``thermal_conductivity`` is a `gfem.TemperatureLaw` makes
+    the problem nonlinear: the solve is a damped Newton iteration, started
+    from one linear solve, that falls back to ramping the heat sources (and
+    the boundary data's departure from their mean) when the plain iteration
+    fails. The rise is then still the temperature minus the source-free
+    temperature, which is no longer linear in the sources. Newton factors a
+    nonsymmetric matrix, so only ``linear_solver="auto"`` or ``"direct"``
+    solve it (another choice raises `NotImplementedError`). `jax.grad`,
+    `jax.jit` and `jax.vmap` work over such a model (the converged state's
+    derivative comes from one adjoint solve of the Newton Jacobian), and
+    `gfem.heat_flow` refuses its result. `gfem.ThermalConvergenceError` is
+    raised when Newton does not converge, and `gfem.TemperatureRangeWarning`
+    when a table law is read outside its table.
 
     Example:
         A heater dissipating 10 mW over a substrate held at 293.15 K::
@@ -441,6 +464,224 @@ class SteadyThermal:
 
 
 register_fields(SteadyThermal, ("heat",))
+
+
+#: The keywords of an `ElectroThermal` drive.
+_ET_DRIVES = "voltage=, current=, power= or power_per_length="
+
+
+def _et_per_terminal(value: Any, names: tuple[str, ...], what: str) -> jax.Array:
+    """An `ElectroThermal` drive per terminal (``names`` order, missing 0)."""
+    given = _per_name(
+        value,
+        names,
+        label=f"ElectroThermal {what}",
+        unknown=lambda key: (
+            f"ElectroThermal: {what} names {key!r}, which is not a terminal; "
+            f"the terminals are {', '.join(map(repr, names))}."
+        ),
+        several=(
+            f"ElectroThermal has {len(names)} terminals "
+            f"({', '.join(map(repr, names))}), so give {what} as a mapping "
+            f"from terminal name to value, e.g. {what}={{{names[0]!r}: ...}}."
+        ),
+    )
+    return jnp.stack([given.get(n, jnp.asarray(0.0)) for n in names])
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class ElectroThermal:
+    r"""The joint steady state of the current and the temperature.
+
+    The potential $\varphi$ in the conductors (every volume whose material
+    has a ``conductivity``, as `gfem.DCConduction`) and the temperature $T$
+    in the thermal domain solve together
+
+    .. math::
+
+        -\nabla\cdot(\sigma(T)\nabla\varphi) = 0, \qquad
+        -\nabla\cdot(k(T)\nabla T) = \sigma(T)\,|\nabla\varphi|^2 + q,
+
+    with $q$ the power density of ``heat``. ``conductivity`` and
+    ``thermal_conductivity`` may be `gfem.TemperatureLaw` values (constants
+    work too, and then the solve reproduces `gfem.DCConduction`,
+    `gfem.joule_heating` and `gfem.SteadyThermal` one after the other). The
+    boundary conditions are the model's: the potential is fixed on the
+    terminals and the ground (every other conductor surface insulated), the
+    temperature by its `gfem.FixedTemperature`, `gfem.Convection` and
+    `gfem.HeatFlux` conditions. Every conductor must lie in the thermal
+    domain: its Joule heat has to go somewhere.
+
+    One drive is given, with the rules of `gfem.joule_heating`:
+
+    - ``voltage`` in V, or ``current`` in A into the terminal: a number for
+      one terminal, or a mapping from terminal name to value (missing
+      terminals at 0 V or 0 A). A current drive needs a ground.
+    - ``power`` in W, or ``power_per_length`` in W/m: one terminal and a
+      ground only.
+
+    On a cross-section mesh (`gfem.Mesh.from_gmsh_cross_section`) drive by
+    ``current`` or ``power_per_length``; ``voltage`` and ``power`` raise, and
+    ``power_per_length`` raises on a 3D mesh. A current or power drive makes
+    the terminal voltages unknowns of the solve.
+
+    The solve is a damped Newton iteration on both fields at once, started
+    from the source-free temperature, the potential of one linear solve with
+    the conductivity frozen there, and one thermal solve with its Joule heat;
+    a failure retries with the drive ramped up from zero. The Jacobian is
+    nonsymmetric, so only ``linear_solver="auto"`` or ``"direct"`` solve it.
+    A current drive on a conductor whose resistance grows with the
+    temperature has no steady state beyond a critical current (thermal
+    runaway): `gfem.ThermalConvergenceError` is raised then, and a voltage
+    drive of the same nominal power converges. `jax.grad`, `jax.jit` and
+    `jax.vmap` work over the model or the problem (the derivative of the
+    converged state comes from one adjoint solve of the coupled Jacobian).
+
+    The result (`gfem.ElectroThermalResult`) is a `gfem.SteadyThermalResult`
+    that also holds the potential and the terminal voltages and currents.
+
+    Example:
+        A heater between two pads carrying 25 mA::
+
+            problem = gfem.ElectroThermal(
+                terminals={"pad_a": "pad_a_top"}, ground="pad_b_top", current=25e-3
+            )
+            result = gfem.solve(model, problem)
+            result.voltage  # V
+
+    Args:
+        terminals: Terminal name -> its surface name or names, as
+            `gfem.DCConduction`. A list of surface names makes one terminal
+            per surface, named after it.
+        ground: The surface name or names held at 0 V.
+        voltage: Terminal voltage(s) in V.
+        current: Terminal current(s) in A, into the terminal.
+        power: The device's total electrical power in W.
+        power_per_length: The device's power per unit length in W/m.
+        heat: Further `gfem.HeatSource` objects (one or a sequence); they
+            superpose on the Joule heat.
+
+    Raises:
+        TypeError: A name is not a string, a drive value is not a real
+            scalar, or ``heat`` is not a heat source or a sequence of them.
+        ValueError: No terminal, or a surface in two terminals or in a
+            terminal and the ground; not exactly one drive; a drive that
+            does not fit the terminals; a negative or zero power or power per
+            length (use `gfem.SteadyThermal` for an unheated device); a
+            current drive without a ground.
+        KeyError: A drive mapping names an unknown terminal.
+
+    `gfem.solve` raises ValueError when no volume conducts, a terminal or
+    the ground touches no conductor, a conductor lies outside the thermal
+    domain, a drive does not fit the mesh (a cross-section takes no
+    ``voltage`` or ``power``), or a connected piece of the thermal domain
+    has no heat sink; `gfem.ThermalConvergenceError` when Newton does not
+    converge.
+    """
+
+    terminals: tuple[tuple[str, tuple[str, ...]], ...]
+    ground: tuple[str, ...]
+    voltage: jax.Array | None
+    current: jax.Array | None
+    power: jax.Array | None
+    power_per_length: jax.Array | None
+    heat: tuple[HeatSource, ...]
+    _rule: ClassVar[str] = "gfem._engine.electro_thermal:ElectroThermalRule"
+    _physics: ClassVar[str] = "thermal"
+
+    def __init__(
+        self,
+        terminals: Mapping[str, str | list[str] | tuple[str, ...]] | list[str],
+        ground: str | list[str] | tuple[str, ...] = (),
+        *,
+        voltage: Any = None,
+        current: Any = None,
+        power: Any = None,
+        power_per_length: Any = None,
+        heat: HeatSource | Sequence[HeatSource] = (),
+    ) -> None:
+        """Validate and normalize (see the class docstring)."""
+        items, ground = _terminals(terminals, ground, "ElectroThermal")
+        names = tuple(n for n, _ in items)
+        name, value = _one_drive(
+            "ElectroThermal",
+            _ET_DRIVES,
+            {
+                "voltage": voltage,
+                "current": current,
+                "power": power,
+                "power_per_length": power_per_length,
+            },
+        )
+        drives: dict[str, Any] = dict.fromkeys(
+            ("voltage", "current", "power", "power_per_length")
+        )
+        if name in ("voltage", "current"):
+            drives[name] = _et_per_terminal(value, names, name)
+            if name == "current" and not ground:
+                raise ValueError(
+                    "ElectroThermal: current= needs a ground: with no surface "
+                    "held at 0 V the terminal voltages are defined up to a "
+                    "constant. Give ground=, or drive by voltage=."
+                )
+        else:
+            if len(names) != 1 or not ground:
+                raise ValueError(
+                    f"ElectroThermal: {name}= fixes the drive for one terminal and "
+                    f"a ground only, but the problem has terminals "
+                    f"{', '.join(map(repr, names))}"
+                    f"{'' if ground else ' and no ground'}. Give the terminal "
+                    "voltages or currents instead."
+                )
+            total = _check_finite(value, f"ElectroThermal {name}")
+            _check_non_negative(total, f"ElectroThermal: {name}")
+            if not is_traced(total) and float(total) == 0.0:
+                raise ValueError(
+                    f"ElectroThermal: {name}= must be > 0, got 0: a drive that "
+                    "sets no voltage has no state to solve for. Use "
+                    "gfem.SteadyThermal for an unheated device."
+                )
+            drives[name] = total
+        object.__setattr__(self, "terminals", tuple(items))
+        object.__setattr__(self, "ground", ground)
+        for key, amount in drives.items():
+            object.__setattr__(self, key, amount)
+        object.__setattr__(self, "heat", _heat_sources(heat, "ElectroThermal"))
+
+    @property
+    def terminal_names(self) -> tuple[str, ...]:
+        """Terminal names, in the order of the result's voltage and current."""
+        return tuple(name for name, _ in self.terminals)
+
+    @property
+    def drive(self) -> str:
+        """The drive's keyword.
+
+        One of ``"voltage"``, ``"current"``, ``"power"`` or ``"power_per_length"``.
+        """
+        return next(
+            k
+            for k in ("voltage", "current", "power", "power_per_length")
+            if getattr(self, k) is not None
+        )
+
+    def __repr__(self) -> str:
+        terms = ", ".join(f"{n!r}: {list(s)}" for n, s in self.terminals)
+        ground = f", ground={list(self.ground)}" if self.ground else ""
+        drive = self.drive
+        try:
+            amount = np.asarray(getattr(self, drive)).tolist()
+        except (TypeError, jax.errors.TracerArrayConversionError):
+            amount = "..."
+        return (
+            f"ElectroThermal(terminals={{{terms}}}{ground}, {drive}={amount}, "
+            f"heat={list(self.heat)!r})"
+        )
+
+
+register_fields(
+    ElectroThermal, ("voltage", "current", "power", "power_per_length", "heat")
+)
 
 
 #: Two grid times closer than this fraction of the step are the same time.

@@ -19,6 +19,7 @@ from gfem import _symmetry
 from gfem._boundaries import WavePort, offset_free
 from gfem._domain import physics_of
 from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._temperature_law import refuse_temperature_law
 from gfem.errors import PortGeometryError
 from gfem.mesh import LENGTH_UNITS
 from gfem.model import Model
@@ -301,6 +302,9 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
         material = model.materials[region]
         refuse_mu_law(material, f"WavePort {port.name!r}'s line section", region)
         if isinstance(material, Material):
+            refuse_temperature_law(
+                material, "conductivity", region, "The line section of a port mode"
+            )
             eps[rows] = _permittivity(material)[0][0, 0]
             mu[rows] = complex(np.asarray(material.mu_r, complex))
             sigma[rows] = float(np.asarray(material.conductivity, float))

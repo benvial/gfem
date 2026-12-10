@@ -41,6 +41,7 @@ from gfem._materials import (
     principal_tensor,
 )
 from gfem._pml import Stretch, layer_tetrahedra
+from gfem._temperature_law import refuse_temperature_law
 from gfem._text import hertz
 from gfem.conventions import EXTERIOR_THICKNESS_FACTOR
 from gfem.errors import PortGeometryError
@@ -979,6 +980,9 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
         # one place to lift: the section holds nu = 1/mu as numbers
         refuse_mu_law(material, f"WavePort {port.name!r}'s section", region)
         if isinstance(material, Material):
+            refuse_temperature_law(
+                material, "conductivity", region, "The section of a port mode"
+            )
             eps, eps_name = _permittivity(material)
             mu = principal_tensor(material.mu_r, material.axes).astype(complex)
             sigma = principal_tensor(material.conductivity, material.axes)

@@ -90,6 +90,7 @@ from gfem._sources import (
     TabulatedIncidentField,
     qualified,
 )
+from gfem._temperature_law import TemperatureLaw, law_leaves
 from gfem.errors import LinearSolverConvergenceError
 from gfem.measurements import InterfaceParticipation
 from gfem.mesh import (
@@ -114,6 +115,7 @@ from gfem.problems import (
     Driven,
     Eigenmode,
     Electrostatic,
+    ElectroThermal,
     KerrDriven,
     MechanicalEigenmode,
     Piezoelectric,
@@ -128,6 +130,7 @@ from gfem.results import (
     DrivenResult,
     EigenmodeResult,
     ElectrostaticResult,
+    ElectroThermalResult,
     Field,
     KerrDrivenResult,
     MechanicalEigenmodeResult,
@@ -781,6 +784,24 @@ def _terminal_args(
     return {"terminals": dict(problem.terminals), "ground": problem.ground}
 
 
+def _electro_thermal_args(problem: ElectroThermal, _: _codec.Context) -> dict[str, Any]:
+    drive = problem.drive
+    value = getattr(problem, drive)
+    if drive in ("voltage", "current"):
+        value = {
+            name: float(v)
+            for name, v in zip(problem.terminal_names, np.asarray(value), strict=True)
+        }
+    else:
+        value = float(value)
+    return {
+        "terminals": dict(problem.terminals),
+        "ground": problem.ground,
+        drive: value,
+        "heat": problem.heat,
+    }
+
+
 def _piezoelectric_args(problem: Piezoelectric, _: _codec.Context) -> dict[str, Any]:
     return {
         "frequency": problem.frequency,
@@ -1009,6 +1030,38 @@ for _cls in (Material, MaterialField):
 # and its solve key are unchanged
 for _cls in (PermittivityLaw, PermeabilityLaw):
     _codec.register(_cls, omitted={"frequency_range": None})
+
+
+def _temperature_law_args(law: TemperatureLaw, _: _codec.Context) -> dict[str, Any]:
+    """The form and the parameters it uses, as numbers and lists."""
+    args: dict[str, Any] = {"form": law.form}
+    for name, value in law_leaves(law):
+        if is_traced(value):
+            raise TypeError(
+                f"a TemperatureLaw {name} is computed inside jax.grad, jax.jit "
+                "or jax.vmap: a job file holds concrete values."
+            )
+        a = np.asarray(value, dtype=float)
+        args[name] = float(a) if a.ndim == 0 else [float(x) for x in a]
+    if law.temperatures is not None:
+        args["temperatures"] = list(law.temperatures)
+    return args
+
+
+# a law's own record, with only the parameters its form uses
+_codec.register(
+    TemperatureLaw,
+    to_args=_temperature_law_args,
+    names=(
+        "form",
+        "value",
+        "coefficient",
+        "exponent",
+        "reference_temperature",
+        "temperatures",
+        "values",
+    ),
+)
 for _cls in (
     Drude,
     Lorentz,
@@ -1034,6 +1087,7 @@ for _cls in (
     # a joule source's power density goes to the sidecar by its leaf path
     HeatSource,
     SteadyThermal,
+    ElectroThermalResult,
     LumpedPort,
     NetworkParameters,
     SweepInfo,
@@ -1274,6 +1328,7 @@ _codec.register(
 _codec.register(MechanicalEigenmodeResult)
 _codec.register(Electrostatic, to_args=_terminal_args)
 _codec.register(DCConduction, to_args=_terminal_args)
+_codec.register(ElectroThermal, to_args=_electro_thermal_args)
 _codec.register(Doping, to_args=_doping_args)
 _codec.register(
     DriftDiffusion,

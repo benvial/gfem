@@ -20,6 +20,7 @@ from gfem._materials import MaterialField
 from gfem._periodic import check_nodes
 from gfem._pml import check_layer_nodes
 from gfem._symmetry import check_moved as check_moved_planes
+from gfem._temperature_law import refuse_unsupported_laws
 from gfem.errors import LinearSolverConvergenceError
 from gfem.model import _PHYSICS_NAMES, Model
 from gfem.options import SolverOptions
@@ -336,7 +337,7 @@ def _solve(
             _mpi.refuse(model, problem, options)
         rule_class = _rule_class(problem, model.mesh.dim)
         check_problem(problem, model)
-        _check_domain(model, problem)
+        _check_domain(model, problem, rule_class)
         _check_blends(model, problem)
         if resolved is None:
             rule = rule_class(model, problem, options)
@@ -458,18 +459,24 @@ def _end_of_solve[T](options: SolverOptions, comm: Any, outputs: T) -> T:
     return outputs
 
 
-def _check_domain(model: Model, problem: Any) -> None:
+def _check_domain(model: Model, problem: Any, rule_class: Any) -> None:
     """Raise when the problem's physics has nothing left to solve on.
 
     A model needs some volume in some physics' domain; an empty
     domain for one physics raises when a problem of that physics is solved.
     A problem names its physics as ``_physics`` (`physics_of`).
 
+    Then refuses a temperature law that ``rule_class`` does not solve
+    (`gfem._temperature_law.refuse_unsupported_laws`).
+
     Raises:
         ValueError: Every volume is excluded from the problem's physics.
+        NotImplementedError: A region of the domain holds a temperature law
+            on a property the problem reads and the rule does not solve.
     """
     physics = physics_of(problem)
     if model._domain_of(physics).active.any():  # noqa: SLF001
+        refuse_unsupported_laws(model, problem, rule_class)
         return
     name = _PHYSICS_NAMES[physics]
     raise ValueError(

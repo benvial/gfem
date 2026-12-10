@@ -209,7 +209,11 @@ class Eigenmode2DRule(EigenmodeRule):
         # tangent, the conductivity and the imaginary eps_r), but for a law
         # region, which reads its permittivity at the mode
         epsc_weight = energy2d.weights(model, "Hz", omega)
-        sigma = element_values(model, "conductivity").real
+        sigma = element_values(
+            model,
+            "conductivity",
+            active=model._domain.active,  # noqa: SLF001
+        ).real
         weight = epsc_weight / (2 * omega**2 * const.epsilon_0)
         for lr in dispersion.law_regions(model):
             # the Brillouin energy permittivity eps_W over |eps|^2

@@ -69,6 +69,7 @@ from gfem._field import FieldMap
 from gfem._linalg import Handle, Kind, Operator, ResolvedLinearSolver, report
 from gfem._linalg.base import free_mask
 from gfem._materials import Material, MaterialField
+from gfem._temperature_law import TemperatureLaw
 from gfem.mesh import Mesh
 from gfem.model import Model, check_surface
 from gfem.options import SolverOptions
@@ -112,11 +113,15 @@ def _conducts(material: Any) -> bool:
     A `Material` conducts when its conductivity is not zero; a
     `MaterialField` when its conductivity is given and, for concrete
     values, not all zero. A traced field's values are unknown before the
-    solve: it conducts, and a zero value then raises in the forward.
+    solve: it conducts, and a zero value then raises in the forward. A
+    temperature law conducts: it is positive at every temperature (checked
+    at construction).
     """
     value = getattr(material, "conductivity", None)
     if value is None:
         return False
+    if isinstance(value, TemperatureLaw):
+        return True
     if isinstance(material, Material):
         return bool(np.any(np.asarray(value, float) != 0))
     if isinstance(material, MaterialField) and is_traced(value):
@@ -124,8 +129,13 @@ def _conducts(material: Any) -> bool:
     return bool(np.any(np.asarray(value) != 0))
 
 
-def conductors(model: Model, problem: DCConduction) -> _Conductors:
+def conductors(
+    model: Model, problem: Any, *, owner: str = "DCConduction"
+) -> _Conductors:
     """The conduction domain: conducting regions minus floating pieces.
+
+    ``problem`` is a `DCConduction` or any problem with ``terminals`` and
+    ``ground`` (an `ElectroThermal`); ``owner`` names it in the messages.
 
     Raises:
         ValueError: No volume of the DC conduction domain conducts, or a
@@ -140,7 +150,7 @@ def conductors(model: Model, problem: DCConduction) -> _Conductors:
     conducting &= active
     if not conducting.any():
         raise ValueError(
-            "DCConduction: no volume conducts. The conductors are the volumes "
+            f"{owner}: no volume conducts. The conductors are the volumes "
             "whose material has conductivity > 0 (and that are not excluded "
             'from DC conduction, excluded={"dc_conduction": ...}): give the '
             "conductor's material a conductivity, e.g. "
@@ -157,7 +167,7 @@ def conductors(model: Model, problem: DCConduction) -> _Conductors:
         tris = surface_triangles(mesh, surfaces)
         if not np.isin(face_keys(tris, n_nodes), faces).any():
             raise ValueError(
-                f"DCConduction: {label} ({', '.join(repr(s) for s in surfaces)}) "
+                f"{owner}: {label} ({', '.join(repr(s) for s in surfaces)}) "
                 "touches no conducting volume. The conductors are the volumes "
                 "whose material has conductivity > 0, minus those excluded from "
                 'DC conduction (excluded={"dc_conduction": ...}). Put the '
@@ -196,6 +206,20 @@ def conductors(model: Model, problem: DCConduction) -> _Conductors:
         pinned=np.flatnonzero(pinned),
         conducting=conducting,
     )
+
+
+def free_dofs(space: ngs.FESpace, mesh: Mesh, pinned: np.ndarray) -> ngs.BitArray:
+    """``space``'s free DOFs, less those of the ``pinned`` tetrahedra (held at 0 V)."""
+    free = ngs.BitArray(space.FreeDofs())
+    if pinned.size:
+        built = discretization(mesh).built
+        order = np.argsort(built.cell_order)
+        for tet in pinned:
+            element = ngs.ElementId(ngs.VOL, int(order[tet]))
+            for dof in space.GetDofNrs(element):
+                if dof >= 0:
+                    free.Clear(dof)
+    return free
 
 
 def conductivity(model: Model, built: EngineMesh) -> ngs.CoefficientFunction:
@@ -356,16 +380,7 @@ class DCConductionRule:
 
     def _free_dofs(self, space: ngs.FESpace) -> ngs.BitArray:
         """The space's free DOFs, less those of floating pieces (held at 0 V)."""
-        free = ngs.BitArray(space.FreeDofs())
-        if self.domain.pinned.size:
-            built = discretization(self._mesh).built
-            order = np.argsort(built.cell_order)
-            for tet in self.domain.pinned:
-                element = ngs.ElementId(ngs.VOL, int(order[tet]))
-                for dof in space.GetDofNrs(element):
-                    if dof >= 0:
-                        free.Clear(dof)
-        return free
+        return free_dofs(space, self._mesh, self.domain.pinned)
 
     def _prepare(
         self, space: ngs.FESpace, sigma: ngs.CoefficientFunction, tolerance: float
@@ -693,16 +708,18 @@ class DCConductionRule:
         )
 
 
-def _check_surface(model: Model, name: str, role: str) -> None:
+def _check_surface(
+    model: Model, name: str, role: str, owner: str = "DCConduction"
+) -> None:
     check_surface(
         model.mesh,
         name,
-        f"DCConduction {role}",
+        f"{owner} {role}",
         " Give the conductor's contact surfaces instead.",
     )
     if not model._domain_of(_PHYSICS).touches(name):  # noqa: SLF001
         raise ValueError(
-            f"DCConduction {role} surface {name!r} does not border the DC "
+            f"{owner} {role} surface {name!r} does not border the DC "
             "conduction solve domain (it lies inside volumes excluded from DC "
             "conduction). Name a surface of a conductor, or exclude fewer volumes "
             '(excluded={"dc_conduction": ...}).'
@@ -717,6 +734,7 @@ def _check_apart(
     model: Model,
     terminals: tuple[tuple[str, tuple[str, ...]], ...],
     ground: tuple[str, ...],
+    owner: str = "DCConduction",
 ) -> None:
     """Terminals and the ground must not touch: touching contacts are one."""
     groups = [(f"terminal {n!r}", _nodes(model, s)) for n, s in terminals]
@@ -727,7 +745,7 @@ def _check_apart(
             shared = np.intersect1d(na, nb).size
             if shared:
                 raise ValueError(
-                    f"DCConduction: {a} and {b} touch ({shared} shared mesh "
+                    f"{owner}: {a} and {b} touch ({shared} shared mesh "
                     "nodes), so they are one contact at one potential. Merge "
                     "them into one terminal, or separate them in the geometry."
                 )

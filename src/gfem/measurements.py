@@ -103,6 +103,7 @@ from gfem._symmetry import (
     refuse_planes,
     sorted_planes,
 )
+from gfem._temperature_law import refuse_em_temperature_laws
 from gfem._truncation import truncation
 from gfem.conventions import MODE_ENERGY
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
@@ -1360,6 +1361,7 @@ def optical_force(
             computed inside `jax.jit` or `jax.vmap` (name the regions, or
             call outside `jax.jit`).
     """
+    refuse_em_temperature_laws(model, "gfem.optical_force")
     from gfem._field import Field
     from gfem._optical_force import evaluate
     from gfem.model import Model
@@ -2744,6 +2746,7 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             field are differentiated; on a 2D model, a material
             value or the node coordinates are.
     """
+    refuse_em_temperature_laws(model, "gfem.electric_energy")
     from gfem._field import Field
     from gfem.model import Model
 

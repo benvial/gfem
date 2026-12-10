@@ -16,6 +16,7 @@ import numpy as np
 from gfem._checks import is_traced
 from gfem._pytree import register_fields
 from gfem._raman_spectrum import RamanSpectrum
+from gfem._temperature_law import LAW_PROPERTIES, TemperatureLaw, holds_temperature_law
 from gfem.errors import NonDifferentiableError
 from gfem.semiconductor import Mobility
 
@@ -717,10 +718,20 @@ def _check_shape(prop: _Property, arr: np.ndarray, owner: str) -> None:
 
 def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
     """Raise if ``value``, a constant property's value, is a law or a term."""
+    if holds_temperature_law(value):
+        raise ValueError(_temperature_law_message(prop, value, owner))
     if not _is_law(value):
         return
     if prop.name == "mu_r":
         _refuse_mu_value(value, owner)
+    if prop.name in LAW_PROPERTIES:
+        raise ValueError(
+            f"{owner}: {prop.name} cannot be a permittivity or permeability "
+            "law or term; only eps_r and mu_r can depend on frequency. A "
+            "conductivity that depends on temperature "
+            f"is gfem.TemperatureLaw (for example gfem.TemperatureLaw.linear): "
+            f"give {prop.name}=<TemperatureLaw>."
+        )
     if prop.name != "eps_r":
         raise ValueError(
             f"{owner}: {prop.name} cannot be a permittivity law or term; "
@@ -737,6 +748,27 @@ def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
     raise ValueError(
         f"{owner}: a permittivity law is not a constant value. Give "
         "gfem.Material(eps_r=<law>) (or three laws along `axes`) to a region."
+    )
+
+
+def _temperature_law_message(prop: _Property, value: Any, owner: str) -> str:
+    """Why ``value``, a temperature law (or a tuple holding one), cannot be ``prop``."""
+    if prop.name in LAW_PROPERTIES:
+        if isinstance(value, TemperatureLaw):  # reached only in a tuple of laws
+            return f"{owner}: {prop.name} holds a temperature law."
+        return (
+            f"{owner}: {prop.name} holds a gfem.TemperatureLaw inside a tuple or "
+            "matrix, but a temperature law is scalar and isotropic. Give "
+            f"{prop.name}=<one TemperatureLaw>, or constant principal values."
+        )
+    hint = (
+        "; a permittivity that depends on frequency is gfem.PermittivityLaw"
+        if prop.name == "eps_r"
+        else ""
+    )
+    return (
+        f"{owner}: {prop.name} cannot be a gfem.TemperatureLaw; only "
+        f"thermal_conductivity and conductivity can depend on temperature{hint}."
     )
 
 
@@ -1834,7 +1866,9 @@ class Material:
             value of the permittivity is then ``eps_r[k] (1 - i tan_delta[k])``.
         conductivity: The electrical conductivity in S/m, in the same forms
             as `eps_r`, each principal value >= 0 (not the thermal
-            conductivity, which is `thermal_conductivity`).
+            conductivity, which is `thermal_conductivity`). One scalar
+            may be a `TemperatureLaw` (the conductivity of a metal that
+            depends on temperature), read by the electro-thermal solve.
         axes: Three orthonormal vectors, as rows: the principal directions
             shared by `eps_r`, `mu_r`, `tan_delta` and `conductivity`.
             ``None``: the coordinate axes. At a wave port one of them must
@@ -1845,7 +1879,9 @@ class Material:
             every matrix is diagonal). Equal principal values are stored as
             one value.
         thermal_conductivity: The thermal conductivity in W/(m K), > 0,
-            read by thermal problems. ``None`` means not given.
+            read by thermal problems, or a `TemperatureLaw` for a
+            conductivity that depends on the temperature. ``None`` means
+            not given.
         mass_density: The mass density in kg/m^3, > 0, read by transient
             thermal and piezoelectric problems (``density=`` is its
             deprecated name, kept for one release with a
@@ -2046,6 +2082,8 @@ class Material:
     ) = 1.0
     mu_r: float | tuple[float, float, float] = 1.0
     tan_delta: float | tuple[float, float, float] = 0.0
+    # a TemperatureLaw is also accepted (conductivity, thermal_conductivity): it
+    # is held beside the numbers and every reader refuses or evaluates it
     conductivity: float | tuple[float, float, float] = 0.0
     axes: tuple[tuple[float, float, float], ...] | None = None
     thermal_conductivity: float | None = None
@@ -2077,6 +2115,15 @@ class Material:
 
     def __post_init__(self) -> None:
         owner = f"Material {self.name!r}" if self.name else "Material"
+        laws = _temperature_laws(self, owner)
+        for name in laws:
+            # a law is a value of its own: the constant checks see a neutral number
+            object.__setattr__(self, name, 1.0)
+        self._init_values(owner)
+        for name, law in laws.items():
+            object.__setattr__(self, name, law)
+
+    def _init_values(self, owner: str) -> None:
         tensor = _material_eo_tensor(self.electro_optic_tensor, owner)
         object.__setattr__(self, "electro_optic_tensor", tensor)
         stiffness = _material_solid_tensor(_STIFFNESS, self.stiffness, owner)
@@ -2168,6 +2215,20 @@ class Material:
             for p in PROPERTIES
             if p.may_be_tensor
         )
+
+
+def _temperature_laws(material: Material, owner: str) -> dict[str, TemperatureLaw]:
+    """The temperature laws of ``material``, by property; refuse a misplaced one."""
+    laws: dict[str, TemperatureLaw] = {}
+    for prop in PROPERTIES:
+        value = getattr(material, prop.name)
+        if not holds_temperature_law(value):
+            continue
+        if prop.name in LAW_PROPERTIES and isinstance(value, TemperatureLaw):
+            laws[prop.name] = value
+        else:
+            raise ValueError(_temperature_law_message(prop, value, owner))
+    return laws
 
 
 def _check_anisotropy(material: Material, owner: str) -> None:
@@ -2379,7 +2440,32 @@ def _check_crystal_frame(
 
 
 def _flatten_material_with_keys(m: Material) -> tuple[tuple, tuple]:
-    """A law material's children are its laws (or its tuple of laws).
+    """The children of a material: its permittivity law(s), then its temperature laws.
+
+    A material holding temperature laws flattens as the same material with
+    those fields ``None`` (its permittivity-law children and aux unchanged),
+    then one child per temperature law keyed by the field name; its aux is
+    ``("temperature", names, inner_aux)``. A material without one flattens
+    exactly as before.
+    """
+    names = tuple(
+        n for n in LAW_PROPERTIES if isinstance(getattr(m, n), TemperatureLaw)
+    )
+    if not names:
+        return _flatten_permittivity(m)
+    bare = object.__new__(Material)
+    for n in _MATERIAL_FIELDS:
+        object.__setattr__(bare, n, None if n in names else getattr(m, n))
+    kids, aux = _flatten_permittivity(bare)
+    kids = (
+        *kids,
+        *((jax.tree_util.GetAttrKey(n), getattr(m, n)) for n in names),
+    )
+    return kids, ("temperature", names, aux)
+
+
+def _flatten_permittivity(m: Material) -> tuple[tuple, tuple]:
+    """A law material's only child is its law (or its tuple of laws).
 
     A constant material's every field is static aux data, as when `Material`
     was registered static, so existing models keep their leaves. A tensor of
@@ -2420,6 +2506,18 @@ def _flatten_material(m: Material) -> tuple[tuple, tuple]:
 
 
 def _unflatten_material(aux: tuple, kids: Any) -> Material:
+    if aux[0] == "temperature":
+        _, names, inner = aux
+        kids = tuple(kids)
+        n = len(names)
+        m = _unflatten_permittivity(inner, kids[: len(kids) - n])
+        for name, law in zip(names, kids[len(kids) - n :], strict=True):
+            object.__setattr__(m, name, law)
+        return m
+    return _unflatten_permittivity(aux, kids)
+
+
+def _unflatten_permittivity(aux: tuple, kids: Any) -> Material:
     m = object.__new__(Material)
     has_law, *statics = aux
     mu_law = isinstance(has_law, tuple) and has_law[:1] == ("mu_r",)
@@ -2491,6 +2589,12 @@ def _field_value(prop: _Property, value: Any, principal: bool) -> jax.Array | No
     """A checked field value; ``principal``: three principal values (along `axes`)."""
     if value is None:
         return None
+    if holds_temperature_law(value):
+        raise TypeError(
+            f"MaterialField: {prop.name} cannot be a TemperatureLaw; a law is "
+            "per region: assign gfem.Material("
+            f"{prop.name}=<TemperatureLaw>) to the region."
+        )
     if _is_law(value):
         raise TypeError(
             f"MaterialField: {prop.name} cannot be a PermittivityLaw or term; a "
