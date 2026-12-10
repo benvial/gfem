@@ -5659,7 +5659,8 @@ def _pmg_inputs(
 ) -> PmgInputs | None:
     r"""The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
 
-    ``pmg_gmres`` solves order 2 and 3; periodic pairs, a Bloch wave vector and
+    ``pmg_gmres`` is weighed at orders 2 to 4 (order 1 is the direct level
+    alone, which ``auto`` never picks); periodic pairs, a Bloch wave vector and
     Floquet ports are in its scope (and out of the gauge's). Its estimate is
     the gauged one where the solve is to be gauged: ``gauge="tree_cotree"``,
     or ``"auto"`` in the gauge's scope with :math:`k_0 h_{\min}` at the lowest

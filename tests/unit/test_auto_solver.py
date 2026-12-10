@@ -196,6 +196,8 @@ OVER = {"unknowns": 1000, "in_flight": 1, "general": False, "budget": 1000}
         (2, 13_107_200),
         # 16 KiB x 1000 + 48 KiB x (300 - 200)
         (3, 21_299_200),
+        # 32 KiB x 1000 + 48 KiB x (300 - 200)
+        (4, 37_683_200),
     ],
 )
 def test_pmg_gmres_where_direct_does_not_fit_and_its_estimate_fits_the_memory(
@@ -209,6 +211,17 @@ def test_pmg_gmres_where_direct_does_not_fit_and_its_estimate_fits_the_memory(
     )
     assert choice.kind == "bddc_gmres"
     assert choice.pmg_estimate == estimate
+
+
+def test_order_1_is_never_weighed_for_the_p_multigrid(line, monkeypatch, caplog):
+    # pmg at order 1 is direct's factorization plus Krylov vectors: auto keeps
+    # its default path where direct does not fit, with no estimate
+    _over_budget(monkeypatch)
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    rule = DrivenRule(line, gfem.Driven(LINE_F), gfem.SolverOptions(order=1))
+    assert rule.linear.kind == "bddc_gmres"
+    (record,) = [r for r in caplog.records if hasattr(r, "pmg_estimate")]
+    assert (record.pmg_estimate, record.direct_set) == (None, None)
 
 
 def test_direct_while_it_fits_never_counts_the_direct_set():

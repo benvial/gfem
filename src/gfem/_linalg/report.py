@@ -152,14 +152,17 @@ def pmg_build(
     poor_cells: int,
     unknowns: int,
     frequency: float | None,
+    smoother: bool = True,
 ) -> None:
     """Log one build of the p-multigrid (`gfem._linalg.pmg.PmgHandle`).
 
     ``direct`` of the ``unknowns`` free DOFs are on its direct set,
     ``pml_dofs`` of them on perfectly matched layer cells, and the mesh has
     ``poor_cells`` poor cells; ``frequency`` (Hz) is the operator's, or
-    ``None``. Attributes ``direct_set``, ``direct_share`` and ``pml_share``
-    (fractions of ``unknowns``), ``poor_cells`` and ``frequency``.
+    ``None``. ``smoother`` is false where the direct set is every free DOF
+    and the cycle has no smoother. Attributes ``direct_set``,
+    ``direct_share`` and ``pml_share`` (fractions of ``unknowns``),
+    ``poor_cells``, ``frequency`` and ``smoother``.
     """
     if not LOGGER.isEnabledFor(logging.INFO):
         return
@@ -168,19 +171,21 @@ def pmg_build(
     at = "" if frequency is None else f" at {frequency / 1e9:g} GHz"
     LOGGER.info(
         "p-multigrid%s: %s of %s DOFs on the direct set (%.1f %%; PML DOF share "
-        "%.1f %%, %s poor cells)",
+        "%.1f %%, %s poor cells)%s",
         at,
         f"{direct:,}",
         f"{unknowns:,}",
         100 * direct_share,
         100 * pml_share,
         f"{poor_cells:,}",
+        "" if smoother else "; no smoother: the direct set is the whole system",
         extra={
             "direct_set": direct,
             "direct_share": direct_share,
             "pml_share": pml_share,
             "poor_cells": poor_cells,
             "frequency": frequency,
+            "smoother": smoother,
         },
     )
 

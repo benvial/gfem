@@ -149,17 +149,21 @@ DIRECT_BYTES_PER_UNKNOWN = 48 * 2**10
 #: Bytes per unknown of the p-multigrid by order, its direct set's
 #: higher-order DOFs aside: the operator and its symmetric copy, the
 #: vertex-star factors, the Whitney factor and the Krylov vectors, at or
-#: above every measured peak at order 2 (`pmg_estimate`). A gauged solve takes
+#: above every measured peak at orders 2 to 4 (`pmg_estimate`), $2^{p+1}$ KiB.
+#: Order 1 is absent: there the p-multigrid is the direct factorization plus
+#: Krylov vectors, and the looser memory bound it is held to would pick it
+#: where the direct solver does not fit at the same cost. Nothing above order 4:
+#: it is refused, its peak at or above the direct solver's. A gauged solve takes
 #: twice that: its measured peaks are 2.4-2.7 times the ungauged ones (11.4 and
 #: 21.6 KiB per unknown), which keeps the margin the ungauged constant has.
-PMG_BYTES_PER_UNKNOWN = {2: 8 * 2**10, 3: 16 * 2**10}
+PMG_BYTES_PER_UNKNOWN = {2: 8 * 2**10, 3: 16 * 2**10, 4: 32 * 2**10}
 
 
 class PmgInputs(NamedTuple):
     """What `auto_linear_solver` reads to weigh ``pmg_gmres``.
 
     Attributes:
-        order: The element order, 2 or 3.
+        order: The element order, 2 to 4.
         limit: The memory the process may use, in bytes: the p-multigrid
             pools no factor, so its estimate is held to all of it.
         count: Counts the direct set from the mesh

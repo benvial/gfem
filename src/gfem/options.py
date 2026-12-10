@@ -37,17 +37,13 @@ def _one_of(value: object, name: str, choices: tuple[str, ...]) -> None:
 
 
 def _pmg_order(order: int) -> None:
-    """Raise `ValueError` unless ``order`` is one the p-multigrid solves: 2 or 3."""
-    if order == 1:
+    """Raise `ValueError` unless ``order`` is one the p-multigrid solves: 1 to 4."""
+    if order > 4:
         raise ValueError(
-            "linear_solver='pmg_gmres' needs order 2 or 3, got order 1: at order 1 "
-            "its direct level is the whole system. Use linear_solver='direct'."
-        )
-    if order >= 4:
-        raise ValueError(
-            f"linear_solver='pmg_gmres' needs order 2 or 3, got order {order}: its "
-            "vertex-star blocks above order 3 are not verified in this version of "
-            "gfem. Use linear_solver='direct' or 'bddc_gmres'."
+            f"linear_solver='pmg_gmres' needs an order from 1 to 4, got order {order}: "
+            "above order 4 its vertex-star factors take as much memory per unknown "
+            "as the direct solver's factorization, and their setup is slower. Use "
+            "linear_solver='direct' or 'bddc_gmres'."
         )
 
 
@@ -268,9 +264,9 @@ class SolverOptions:
             factorization (estimated at about 48 KiB per unknown, per
             frequency worker, twice that with a Bloch wave vector) fits in
             half the memory the process may use; else ``"pmg_gmres"`` for a
-            3D model at order 2 or 3 (periodic pairs, Bloch wave vectors and
+            3D model at order 2 to 4 (periodic pairs, Bloch wave vectors and
             Floquet ports included), when its estimate (about 8 KiB per
-            unknown at order 2, 16 KiB at order 3, plus 48 KiB per
+            unknown at order 2, 16 KiB at order 3, 32 KiB at order 4, plus 48 KiB per
             higher-order unknown on its direct set, per frequency worker; 1.5
             and 2 times those with a Bloch wave vector; twice the per-unknown
             part where the solve is gauged, see ``gauge``) fits in all of that
@@ -293,9 +289,13 @@ class SolverOptions:
             model grows in wavelengths, where ``"bddc_gmres"``'s grow with
             the size. At order 2 it needs about a quarter of the direct
             solver's memory, and it is faster than the direct solver from a
-            few million unknowns on. It solves driven problems at order 2 or
-            3 on one process, periodic, Bloch and Floquet ones included; a
-            GPU and MPI ranks raise. See the "Solve a driven model
+            few million unknowns on. It solves driven problems at orders 1 to 4
+            on one process, periodic, Bloch and Floquet ones included; a
+            GPU and MPI ranks raise, and so do orders 5 to 12. At order 1 it
+            is the direct level alone (the direct solver and a few GMRES
+            steps), which ``"auto"`` never picks. Its iterations follow the
+            mesh's cells per wavelength in the material, not the order: refine
+            the mesh, not the order, when they climb. See the "Solve a driven model
             too large for the direct solver" recipe.
             Pick ``"direct"`` explicitly to lift ``"auto"``'s memory guard.
             Pick ``"petsc"`` to use an

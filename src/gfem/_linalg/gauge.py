@@ -392,6 +392,8 @@ class GaugedForm:
           order stay with the smoother.
         - Blocks: the union of the base space's vertex star and the H1
           space's of each vertex, on the free DOFs of :math:`Y`.
+        - Without a smoother (the direct set is every free DOF) there are no
+          blocks and no twin.
         - Twin: a symmetric form on :math:`Y`'s element graph, which holds the
           gauged pattern, with the values of ``mat``. Python builds no
           symmetric-storage matrix on an exact pattern.
@@ -438,13 +440,16 @@ class GaugedForm:
         ]
         if len(stars) != len(h1_stars):  # pragma: no cover - one block per vertex
             raise RuntimeError("The base and H1 spaces have different vertex stars.")
+        whole = int(direct.sum()) == int(free.sum())
         blocks = []
         for a, b in zip(stars, h1_stars, strict=True):
+            if whole:
+                break
             dofs = np.unique(np.concatenate([a, n_base + b]))
             dofs = dofs[free[dofs]]
             if len(dofs):
                 blocks.append(dofs.tolist())
-        twin = self._twin(base, h1, matrix) if symmetric else None
+        twin = self._twin(base, h1, matrix) if symmetric and not whole else None
         layer_free = int((on_layer & free).sum())
         dset = pmg.DirectSet(ngs.BitArray(direct.tolist()), layer_free, poor)
         return dset, blocks, twin, free

@@ -86,6 +86,23 @@ def test_an_soi_straight_at_order_3(tmp_path, monkeypatch):
     assert max(iterations) <= 12
 
 
+def test_an_soi_straight_at_order_1_is_its_direct_level_alone(tmp_path, monkeypatch):
+    # the coarse level is the whole system, so the wavelength resolution does
+    # not matter; GMRES takes the initial check plus at most 2 steps per wave
+    # port (the low-rank port part), here 2 ports: 2 + 2 * 2 = 6 (measured 5)
+    iterations = _solve(_soi(tmp_path, 1.0, h=0.25), SOI, monkeypatch, order=1)
+    assert iterations
+    assert max(iterations) <= 6
+
+
+def test_an_soi_straight_at_order_4(tmp_path, monkeypatch):
+    # 2.2 Whitney cells per silicon wavelength: the coarse level resolves the
+    # wave, so iterations stay near the order-3 count (measured 12, bound +2)
+    iterations = _solve(_soi(tmp_path, 0.5, h=0.2), SOI, monkeypatch, order=4)
+    assert iterations
+    assert max(iterations) <= 14
+
+
 def test_an_soi_straight_swept_at_one_percent_builds_once(tmp_path, monkeypatch):
     model = _soi(tmp_path, 1.0)
     builds = count_builds(monkeypatch, "pmg_gmres")

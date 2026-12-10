@@ -445,6 +445,8 @@ class VCycle(ngs.BaseMatrix):
 
     Attributes:
         form: The form the cycle was built on: its matrix is the residual's.
+        smoother: Whether the cycle smooths; false where the direct set is
+            every free DOF (order 1, or every cell poor or in a PML).
         direct: DOFs on the direct set.
         pml_dofs: DOFs on the closure of a PML cell.
         poor_cells: Poor cells (`POOR_ASPECT`).
@@ -466,25 +468,33 @@ class VCycle(ngs.BaseMatrix):
         the smoother's (band $L D L^\mathsf{T}$ blocks); ``form``'s matrix
         (general storage) is the residual's and the direct level's. For a
         general operator, ``symmetric`` is ``None`` and the smoother's blocks
-        are dense inverses on ``form``'s matrix.
+        are dense inverses on ``form``'s matrix. Without ``blocks`` (the direct
+        set is every free DOF) there is no smoother, and the cycle is the
+        direct level's inverse: exact, so a Krylov solve takes only the steps
+        the low-rank wave-port part of the operator asks for.
         """
         super().__init__()
         self.form = form
         matrix = self._matrix = form.mat
         self._symmetric = symmetric
         self._complex = is_complex
-        if symmetric is None:
+        self._smoother = None
+        if not blocks:
+            # the direct set is every free DOF: the direct level alone is exact
+            self._band = 0
+        elif symmetric is None:
             self._smoother = matrix.CreateBlockSmoother(blocks, parallel=True)
             self._band = _dense_bytes(blocks, is_complex=is_complex)
         else:
             self._smoother = symmetric.mat.CreateBlockSmoother(blocks, parallel=True)
             self._band = _band_bytes(blocks, is_complex=is_complex)
         self._factors = _factor(matrix, direct.dofs, symmetry, is_complex=is_complex)
+        self.smoother = self._smoother is not None
         self.direct = direct.dofs.NumSet()
         self.pml_dofs = direct.pml_dofs
         self.poor_cells = direct.poor_cells
-        self._r = matrix.CreateColVector()
-        self._z = matrix.CreateColVector()
+        self._r = None if self._smoother is None else matrix.CreateColVector()
+        self._z = None if self._smoother is None else matrix.CreateColVector()
 
     @property
     def mat(self) -> ngs.BaseMatrix:
@@ -508,6 +518,9 @@ class VCycle(ngs.BaseMatrix):
 
     def Mult(self, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
         """``y = M x`` (see the class docstring)."""
+        if self._smoother is None:
+            y.data = self._factors.inverse * x
+            return
         r, z = self._r, self._z
         y[:] = 0
         self._smoother.Smooth(y, x)
@@ -594,15 +607,17 @@ class PmgHandle(KrylovHandle):
         else:
             direct = direct_set(space, *cells[:4], pairs=cells.pairs)
             symmetric = None
-            if form_symmetric:
+            free = free_mask(self._freedofs, int(space.ndof))
+            # the direct level is then exact: no smoother, so no copy or stars
+            whole = direct.dofs.NumSet() == int(free.sum())
+            if form_symmetric and not whole:
                 symmetric = ngs.BilinearForm(
                     space, symmetric=True, symmetric_storage=True
                 )
                 for integrator in form.integrators:
                     symmetric += integrator
                 symmetric.Assemble()
-            free = free_mask(self._freedofs, int(space.ndof))
-            blocks = vertex_stars(space, free, cells.pairs)
+            blocks = [] if whole else vertex_stars(space, free, cells.pairs)
         cycle = VCycle(
             form,
             symmetric,
@@ -615,6 +630,7 @@ class PmgHandle(KrylovHandle):
             direct=cycle.direct,
             pml_dofs=cycle.pml_dofs,
             poor_cells=cycle.poor_cells,
+            smoother=cycle.smoother,
             unknowns=int(free.sum()),
             frequency=self._frequency,
         )

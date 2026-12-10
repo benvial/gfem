@@ -13,7 +13,7 @@ import numpy as np
 import pml_cases
 import pytest
 import structured_meshes as sm
-from preconditioners import count_builds
+from preconditioners import count_builds, count_iterations
 from strip2d import write_strip
 
 import gfem
@@ -92,7 +92,7 @@ def _built(mesh, order):
     return space, tets, pml
 
 
-@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
 def test_direct_set_count_is_the_built_set(box, order):
     mesh = box
     space, tets, pml = _built(mesh, order)
@@ -204,7 +204,7 @@ def _s(model, problem=None, **options):
 
 
 @pytest.mark.parametrize("factor", ["pardiso", "sparse_cholesky"])
-@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
 def test_pmg_gmres_matches_direct(line, monkeypatch, order, factor):
     if factor == "pardiso" and not pardiso.pardiso_available():
         pytest.skip("the mkl extra is not installed")
@@ -214,6 +214,34 @@ def test_pmg_gmres_matches_direct(line, monkeypatch, order, factor):
     s = _s(line, order=order, linear_solver="pmg_gmres")
     direct = _s(line, order=order, linear_solver="direct")
     np.testing.assert_allclose(s, direct, rtol=0, atol=1e-6)
+
+
+def test_order_1_is_the_direct_level_alone(line, caplog, monkeypatch):
+    # every free DOF is a Whitney DOF: the cycle is the exact inverse, so GMRES
+    # takes the 2 iterations a lumped-port operator asks for (the initial
+    # residual check and one step), and S differs from direct by round-off
+    # times the condition of the solve, far under the 1e-6 gate
+    iterations = count_iterations(monkeypatch)
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    s = _s(line, order=1, linear_solver="pmg_gmres")
+    direct = _s(line, order=1, linear_solver="direct")
+    np.testing.assert_allclose(s, direct, rtol=0, atol=1e-6)
+    assert iterations
+    assert set(iterations) == {2}
+    (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
+    assert build.smoother is False
+    assert build.direct_share == 1.0
+    assert build.getMessage().endswith(
+        "; no smoother: the direct set is the whole system"
+    )
+
+
+def test_a_smoothed_build_logs_its_smoother(line, caplog):
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    _s(line, order=2, linear_solver="pmg_gmres")
+    (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
+    assert build.smoother is True
+    assert "no smoother" not in build.getMessage()
 
 
 def test_each_pmg_build_logs_its_direct_set_and_is_timed_as_setup(line, caplog):
@@ -370,21 +398,16 @@ def test_a_pmg_design_starts_from_the_previous_designs_solution(line, caplog):
 # --- the options -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("order", "message"),
-    [
-        (1, r"order 2 or 3, got order 1: at order 1 its direct level is the whole"),
-        (4, r"order 2 or 3, got order 4: its vertex-star blocks above order 3"),
-        (
-            12,
-            r"order 2 or 3, got order 12: .*Use linear_solver='direct' or 'bddc_gmres'",
-        ),
-    ],
-)
-def test_pmg_gmres_takes_order_2_or_3_only(order, message):
-    with pytest.raises(ValueError, match=rf"linear_solver='pmg_gmres' needs {message}"):
+@pytest.mark.parametrize("order", [5, 12])
+def test_pmg_gmres_takes_order_1_to_4_only(order):
+    with pytest.raises(
+        ValueError,
+        match=rf"linear_solver='pmg_gmres' needs an order from 1 to 4, got order "
+        rf"{order}: above order 4 .*memory per unknown.*setup is slower. "
+        r"Use linear_solver='direct' or 'bddc_gmres'",
+    ):
         gfem.SolverOptions(linear_solver="pmg_gmres", order=order)
-    for taken in (2, 3):
+    for taken in (1, 2, 3, 4):
         gfem.SolverOptions(linear_solver="pmg_gmres", order=taken)
 
 
