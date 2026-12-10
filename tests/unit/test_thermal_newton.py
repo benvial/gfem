@@ -231,12 +231,14 @@ def test_a_steep_table_is_damped(bar, records):
     assert float(np.asarray(result.temperature.coefficients).max()) > 1e4
 
 
-# Order 1 only: at order 2 this table's end layer (310 to 320 K within ~30 nm,
-# where k falls to 1) is far below the element size, and the discrete branch
-# folds: followed in steps of 1/50, its Jacobian turns singular at 0.43 of
-# the load on this bar (smallest singular value over largest from 9e-4 to
-# 1e-6), so no ramp reaches the full load there. The order-2 continuation
-# check is the smooth law above.
+# This table's end layer (310 to 320 K within ~30 nm, where k falls to 1) is
+# far below the element size, and the discrete system has more than one
+# branch: followed from zero load in steps of 1/50, its Jacobian turns
+# singular (smallest over largest singular value from 9e-4 to 1e-6) at 0.44
+# of the load at order 1 and 0.43 at order 2, on this bar. At order 1 the
+# ramp's steps of 1/2 land past the fold on a branch that reaches the full
+# load; at order 2 none does, so the order-2 continuation check is the
+# smooth law above.
 def test_a_large_source_is_reached_by_continuation(bar, records):
     steep = TL.table([300.0, 310.0, 320.0], [148.0, 10.0, 1.0])
     model = _model(bar, _law_material(steep))
