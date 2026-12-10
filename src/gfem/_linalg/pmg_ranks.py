@@ -117,7 +117,7 @@ class RankVCycle(ngs.BaseMatrix):
     def __init__(  # noqa: PLR0917 - the pieces `set_up` built
         self,
         form: ngs.BilinearForm,
-        symmetric: ngs.BilinearForm,
+        symmetric: ngs.BilinearForm | None,
         smoother: Any,
         inverse: Any,
         band: int,
@@ -162,6 +162,11 @@ class RankVCycle(ngs.BaseMatrix):
         """``y = M x`` (see the class docstring)."""
         cumulated = ngs.la.PARALLEL_STATUS.CUMULATED
         r, z = self._r, self._z
+        if self._smoother is None:
+            # the direct level alone is exact: there is nothing to smooth
+            y.data = self._inverse * x
+            y.SetParallelStatus(cumulated)
+            return
         y[:] = 0
         y.SetParallelStatus(cumulated)
         self._smoother.Smooth(y.local_vec, x.local_vec)
@@ -176,7 +181,10 @@ class RankVCycle(ngs.BaseMatrix):
         """This rank's host memory: symmetric matrix, block factors, direct level."""
         # the master inverse holds its factors on rank 0 and reports no size
         inverse = int(getattr(self._inverse, "nbytes", 0))
-        return host_bytes(self._symmetric.mat.local_mat) + self._band + inverse
+        twin = (
+            0 if self._symmetric is None else host_bytes(self._symmetric.mat.local_mat)
+        )
+        return twin + self._band + inverse
 
 
 def _shared(layout: Any, ndof: int) -> np.ndarray:
@@ -231,25 +239,6 @@ def set_up(
     mask = (rule | shared | layer) & free
     dofs = ngs.BitArray(mask.tolist())
 
-    symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
-    for integrator in form.integrators:
-        symmetric += integrator
-    symmetric.Assemble()
-    blocks = pmg.vertex_stars(space, free & ~shared)
-    local = symmetric.mat.local_mat
-    smoother = (
-        local.CreateBlockSmoother(blocks, parallel=True) if blocks else _NoSmoother()
-    )
-
-    held = None
-    if uses_mumps(comm, is_complex=is_complex):
-        held = coarse.CoarseMumps(form.mat, dofs, comm, symmetric=True, label=LABEL)
-        held.columns = handle._expected_columns  # noqa: SLF001
-        held.set_up()
-        inverse = held
-    else:
-        inverse = form.mat.Inverse(dofs, inverse="masterinverse")
-
     owned = layout.owners
     counts = _mpi.reduce_bcast(
         comm,
@@ -263,12 +252,40 @@ def set_up(
             ]
         ),
     )
+    # the direct level is then exact on every rank: no smoother, so no copy or stars
+    whole = int(counts[1]) == int(counts[0])
+    symmetric = None
+    smoother: Any = None
+    blocks: list = []
+    if not whole:
+        symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
+        for integrator in form.integrators:
+            symmetric += integrator
+        symmetric.Assemble()
+        blocks = pmg.vertex_stars(space, free & ~shared)
+        local = symmetric.mat.local_mat
+        smoother = (
+            local.CreateBlockSmoother(blocks, parallel=True)
+            if blocks
+            else _NoSmoother()
+        )
+
+    held = None
+    if uses_mumps(comm, is_complex=is_complex):
+        held = coarse.CoarseMumps(form.mat, dofs, comm, symmetric=True, label=LABEL)
+        held.columns = handle._expected_columns  # noqa: SLF001
+        held.set_up()
+        inverse = held
+    else:
+        inverse = form.mat.Inverse(dofs, inverse="masterinverse")
+
     report.pmg_build(
         direct=int(counts[1]),
         pml_dofs=None,
         poor_cells=poor,
         unknowns=int(counts[0]),
         frequency=handle._frequency,  # noqa: SLF001
+        smoother=not whole,
         rule=int(counts[2]),
         interface=int(counts[3]),
         layer=int(counts[4]),

@@ -96,7 +96,7 @@ class _Records(logging.Handler):
         self.records.append(record)
 
 
-def _solve(directory, case, solver, *, route="auto"):
+def _solve(directory, case, solver, *, route="auto", order=2):
     """S, iterations, the p-multigrid's builds and whether MUMPS held its direct level.
 
     ``route="rank0"`` puts the direct level on NGSolve's master inverse, also on
@@ -104,7 +104,7 @@ def _solve(directory, case, solver, *, route="auto"):
     """
     model, problem = CASES[case](directory)
     options = gfem.SolverOptions(
-        order=2, linear_solver=solver, tolerance=TOLERANCE, threads=1
+        order=order, linear_solver=solver, tolerance=TOLERANCE, threads=1
     )
     seen = {}
     forward = DrivenRule.forward
@@ -133,7 +133,7 @@ def _solve(directory, case, solver, *, route="auto"):
     builds = [
         {
             key: getattr(r, key)
-            for key in ("direct_set", "rule", "interface", "layer")
+            for key in ("direct_set", "rule", "interface", "layer", "smoother")
             if hasattr(r, key)
         }
         for r in handler.records
@@ -208,3 +208,15 @@ def test_the_direct_level_runs_on_mumps_with_the_stack(tmp_path):
 
 def test_the_direct_level_names_no_mumps_on_the_rank_0_route(tmp_path):
     assert not _assert_agrees(tmp_path, "line", 3, route="rank0")
+
+
+def test_order_1_is_the_direct_level_alone(tmp_path):
+    # the direct set is every free DOF: no smoother, and the one GMRES step's S
+    s_direct, *_ = _solve(tmp_path, "line", "direct", order=1)
+    (s, iterations, builds, _), *_ = on_ranks(
+        _solve, tmp_path, "line", "pmg_gmres", order=1, ranks=3, limit=300
+    )
+    assert builds[0]["smoother"] is False
+    assert builds[0]["direct_set"] > 0
+    assert np.abs(s - s_direct).max() < DIRECT_GATE
+    assert (iterations <= 2).all()
