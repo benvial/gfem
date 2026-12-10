@@ -205,13 +205,22 @@ def test_petsc_solves_the_transpose_of_a_general_operator(built, columns):
     assert np.abs(handle.solve(B) - X).max() > 1e-3 * np.abs(X).max()
 
 
-@pytest.mark.parametrize("pc_type", ["cholesky", "icc"])
-def test_cholesky_and_icc_are_refused_on_a_non_symmetric_operator(built, pc_type):
-    # MUMPS LDL^T and ICC read one triangle: on A^T != A they would solve the wrong
+@pytest.mark.parametrize(
+    ("pc_type", "message"),
+    [
+        ("cholesky", r"pc_type 'cholesky'.*A\^T = A"),
+        # MUMPS, gfem's default, has no ICC: PETSc itself refuses it
+        ("icc", r"refused by PETSc.*icc"),
+    ],
+)
+def test_cholesky_and_icc_are_refused_on_a_non_symmetric_operator(
+    built, pc_type, message
+):
+    # MUMPS LDL^T reads one triangle: on A^T != A it would solve the wrong
     # system without an error
     mat, space = _convection(built)
     options = (("pc_type", pc_type),)
-    with pytest.raises(ValueError, match=rf"pc_type '{pc_type}'.*A\^T = A"):
+    with pytest.raises(ValueError, match=message):
         PetscHandle(
             mat,
             space.FreeDofs(),
