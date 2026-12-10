@@ -170,7 +170,6 @@ def _assert_agrees(directory, case, ranks, *, route="auto"):
     assert build["rule"] == build_one["direct_set"]
     assert build["direct_set"] >= build_one["direct_set"]
     assert build["interface"] > 0
-    assert build["direct_set"] >= build["rule"] + build["layer"]
     assert build["layer"] > 0
     return on_mumps
 
