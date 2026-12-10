@@ -193,7 +193,7 @@ class _Coupled:
         self._constant = np.repeat(constant[built.cell_order], per_cell)
         mesh = model.mesh
         self.laws: list[tuple[str, TemperatureLaw, np.ndarray]] = []
-        for region, law in rule._sigma_laws.items():  # noqa: SLF001
+        for region, law in rule._conductor_laws(model).items():  # noqa: SLF001
             mine = np.zeros(len(mesh.volume_elements), bool)
             mine[mesh.elements(region)] = True
             mine &= rule.domain.conducting
@@ -577,8 +577,6 @@ class ElectroThermalRule(SteadyThermalRule):
         )
         self.domain = conductors(model, problem, owner="ElectroThermal")
         self._check_conductors(model)
-        #: The conducting regions whose conductivity follows the temperature.
-        self._sigma_laws = self._conductor_laws(model)
 
     def _check_conductors(self, model: Model) -> None:
         """The conductors lie in the thermal domain and are scalar and positive.
