@@ -240,13 +240,19 @@ a plane wave or other incident field, and a point dipole.
 - **Layer.** The layer counts in the estimate with the weight of its
   stretched material: the modulus of the stretch, $|\Lambda|$, in place of the
   background tensor.
-- **Point dipole.** The field is singular at the source, so the error is
-  measured outside a ball around it, and the ball's own tetrahedra stay out of
-  the reported estimate and of the energy it is relative to. The ball's radius
-  comes from the tetrahedra that hold the dipole, and `refine_mesh` fixes it
-  on its input mesh. The ball counts as one entry when marking: it takes the
-  largest indicator of the tetrahedra around it, and is bisected whole when
-  marked. A `LineCurrent` or `SurfaceCurrent` is refused under its own name.
+- **Point dipole.** The field is singular at the source, so the dipole's
+  field is measured outside a ball around it, and the ball's own tetrahedra
+  stay out of its estimate and of the energy it is relative to; the ports and
+  incident fields of the same result count everywhere. The ball's radius
+  comes from the tetrahedra that hold the dipole. `refine_mesh` fixes the
+  ball's tetrahedra on its input mesh and carries them to their children, so
+  every cycle measures outside the same region; `error_estimate` on the
+  refined model measures outside that mesh's own, smaller ball, and gives
+  another value. The ball counts as one entry when marking: it takes the
+  largest indicator of its tetrahedra and of those around it, and is
+  bisected whole when marked. A ball that holds the whole mesh raises
+  `ValueError`: start from a mesh finer near the dipole. A `LineCurrent` or
+  `SurfaceCurrent` is refused under its own name.
 - **Quantities.** `QuantityEstimator` on such a model still raises
   {py:obj}`gfem.MeshRefinementUnsupportedError`; `FieldEstimator` is the path.
 - **Eigenmodes with a layer** are refused for both estimators.
@@ -261,8 +267,11 @@ Measured effectivity of the field estimate (estimate over true error):
 | Layer or incident field | 1.30 to 1.75 | 1.23 to 1.98 |
 | Point dipole | 1.03 to 1.26 | 1.17 to 1.79 |
 
-Along a `refine_mesh` run on a dipole at `order=2` it stayed between 0.94 and
-1.20. They are estimates, not bounds: the Limits below hold.
+Along a `refine_mesh` run on a dipole at `order=2` it stayed between 0.93 and
+1.18, and the true error between 0.92 and 1.25 times that of a uniform mesh
+with as many unknowns: next to a dipole, refinement does not save unknowns
+over a uniform mesh that already fits the geometry. They are estimates, not
+bounds: the Limits below hold.
 
 ## Limits
 

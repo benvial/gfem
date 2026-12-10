@@ -84,6 +84,7 @@ __all__ = [
     "Terms",
     "ball_shells",
     "capacitance",
+    "check_source_balls",
     "combine",
     "driven",
     "eigenmode",
@@ -603,11 +604,13 @@ class RecoveryCache:
     the mesh: it keeps every recovered error alive.
     """
 
-    def __init__(self, source_radii: Mapping[str, float] | None = None) -> None:
-        #: Source-ball radii (m) by dipole name fixed beforehand (refinement
-        #: keeps its input mesh's); a dipole not named gets `source_radius`
-        #: on the mesh estimated.
-        self.source_radii: dict[str, float] = dict(source_radii or {})
+    def __init__(self, source_balls: Mapping[str, np.ndarray] | None = None) -> None:
+        #: Source-ball tetrahedra (masks over the mesh's) by dipole name, fixed
+        #: beforehand (refinement carries its input mesh's to their children);
+        #: a dipole not named gets `source_balls` of the mesh estimated.
+        self.source_balls: dict[str, np.ndarray] = {
+            name: np.asarray(ball, bool) for name, ball in (source_balls or {}).items()
+        }
         self._recoveries: dict[tuple, FluxRecovery] = {}
         self._entries: dict[tuple, Any] = {}
         self._held: list[Any] = []
@@ -869,11 +872,19 @@ def driven(
     """Normalized squared indicators of each kept field, grouped by frequency.
 
     One group per frequency, holding one field per excited port, estimated
-    one at a time.
+    one at a time. A point dipole's field is estimated outside its source
+    ball (``cache.source_balls``, else `source_balls`); every other field
+    over the whole solve domain.
+
+    Raises:
+        ValueError: A dipole's source ball covers the solve domain
+            (`check_source_balls`).
     """
     cache = cache or RecoveryCache()
     groups: dict[float, list[np.ndarray]] = {}
-    balls = source_balls(model.mesh, result.sources, cache.source_radii)
+    unfixed = {n: s for n, s in result.sources.items() if n not in cache.source_balls}
+    balls = {**source_balls(model.mesh, unfixed), **cache.source_balls}
+    check_source_balls(model, balls)
     with task_manager(threads):
         for (frequency, label), field in zip(result.kept, result.e_fields, strict=True):
             stretch = field_stretch(model, field) if model.pml is not None else None
@@ -890,8 +901,10 @@ def driven(
                 stretch=stretch,
                 layer_cut=scattered is not None,
             )
+            # a dipole's column is measured outside its own ball only: the
+            # other columns' fields are regular there
             groups.setdefault(frequency, []).append(
-                _wave(recovery, field, cache, scattered, balls)
+                _wave(recovery, field, cache, scattered, balls.get(label))
             )
     return list(groups.values())
 
@@ -937,9 +950,9 @@ def _wave(
     and a layer) the layer's tetrahedra read that field and the others
     ``field``.
 
-    ``balls`` flags the tetrahedra of the point dipoles' source balls
-    (`source_balls`): their indicators are zero and they are left out of the
-    energy. The recovery itself is global.
+    ``balls`` flags the tetrahedra of the source ball of the point dipole
+    whose field this is (`source_balls`): their indicators are zero and they
+    are left out of the energy. The recovery itself is global.
     """
     built = recovery.built
     k = complex(np.asarray(field.omega)) / scipy.constants.c * built.scale
@@ -999,63 +1012,68 @@ def source_balls(
     mesh: Mesh,
     sources: Mapping[str, Any],
     radii: Mapping[str, float] | None = None,
-) -> np.ndarray | None:
-    """Which tetrahedra lie in a point dipole's source ball, or ``None``.
+) -> dict[str, np.ndarray]:
+    """Each point dipole's source-ball tetrahedra, by name, in source order.
 
     A tetrahedron is in the ball of radius ``radii[name]`` (`source_radius`
     when the name is not in ``radii``) around a dipole when one of its
     vertices lies within that radius, to `_BALL_SLACK`. Sources that are not
-    point dipoles are skipped.
+    point dipoles have none.
     """
-    each = _ball_masks(mesh, sources, radii)
-    return np.logical_or.reduce(each) if each else None
-
-
-def ball_shells(
-    mesh: Mesh,
-    sources: Mapping[str, Any],
-    radii: Mapping[str, float] | None = None,
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Each point dipole's source ball and its shell, as tetrahedron masks.
-
-    The ball is `source_balls`' for that dipole; its shell, the tetrahedra
-    outside every ball sharing a vertex with it. Refinement marks a ball by
-    its shell's indicators: the ball's own are zero, yet the dipole's load on
-    cells of the ball's size limits the field outside it.
-    """
-    masks = _ball_masks(mesh, sources, radii)
-    if not masks:
-        return []
-    tets = np.asarray(mesh.tetrahedra)
-    outside = ~np.logical_or.reduce(masks)
-    pairs = []
-    for ball in masks:
-        touched = np.zeros(len(mesh.nodes), bool)
-        touched[tets[ball]] = True
-        pairs.append((ball, outside & touched[tets].any(axis=1)))
-    return pairs
-
-
-def _ball_masks(
-    mesh: Mesh,
-    sources: Mapping[str, Any],
-    radii: Mapping[str, float] | None,
-) -> list[np.ndarray]:
-    """Each point dipole's source-ball tetrahedra (`source_balls`), in source order."""
     from gfem._sources import DIPOLES
 
     nodes = np.asarray(mesh.nodes, float)
     tets = np.asarray(mesh.tetrahedra)
-    masks = []
-    for source in sources.values():
+    balls = {}
+    for name, source in sources.items():
         if not isinstance(source, DIPOLES):
             continue
-        rho = (radii or {}).get(source.name)
+        rho = (radii or {}).get(name)
         if rho is None:
             rho = source_radius(mesh, source.position)
         distance = np.linalg.norm(nodes - np.asarray(source.position, float), axis=1)
-        masks.append((distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1))
-    return masks
+        balls[name] = (distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1)
+    return balls
+
+
+def ball_shells(mesh: Mesh, balls: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Each source ball's shell, as a tetrahedron mask, by dipole name.
+
+    The shell of a ball (a mask of `source_balls`) is the tetrahedra outside
+    every ball sharing a vertex with it. Refinement marks a ball by its own
+    and its shell's indicators: its dipole's are zero in it, yet the dipole's
+    load on cells of the ball's size limits the field outside it.
+    """
+    if not balls:
+        return {}
+    tets = np.asarray(mesh.tetrahedra)
+    outside = ~np.logical_or.reduce(list(balls.values()))
+    shells = {}
+    for name, ball in balls.items():
+        touched = np.zeros(len(mesh.nodes), bool)
+        touched[tets[ball]] = True
+        shells[name] = outside & touched[tets].any(axis=1)
+    return shells
+
+
+def check_source_balls(model: Model, balls: Mapping[str, np.ndarray]) -> None:
+    """Raise when a dipole's source ball leaves no tetrahedron to measure on.
+
+    Its field is estimated outside the ball, relative to its energy there:
+    a ball holding every tetrahedron of the solve domain leaves both zero.
+
+    Raises:
+        ValueError: A ball covers the solve domain; the message names the
+            dipole.
+    """
+    active = np.asarray(model._domain.active, bool)  # noqa: SLF001
+    for name, ball in balls.items():
+        if not (active & ~ball).any():
+            raise ValueError(
+                f"The source ball of the point dipole {name!r} covers the "
+                "whole solve domain: no tetrahedron is left outside it to "
+                "estimate its field on. Start from a mesh finer near the dipole."
+            )
 
 
 def _modulus_weights(eps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
