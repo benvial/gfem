@@ -355,3 +355,40 @@ def test_the_result_serves_the_consumers(slab_model, slab_result):
     assert set(slab_result.terminals) == {"h"}
     assert slab_result.potential.quantity == "V"
     assert slab_result.heat.quantity == "q"
+
+
+# --- gfem.heat_flow on an ElectroThermalResult -----------------------------------
+
+
+def test_the_heat_balance_closes_at_order_one_with_a_constant_conductivity(bar):
+    model = _model(bar)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", voltage=0.1), options=DIRECT
+    )
+    flow = float(gfem.heat_flow(got, ("bottom", "top"), model=model))
+    # Order 1: the potential's gradient is constant per element, so the P0 mean
+    # of the Joule heat is the loaded heat and the balance is exact up to the
+    # solve: the flow is a difference of weights . T whose terms carry the
+    # 300 K baseline against a rise of 8.4 K, each with relative error
+    # kappa * 64 eps (Newton floor), hence a bound kappa * 64 eps * T / rise
+    # ~ 2e-11 on the flow's relative error. Measured kappa 43, error 1e-13.
+    rise = float(np.max(got.rise.coefficients))
+    bound = _kappa(model) * 64 * EPS * (T0 + rise) / rise
+    assert flow == pytest.approx(float(got.power), rel=bound)
+
+
+@pytest.mark.parametrize("case", ["law", "order2"])
+def test_heat_flow_refuses_an_inexact_joule_balance(bar, case):
+    if case == "law":
+        model = _model(bar, sigma=TL.linear(SIGMA, -1e-3, reference_temperature=T0))
+        options = DIRECT
+    else:
+        model = _model(bar)
+        options = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", voltage=0.1), options=options
+    )
+    with pytest.raises(NotImplementedError, match="ElectroThermalResult") as err:
+        gfem.heat_flow(got, ("bottom", "top"), model=model)
+    assert "power" in str(err.value)
+    assert ("conductivity" if case == "law" else "order 2") in str(err.value)

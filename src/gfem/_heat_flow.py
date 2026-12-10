@@ -92,6 +92,7 @@ def heat_flow(
             ),
         )
     order = result.temperature.order
+    _refuse_inexact_joule_balance(result, model, order, who)
     rule = steady_rule(model, order)
     # the side is topology (a predicate side has concrete nodes, checked):
     # traced nodes are read at their imported positions
@@ -127,6 +128,40 @@ def heat_flow(
         heat_order=rule.heat_order(),
     )
     return measure(kernel, inputs)["flow"]
+
+
+def _refuse_inexact_joule_balance(
+    result: SteadyThermalResult, model: Model, order: int, who: str
+) -> None:
+    r"""Refuse an `ElectroThermalResult` whose balance would not close.
+
+    The balance reads the Joule heat as an element mean (P0). The solve loaded
+    :math:`\int \sigma(T_q)\,|\nabla\varphi|^2 v\,dx` pointwise, which an
+    element mean reproduces only when :math:`\sigma` is constant and
+    :math:`\nabla\varphi` is constant on each element (order 1).
+
+    Raises:
+        NotImplementedError: A conductivity law, or order above 1.
+    """
+    from gfem.results import ElectroThermalResult
+
+    if not isinstance(result, ElectroThermalResult):
+        return
+    laws = temperature_law_regions(model, "conductivity")
+    if not laws and order <= 1:
+        return
+    why = (
+        f"a temperature law on the conductivity of region {laws[0]!r}"
+        if laws
+        else f"order {order} (the potential's gradient varies inside an element)"
+    )
+    raise NotImplementedError(
+        f"gfem.{who} cannot measure a gfem.ElectroThermalResult with {why}: its "
+        "balance reads the Joule heat as an element mean, while the solve loaded "
+        "the heat pointwise, so the flow would be silently inexact. Read the "
+        "result's `power` and the terminal `current` and `voltage` instead, or "
+        "solve with order=1 and a constant conductivity."
+    )
 
 
 def _model_role(kind: tuple, rule: SteadyThermalRule) -> Role:
