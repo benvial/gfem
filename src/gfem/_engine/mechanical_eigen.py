@@ -24,7 +24,8 @@ the pencil is in SI (a mode of 1 J).
 The modes nearest ``target`` are found by shift-invert Arnoldi (SciPy ARPACK)
 on :math:`A(\sigma)^{-1} M` with :math:`A(\sigma) = \hat K - \sigma M`,
 :math:`\sigma = (2\pi\,\text{target})^2`, restricted to the free DOFs, on one
-`DirectHandle` (sparse :math:`LDL^T` at :math:`q = 0`, LU otherwise):
+exact factorization (sparse :math:`LDL^T` at :math:`q = 0`, LU otherwise; NGSolve's
+`DirectHandle`, or PETSc's MUMPS with ``linear_solver="petsc"``):
 :math:`\lambda = \sigma + 1/\nu`. A mode's left vector :math:`y`
 (:math:`y^T A(\lambda) = 0`) is :math:`\bar x` for a lossless section (a
 Hermitian :math:`\hat K` and a real :math:`M`), :math:`x` at :math:`q = 0` (a
@@ -79,9 +80,9 @@ from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.sensitivity import FieldPair, Tensors, Term
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
-from gfem._linalg import KRYLOV_KINDS
+from gfem._linalg import KRYLOV_KINDS, Handle
 from gfem._linalg.base import free_mask
-from gfem._linalg.direct import DirectHandle
+from gfem._linalg.exact import exact_handle, resolve_exact
 from gfem._pml import derive_layers
 from gfem.errors import (
     EigenmodeConvergenceError,
@@ -240,13 +241,14 @@ class MechanicalEigenmodeRule:
         """Check that the problem fits the model (see `gfem.MechanicalEigenmode`).
 
         Raises:
-            NotImplementedError: ``linear_solver="petsc"``, or a slab mesh; on a
-                3D body also ``comm``, a Krylov ``linear_solver`` and a GPU
-                ``device``.
+            NotImplementedError: A slab mesh, or ``eigen_solver="slepc"`` (ARPACK
+                only); on a 3D body also ``comm``, a Krylov ``linear_solver`` and
+                a GPU ``device``.
             RegionNotFoundError: A name is not a region of the mesh.
             ValueError: The problem does not fit the model (a ``wavenumber`` on
                 a 3D body, a ``model.pml`` meeting the mechanical domain
-                included); the message gives the remedy.
+                included), or ``linear_solver="petsc"`` with a Krylov
+                ``ksp_type``; the message gives the remedy.
             MissingMaterialPropertyError: A region of the mechanical domain
                 has no stiffness or density.
         """
@@ -255,14 +257,16 @@ class MechanicalEigenmodeRule:
         self.problem = problem
         self.options = options
         self.comm = comm
-        if options.linear_solver == "petsc":
-            raise NotImplementedError(
-                "A MechanicalEigenmode solve has no PETSc path in this version: use "
-                'linear_solver="direct" or "auto".'
-            )
         owner = "MechanicalEigenmode"
         self.dim = model.mesh.dim
         _refuse_body(model, problem, options, comm)
+        if options.eigen_solver == "slepc":
+            raise NotImplementedError(
+                'A MechanicalEigenmode solve is ARPACK only (eigen_solver="slepc" '
+                'has no path); linear_solver="petsc" swaps its linear solve.'
+            )
+        #: The exact linear solver of every factorization of the solve.
+        self.linear = resolve_exact(options, problem="mechanical eigenmode")
         self.mechanical = _check_mechanical(model, owner)
         _check_clamped(model, problem)
         _check_absorbing(model, owner)
@@ -607,7 +611,7 @@ def _refuse_body(
         if found:
             raise NotImplementedError(
                 f"{what} is not available for a 3D MechanicalEigenmode: solve on "
-                'one process, with linear_solver="direct" or "auto", on '
+                'one process, with linear_solver="direct", "petsc" or "auto", on '
                 'device="cpu".'
             )
 
@@ -903,7 +907,7 @@ class MechanicalSystem:
         self.matrix: ngs.BaseMatrix | None = None
         #: What a backward reads of the modes found (`modes`).
         self.kept: dict[str, np.ndarray] = {}
-        self._handle: DirectHandle | None = None
+        self._handle: Handle | None = None
         if assemble:
             self._assemble(model, rule, mech, diel)
 
@@ -1092,7 +1096,7 @@ class MechanicalSystem:
 
     def _factor(
         self, shift: complex, *, own: bool = False, free: np.ndarray | None = None
-    ) -> DirectHandle:
+    ) -> Handle:
         r"""The factorization of :math:`A = \hat K - \text{shift}\,M`.
 
         With ``own`` the handle gets a matrix of its own, to outlive the next
@@ -1103,7 +1107,8 @@ class MechanicalSystem:
         matrix = self.matrix.CreateMatrix() if own else self.matrix
         matrix.AsVector().FV().NumPy()[:] = self._k - shift * self._m
         symmetric = self.q == 0
-        return DirectHandle(
+        return exact_handle(
+            self.rule.linear,
             matrix,
             self.free_bits if free is None else ngs.BitArray(free.tolist()),
             "complex_symmetric" if symmetric else "general",
@@ -1131,7 +1136,7 @@ class MechanicalSystem:
 
     def _search(
         self,
-        handle: DirectHandle,
+        handle: Handle,
         sigma: complex,
         nev: int,
         *,
@@ -1290,11 +1295,11 @@ class MechanicalSystem:
         kept = [m for m, e in zip(found, etas, strict=True) if e <= _LAYER_SENSITIVITY]
         return kept, sum(1 for e in etas if np.isnan(e))
 
-    def _shifted(self, lam: complex) -> DirectHandle:
+    def _shifted(self, lam: complex) -> Handle:
         r"""The factorization of :math:`A` at a shift next to :math:`\lambda`."""
         return self._factor(lam * (1 + _LEFT_SHIFT), own=True)
 
-    def _refined(self, handle: DirectHandle, x: np.ndarray) -> np.ndarray:
+    def _refined(self, handle: Handle, x: np.ndarray) -> np.ndarray:
         r"""``x`` after steps of inverse iteration on ``handle`` (`_shifted`).
 
         The backward error ARPACK is stopped on is relative to the norm of the
@@ -1314,7 +1319,7 @@ class MechanicalSystem:
         lam: complex,
         x: np.ndarray,
         tolerance: float,
-        handle: DirectHandle | None,
+        handle: Handle | None,
         mode: int,
     ) -> np.ndarray:
         r"""The left vector :math:`y`, :math:`y^T A(\lambda) = 0`, of mode ``mode``.

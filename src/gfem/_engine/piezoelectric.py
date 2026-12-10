@@ -17,7 +17,7 @@ with :math:`\hat c = c\,(1 + i(1/Q_m + \eta\,r^2))`, the damping frame's
 :math:`r` (`gfem.DampingFrame`), under :math:`e^{+i\omega t}`. The operator is
 complex symmetric and affine in :math:`\omega^2`: :math:`K` and :math:`M` are
 assembled once and :math:`A = K - \omega^2 M` is formed per frequency, one
-sparse Cholesky factorization each, shared by every terminal.
+exact factorization each, shared by every terminal.
 
 Terminal :math:`j` is the lifting :math:`w_j` (the potential 1 on its
 electrode DOFs, interpolated: a hierarchical basis has zero higher-order
@@ -79,8 +79,9 @@ from gfem._engine.sensitivity import (
 )
 from gfem._engine.solve_request import SolveRequest
 from gfem._field import FieldMap
+from gfem._linalg import Handle
 from gfem._linalg.base import free_mask
-from gfem._linalg.direct import DirectHandle
+from gfem._linalg.exact import exact_handle, resolve_exact
 from gfem._materials import piezoelectric_in_frame, stiffness_in_frame
 from gfem.errors import MissingMaterialPropertyError
 from gfem.mesh import Mesh
@@ -135,11 +136,11 @@ class PiezoelectricRule:
         """Check that the problem fits the model (see `gfem.Piezoelectric`).
 
         Raises:
-            NotImplementedError: ``linear_solver="petsc"``, or
-                ``frequency_workers`` above 1.
+            NotImplementedError: ``frequency_workers`` above 1.
             RegionNotFoundError: A name is not a region of the mesh.
-            ValueError: The problem does not fit the model; the message gives
-                the remedy.
+            ValueError: The problem does not fit the model, or
+                ``linear_solver="petsc"`` with a Krylov ``ksp_type``; the message
+                gives the remedy.
             MissingMaterialPropertyError: A region of the mechanical domain
                 has no stiffness or density.
         """
@@ -148,17 +149,14 @@ class PiezoelectricRule:
         self.problem = problem
         self.options = options
         self.comm = comm
-        if options.linear_solver == "petsc":
-            raise NotImplementedError(
-                "A Piezoelectric solve has no PETSc path in this version: use "
-                'linear_solver="direct" or "auto".'
-            )
         if options.frequency_workers > 1:
             raise NotImplementedError(
                 "A Piezoelectric solve runs its frequencies in one process, one "
                 "factorization each: leave frequency_workers at 1 (threads= sets "
                 "the cores)."
             )
+        #: The exact linear solver of every factorization of the solve.
+        self.linear = resolve_exact(options, problem="piezoelectric")
         self.mechanical = _check_mechanical(model)
         self.electrodes = _check_electrodes(model, problem)
         _check_clamped(model, problem)
@@ -1283,7 +1281,7 @@ class KeptFactors:
     def __init__(self, budget: int) -> None:
         """An empty store of at most ``budget`` bytes."""
         self.budget = budget
-        self._handles: dict[int, DirectHandle] = {}
+        self._handles: dict[int, Handle] = {}
 
     def __bool__(self) -> bool:
         return bool(self._handles)
@@ -1293,14 +1291,14 @@ class KeptFactors:
         """Host memory the kept factorizations hold, in bytes."""
         return sum(int(h.nbytes) for h in self._handles.values())
 
-    def offer(self, index: int, handle: DirectHandle) -> bool:
+    def offer(self, index: int, handle: Handle) -> bool:
         """Keep ``handle`` for frequency ``index`` if it fits the budget."""
         if self.nbytes + int(handle.nbytes) > self.budget:
             return False
         self._handles[index] = handle
         return True
 
-    def get(self, index: int) -> DirectHandle | None:
+    def get(self, index: int) -> Handle | None:
         """The factorization of frequency ``index``, or ``None`` if not kept."""
         return self._handles.get(index)
 
@@ -1468,7 +1466,7 @@ class PiezoelectricSystem:
 
     # --- solves --------------------------------------------------------------------
 
-    def _factor(self, frequency: float, *, own: bool = False) -> DirectHandle:
+    def _factor(self, frequency: float, *, own: bool = False) -> Handle:
         r"""The factorization of :math:`A = K - \omega^2 M` at ``frequency``.
 
         With ``own`` the handle gets a matrix of its own, to outlive the next
@@ -1479,7 +1477,8 @@ class PiezoelectricSystem:
         omega = 2 * np.pi * frequency
         matrix = self.matrix.CreateMatrix() if own else self.matrix
         matrix.AsVector().FV().NumPy()[:] = self._k - omega**2 * self._m
-        return DirectHandle(
+        return exact_handle(
+            self.rule.linear,
             matrix,
             self.free_bits,
             "complex_symmetric",
@@ -1513,7 +1512,7 @@ class PiezoelectricSystem:
         self,
         frequency: float,
         loads: np.ndarray,
-        kept: DirectHandle | None = None,
+        kept: Handle | None = None,
     ) -> np.ndarray:
         """:math:`A^{-1} g` on the free DOFs for each column of ``loads``.
 
@@ -1582,8 +1581,13 @@ class PiezoelectricSystem:
             form += (gq * (eps * gp)) * quadrature.dx(order, definedon=self.diel)
             form.Assemble()
         free = ngs.BitArray(self.potential_free.tolist())
-        handle = DirectHandle(
-            form.mat, free, "hermitian", is_complex=False, cholesky=True
+        handle = exact_handle(
+            self.rule.linear,
+            form.mat,
+            free,
+            "hermitian",
+            is_complex=False,
+            cholesky=True,
         )
         try:
             lifts = np.real(self.lifts[self.offset :])

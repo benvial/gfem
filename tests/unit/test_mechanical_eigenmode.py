@@ -357,10 +357,19 @@ def test_a_tetrahedral_mesh_solves_and_a_slab_refuses_by_name(tmp_path):
         gfem.solve(gfem.Model(slab, materials={"a": mc.material()}), problem)
 
 
-def test_the_numerics_the_rule_does_not_have_refuse_by_name(free_rectangle):
-    petsc = gfem.SolverOptions(linear_solver="petsc")
-    with pytest.raises(NotImplementedError, match=r"no PETSc path.*\"direct\""):
-        gfem.solve(free_rectangle, gfem.MechanicalEigenmode(1e9), options=petsc)
+def test_a_krylov_petsc_solve_is_refused_before_any_assembly(free_rectangle):
+    # the shift-invert and the gradients are exact solves: no tolerance replaces them
+    krylov = gfem.SolverOptions(
+        linear_solver="petsc", petsc_options={"ksp_type": "gmres"}
+    )
+    with pytest.raises(ValueError, match=r"ksp_type.*exact factorizations only"):
+        gfem.solve(free_rectangle, gfem.MechanicalEigenmode(1e9), options=krylov)
+
+
+def test_slepc_is_refused_on_a_mechanical_eigenmode(free_rectangle):
+    slepc = gfem.SolverOptions(eigen_solver="slepc")
+    with pytest.raises(NotImplementedError, match=r"ARPACK only"):
+        gfem.solve(free_rectangle, gfem.MechanicalEigenmode(1e9), options=slepc)
 
 
 @pytest.mark.parametrize(

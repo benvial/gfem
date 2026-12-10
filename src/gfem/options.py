@@ -447,7 +447,8 @@ class SolverOptions:
             across MPI ranks, where ``"arpack"`` raises
             `gfem.DistributedUnsupportedError`. gfem refines and
             differentiates the modes the same way after either. Driven and
-            electrostatic solves ignore it. SLEPc this Python cannot use
+            electrostatic solves ignore it; a `gfem.MechanicalEigenmode` solve
+            is ARPACK only and refuses ``"slepc"``. SLEPc this Python cannot use
             raises `gfem.SolverUnavailableError` when the solve starts.
         petsc_options: PETSc and SLEPc option names, without the leading
             ``-`` (``-ksp_type`` raises), and their values, read by
