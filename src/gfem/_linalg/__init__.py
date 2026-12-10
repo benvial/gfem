@@ -73,7 +73,8 @@ Backends:
 Under ranks ``"direct"`` and ``"petsc"`` are both `gfem._linalg.petsc.RankPetscHandle`
 on the MPI PETSc stack, whose absence raises `gfem.SolverUnavailableError`.
 ``"bddc_gmres"`` needs no PETSc: with the MPI stack its coarse problem moves off rank
-0 (`gfem._linalg.coarse`).
+0 (`gfem._linalg.coarse`). ``"pmg_gmres"`` runs across ranks too
+(`gfem._linalg.pmg_ranks`), its direct level on the same two routes.
 
 `low_rank_update` wraps a handle of ``A`` into one of ``A + U C Vᵀ``
 (Woodbury, the update never assembled): wave ports' modal corrections.
@@ -694,11 +695,10 @@ def _prepare_on_ranks(
 
     ``direct`` and ``bddc_gmres`` take an operator without :math:`A^T = A` (MUMPS LU,
     and BDDC with an LU coarse problem); ``petsc`` refuses it as on one process.
+    ``pmg_gmres`` takes an operator with :math:`A^T = A` only.
 
     Raises:
         NotImplementedError: No backend of ``kind``, on every rank.
-        gfem.DistributedUnsupportedError: ``pmg_gmres``, which runs on one
-            process only, on every rank.
         ValueError: ``petsc`` and an operator without :math:`A^T = A`, on every rank.
         gfem.SolverUnavailableError: ``direct`` or ``petsc`` without the MPI PETSc
             stack.
@@ -706,10 +706,6 @@ def _prepare_on_ranks(
     from gfem import _mpi
     from gfem._linalg.bddc import BddcHandle
 
-    if kind == "pmg_gmres":
-        # `gfem._mpi.refuse` stops it before any mesh; a caller below that meets
-        # the same refusal, on every rank
-        _mpi.refuse_feature("pmg_gmres")
     if kind not in KINDS:
         raise _mpi.agreed(_unavailable(kind))
     if kind in ("direct", "petsc"):
@@ -728,7 +724,13 @@ def _prepare_on_ranks(
             options=petsc_options if kind == "petsc" else (),
             reuse=reuse_preconditioner,
         )
-    return BddcHandle(
+    if kind == "pmg_gmres":
+        from gfem._linalg.pmg import PmgHandle
+
+        handle = PmgHandle
+    else:
+        handle = BddcHandle
+    return handle(
         operator,
         symmetry,
         tolerance=tolerance,

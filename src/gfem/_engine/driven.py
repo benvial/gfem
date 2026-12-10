@@ -221,6 +221,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import DofLayout, RankLayout
 from gfem._linalg.pieces import KeptParts
 from gfem._linalg.pmg import Cells, DirectSetCount, direct_set_count
+from gfem._linalg.pmg_ranks import rank_cells
 from gfem._materials import MaterialField
 from gfem._periodic import (
     bloch_phases,
@@ -398,7 +399,8 @@ class DrivenOperator:
             Only a backward pass reads them (`weights`, `operator_terms`).
         cells: Builds the cells ``space`` is defined on, with the
             perfectly matched layer's marked (`solve_cells`), for the
-            ``pmg_gmres`` linear solver; ``None`` under ranks.
+            ``pmg_gmres`` linear solver; under ranks, this rank's own
+            (`gfem._linalg.pmg_ranks.rank_cells`).
     """
 
     built: EngineMesh
@@ -699,7 +701,9 @@ def driven_operator(
         topology=model.mesh._topology,  # noqa: SLF001
         space_key=solve_key,
         latent=latent,
-        cells=None if comm is not None else _solve_cells(model, built),
+        cells=_rank_cells(model, space)
+        if comm is not None
+        else _solve_cells(model, built),
     )
 
 
@@ -751,6 +755,16 @@ def _solve_cells(model: Model, built: EngineMesh) -> Callable[[], Cells]:
     tags = tuple(mesh.region(name).tag for name in layer)
     pairs = _pairs(model)
     return functools.partial(solve_cells, mesh, built, active, tags, pairs)
+
+
+def _rank_cells(model: Model, space: ngs.FESpace) -> Callable[[], Cells]:
+    """Builds this rank's cells of ``space`` for the distributed p-multigrid.
+
+    The rank's local NGSolve mesh holds them (`gfem._linalg.pmg_ranks.rank_cells`);
+    the perfectly matched layer's regions are read by material name.
+    """
+    names = () if model.pml is None else tuple(model.pml.regions)
+    return functools.partial(rank_cells, space, names)
 
 
 def _pairs(model: Model) -> tuple[tuple[np.ndarray, np.ndarray], ...]:

@@ -2,8 +2,6 @@
 
 import logging
 import math
-import sys
-import types
 
 import jax
 import jax.numpy as jnp
@@ -486,17 +484,6 @@ REFUSALS = {
             r"linear_solver=\"direct\""
         ),
     ),
-    "mpi": (
-        _strip_line,
-        {"comm": 4},
-        gfem.DistributedUnsupportedError,
-        (
-            r"linear_solver='pmg_gmres' runs on one process in this version of gfem\. "
-            r"Across MPI ranks use linear_solver='bddc_gmres' \(or 'auto', which picks "
-            r"it\) or 'direct' with the MPI PETSc stack, or run independent "
-            r"one-process copies with comm=MPI\.COMM_SELF\.$"
-        ),
-    ),
     "gpu": (
         _strip_line,
         {"device": "cuda"},
@@ -506,41 +493,10 @@ REFUSALS = {
 }
 
 
-class _Ranks:
-    """As much of a communicator as resolution reads."""
-
-    rank = 0
-
-    def __init__(self, size: int) -> None:
-        self.size = size
-
-
-def _with_ranks(monkeypatch, size):
-    """A stub Open MPI of ``size`` ranks; its world communicator."""
-    world = _Ranks(size)
-    mpi = types.SimpleNamespace(
-        COMM_WORLD=world,
-        COMM_SELF=_Ranks(1),
-        get_vendor=lambda: ("Open MPI", (0, 0, 0)),
-        Is_initialized=lambda: True,
-        Is_finalized=lambda: False,
-    )
-    module = types.ModuleType("mpi4py")
-    module.MPI = mpi
-    monkeypatch.setitem(sys.modules, "mpi4py", module)
-    monkeypatch.setitem(sys.modules, "mpi4py.MPI", mpi)
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    return world
-
-
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_refuses_what_it_does_not_solve_before_assembly(refusal, tmp_path, monkeypatch):
     case, extra, error, message = REFUSALS[refusal]
     model, problem = case(tmp_path)
-    extra = dict(extra)
-    kwargs = {}
-    if "comm" in extra:
-        kwargs["comm"] = _with_ranks(monkeypatch, extra.pop("comm"))
 
     def assembled(*_, **__):
         raise AssertionError("assembled before the refusal")
@@ -550,7 +506,7 @@ def test_refuses_what_it_does_not_solve_before_assembly(refusal, tmp_path, monke
 
     def solve():
         options = gfem.SolverOptions(linear_solver="pmg_gmres", **extra)
-        gfem.solve(model, problem, options=options, **kwargs)
+        gfem.solve(model, problem, options=options)
 
     with pytest.raises(error, match=message):
         solve()

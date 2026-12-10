@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Sequence
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import ngsolve as ngs
 import numpy as np
@@ -49,10 +49,13 @@ import scipy.sparse.csgraph
 
 from gfem import _timing
 from gfem._linalg import Operator, Symmetry, report
-from gfem._linalg.base import equals_its_transpose, free_mask, host_bytes
+from gfem._linalg.base import equals_its_transpose, free_mask, host_bytes, local_matrix
 from gfem._linalg.direct import GENERAL_INVERSE, INVERSE, Factors, UpdateFactors
 from gfem._linalg.krylov_handle import KrylovHandle
 from gfem._linalg.pardiso import PardisoFactors, pardiso_inverse
+
+if TYPE_CHECKING:
+    from gfem._linalg import pmg_ranks
 
 #: Cells of a larger aspect are poor: every DOF of theirs joins the direct set.
 #: Above about 10 a connected layer adds iterations (+3-4 at 20, +9-13 at 50-65);
@@ -578,6 +581,8 @@ class PmgHandle(KrylovHandle):
         """
         self._cells: Callable[[], Cells] | None = operator.cells
         self._freedofs = operator.freedofs
+        # the MUMPS factors of the direct level under ranks, given back at a drop
+        self._coarse = None
         super().__init__(
             operator,
             symmetry,
@@ -588,13 +593,19 @@ class PmgHandle(KrylovHandle):
             solves=solves,
         )
 
-    def _set_up(self, form: ngs.BilinearForm) -> VCycle:
+    def _set_up(self, form: ngs.BilinearForm) -> VCycle | pmg_ranks.RankVCycle:
         """Assemble ``form``, then build the V-cycle on its matrix.
 
         A form with a ``multigrid`` method (the gauged piece sum's,
         `gfem._linalg.gauge.GaugedForm`) gives the level structure itself, on
         the gauge space: the V-cycle is otherwise the same.
         """
+        if self.layout.comm is not None:
+            from gfem._linalg import pmg_ranks
+
+            with self.layout.blas_threads(ngs.GetNumThreads()):
+                cycle, self._coarse = pmg_ranks.set_up(self, form)
+            return cycle
         with _timing.phase("assemble"):
             form.Assemble()
         space = form.space
@@ -636,6 +647,12 @@ class PmgHandle(KrylovHandle):
         )
         return cycle
 
+    def _drop_setup(self) -> None:
+        """Give the direct level's MUMPS factors back to the pool, on every rank."""
+        if self._coarse is not None:
+            self._coarse.free()
+            self._coarse = None
+
     @property
     def nbytes(self) -> int:
         """Host memory of the matrix and the V-cycle, in bytes.
@@ -644,7 +661,8 @@ class PmgHandle(KrylovHandle):
         """
         # read once, without the lock: a concurrent free gives 0 or the old count
         held, pre, form = self._matrix, self._preconditioner, self._form
-        if self._solver is None or held is None or not isinstance(pre, VCycle):
+        if self._solver is None or held is None or pre is None:
             return 0
-        own = 0 if pre.form is form else host_bytes(pre.form.mat)
-        return host_bytes(held) + pre.nbytes + own
+        comm = self.layout.comm
+        own = 0 if pre.form is form else host_bytes(local_matrix(pre.form.mat, comm))
+        return host_bytes(local_matrix(held, comm)) + pre.nbytes + own

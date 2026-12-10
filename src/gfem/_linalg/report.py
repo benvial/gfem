@@ -148,36 +148,52 @@ def auto_choice(
 def pmg_build(
     *,
     direct: int,
-    pml_dofs: int,
+    pml_dofs: int | None,
     poor_cells: int,
     unknowns: int,
     frequency: float | None,
     smoother: bool = True,
+    rule: int | None = None,
+    interface: int | None = None,
+    layer: int | None = None,
 ) -> None:
     """Log one build of the p-multigrid (`gfem._linalg.pmg.PmgHandle`).
 
     ``direct`` of the ``unknowns`` free DOFs are on its direct set,
-    ``pml_dofs`` of them on perfectly matched layer cells, and the mesh has
-    ``poor_cells`` poor cells; ``frequency`` (Hz) is the operator's, or
-    ``None``. ``smoother`` is false where the direct set is every free DOF
-    and the cycle has no smoother. Attributes ``direct_set``,
-    ``direct_share`` and ``pml_share`` (fractions of ``unknowns``),
+    ``pml_dofs`` of them on perfectly matched layer cells (``None``: not
+    counted, across ranks), and the mesh has ``poor_cells`` poor cells;
+    ``frequency`` (Hz) is the operator's, or ``None``. ``smoother`` is false
+    where the direct set is every free DOF and the cycle has no smoother.
+    Attributes ``direct_set``, ``direct_share`` and ``pml_share`` (fractions
+    of ``unknowns``; ``pml_share`` is ``None`` when not counted),
     ``poor_cells``, ``frequency`` and ``smoother``.
+
+    Across MPI ranks the counts are over owned DOFs, and ``rule``,
+    ``interface`` and ``layer`` split the direct set: the one-process
+    rule's DOFs, the DOFs shared between ranks, and those the interface
+    layer adds (attributes of the same names).
     """
     if not LOGGER.isEnabledFor(logging.INFO):
         return
     total = max(unknowns, 1)
-    direct_share, pml_share = direct / total, pml_dofs / total
+    direct_share = direct / total
+    pml_share = None if pml_dofs is None else pml_dofs / total
     at = "" if frequency is None else f" at {frequency / 1e9:g} GHz"
+    pml = "" if pml_share is None else f"PML DOF share {100 * pml_share:.1f} %, "
+    split = ""
+    extra: dict = {}
+    if rule is not None:
+        split = f"; rule {rule:,}, interface {interface:,}, interface layer {layer:,}"
+        extra = {"rule": rule, "interface": interface, "layer": layer}
     LOGGER.info(
-        "p-multigrid%s: %s of %s DOFs on the direct set (%.1f %%; PML DOF share "
-        "%.1f %%, %s poor cells)%s",
+        "p-multigrid%s: %s of %s DOFs on the direct set (%.1f %%; %s%s poor cells%s)%s",
         at,
         f"{direct:,}",
         f"{unknowns:,}",
         100 * direct_share,
-        100 * pml_share,
+        pml,
         f"{poor_cells:,}",
+        split,
         "" if smoother else "; no smoother: the direct set is the whole system",
         extra={
             "direct_set": direct,
@@ -186,6 +202,7 @@ def pmg_build(
             "poor_cells": poor_cells,
             "frequency": frequency,
             "smoother": smoother,
+            **extra,
         },
     )
 

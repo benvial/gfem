@@ -32,8 +32,10 @@ from gfem._mpi import AgreedError
 from gfem.shape import boundary_morph
 
 #: Relative to the largest entry of the one-process gradient: 1e-11 on direct,
-#: 1e-9 on BDDC.
-GATES = {"bddc_gmres": 1e-9, "direct": 1e-11}
+#: 1e-9 on BDDC and on the p-multigrid: 1e3 times the 1e-12 tolerance, for the
+#: same Krylov stop on the forward and the adjoint solve (measured 3e-13 at 4
+#: ranks, 5e-15 at 2).
+GATES = {"bddc_gmres": 1e-9, "pmg_gmres": 1e-9, "direct": 1e-11}
 SOLVERS = (
     "bddc_gmres",
     pytest.param(
@@ -346,6 +348,18 @@ def test_a_gradient_matches_one_process_and_differences(tmp_path, row, ranks, so
     assert np.isfinite(grad).all()
     assert len(samples) or row == "big"
     _assert_below_the_gate(grad, grad_one, f"{row} ranks={ranks}", solver)
+
+
+@pytest.mark.parametrize("ranks", [3])
+def test_a_pmg_gradient_matches_one_process(tmp_path, ranks):
+    # the p-multigrid's backward reuses the forward's handle (a symmetric operator),
+    # so one row on two partitions covers it; the full grid would cost 3 x 21 launches
+    _, grad_one, _ = _on("_gradient", "pmg_gmres", "eps", tmp_path, differences=False)
+    (_, grad, _), *_ = on_ranks(
+        _on, "_gradient", "pmg_gmres", "eps", tmp_path, ranks=ranks, limit=900
+    )
+    assert np.isfinite(grad).all()
+    _assert_below_the_gate(grad, grad_one, f"eps ranks={ranks}", "pmg_gmres")
 
 
 # --- a design at the wave port faces -----------------------------------------------

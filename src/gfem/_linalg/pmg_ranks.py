@@ -1,0 +1,279 @@
+r"""The p-multigrid across MPI ranks.
+
+`gfem._linalg.pmg.PmgHandle` builds `RankVCycle` instead of `VCycle` when its
+operator has a layout. Its V-cycle is the one-process cycle, with three changes.
+
+NGSolve's distributed mesh gives rank 0 no volume elements, so $N$ ranks hold
+$N - 1$ parts of the mesh.
+
+**The direct set.** Each rank marks the direct set of its own cells by the
+one-process rule (`gfem._linalg.pmg.direct_set`: Whitney DOFs, PML closures, poor
+cells), and the marks are OR-ed over each DOF's holders. A shared DOF (held by
+several ranks) has a partial row in a rank's unassembled matrix, so no local
+smoother may touch it: every shared free DOF joins the direct set, which makes
+the rank interface part of it. Cutting the shared DOFs out of the vertex stars
+truncates the stars of interface vertices, and the gradients of higher-order
+functions on interface edges and faces then lie in no block and not in the
+direct set. The iterations grow 1.6 to 3 times. The closure of every local cell
+that holds a shared DOF joins the direct set too (the interface layer), so that
+every such gradient lies in it. Iterations then stay within 2 (order 2) or 3
+(order 3) of one process, and the direct set grows by about a cell layer on
+each side of an interface: its share falls with the size of a part.
+
+**The smoother.** Block Gauss-Seidel on each rank's local matrix, in symmetric
+storage, over the vertex stars cut to the free DOFs that are not shared. Rows of
+those DOFs are complete in the local matrix, and the non-shared DOFs of two ranks
+never couple, so the sweep is an exact block Gauss-Seidel of the global matrix
+(in another block order) and needs no communication. A hybrid or restricted
+additive smoother over the interface would need matrix entries from the
+neighbours and would lose symmetry.
+
+**The direct level.** The operator on the direct set is factored as BDDC's coarse
+problem is (`gfem._linalg.coarse`): by MUMPS across ranks with the MPI PETSc
+stack, by NGSolve's master inverse on rank 0 without it. The two routes give the
+same iterations and the same $S$ to round-off, so the route is never an option.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import ngsolve as ngs
+import numpy as np
+
+from gfem import _mpi, _petsc, _timing
+from gfem._linalg import coarse, pmg, report
+from gfem._linalg.base import free_mask, host_bytes
+
+if TYPE_CHECKING:
+    from gfem._linalg.pmg import PmgHandle
+
+#: What the MUMPS route calls the direct level in logs and errors.
+LABEL = "the p-multigrid's direct level"
+
+
+def rank_cells(space: ngs.FESpace, pml_names: tuple[str, ...] = ()) -> pmg.Cells:
+    """This rank's cells that carry ``space``'s DOFs, as `gfem._linalg.pmg.Cells`.
+
+    A rank without cells (rank 0 of NGSolve's distributed mesh) has none, and so
+    has an empty direct set.
+
+    Args:
+        space: The rank's local first-kind Nédélec space.
+        pml_names: The names of the perfectly matched layer's regions; the
+            local mesh's materials carry them.
+    """
+    mesh = space.mesh
+    ngmesh = mesh.ngmesh
+    nodes = np.asarray(ngmesh.Coordinates(), dtype=float).reshape(-1, 3)
+    elements = np.fromiter(
+        (element.nr for element in space.Elements(ngs.VOL)), dtype=np.int64
+    )
+    everything = ngmesh.Elements3D().NumPy()
+    if len(elements) == 0:
+        return pmg.Cells(nodes, np.zeros((0, 4), np.int64), elements)
+    tets = np.asarray(everything["nodes"][elements, :4], dtype=np.int64) - 1
+    pml = None
+    if pml_names:
+        names = np.array(mesh.GetMaterials(), dtype=object)
+        pml = np.isin(names[np.asarray(everything["index"][elements]) - 1], pml_names)
+    return pmg.Cells(nodes, tets, elements, pml)
+
+
+def uses_mumps(comm: Any, *, is_complex: bool) -> bool:
+    """Whether the direct level is factored by MUMPS across ranks.
+
+    True with a complex operator and the MPI PETSc stack usable on every rank
+    (as BDDC's coarse problem, `gfem._linalg.bddc`); else rank 0 factors it.
+    """
+    if not is_complex:
+        return False
+    return _mpi.agree_all(comm, flag=_petsc.mpi_stack_usable())
+
+
+class _NoSmoother:
+    """The smoother of a rank without blocks: it changes nothing."""
+
+    def Smooth(self, y: Any, x: Any) -> None:  # noqa: N802
+        """Nothing to smooth."""
+
+    def SmoothBack(self, y: Any, x: Any) -> None:  # noqa: N802
+        """Nothing to smooth."""
+
+
+class RankVCycle(ngs.BaseMatrix):
+    r"""One symmetric V-cycle of the p-multigrid on a distributed operator.
+
+    As `gfem._linalg.pmg.VCycle`, with the smoother on each rank's local vectors:
+    $y = 0$ (cumulated); a forward sweep of the local block Gauss-Seidel; the
+    residual $r = x - A y$, the only exchange; the direct correction, cumulated;
+    a backward sweep; $y$ cumulated.
+
+    Attributes:
+        form: The form the cycle was built on.
+        direct: DOFs on the direct set, summed over the ranks' owned DOFs.
+    """
+
+    def __init__(  # noqa: PLR0917 - the pieces `set_up` built
+        self,
+        form: ngs.BilinearForm,
+        symmetric: ngs.BilinearForm,
+        smoother: Any,
+        inverse: Any,
+        band: int,
+        direct: int,
+        *,
+        is_complex: bool,
+    ) -> None:
+        """Hold the pieces `set_up` built."""
+        super().__init__()
+        self.form = form
+        self._matrix = form.mat
+        self._symmetric = symmetric
+        self._smoother = smoother
+        self._inverse = inverse
+        self._band = band
+        self._complex = is_complex
+        self.direct = direct
+        self._r = form.mat.CreateColVector()
+        self._z = form.mat.CreateColVector()
+
+    @property
+    def mat(self) -> ngs.BaseMatrix:
+        """The cycle: what a Krylov solve applies."""
+        return self
+
+    def IsComplex(self) -> bool:  # noqa: N802 - NGSolve's name
+        return self._complex
+
+    def Height(self) -> int:  # noqa: N802
+        return int(self._matrix.height)
+
+    def Width(self) -> int:  # noqa: N802
+        return int(self._matrix.width)
+
+    def CreateRowVector(self) -> ngs.BaseVector:  # noqa: N802  # ty: ignore[invalid-method-override]
+        return self._matrix.CreateRowVector()
+
+    def CreateColVector(self) -> ngs.BaseVector:  # noqa: N802  # ty: ignore[invalid-method-override]
+        return self._matrix.CreateColVector()
+
+    def Mult(self, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
+        """``y = M x`` (see the class docstring)."""
+        cumulated = ngs.la.PARALLEL_STATUS.CUMULATED
+        r, z = self._r, self._z
+        y[:] = 0
+        y.SetParallelStatus(cumulated)
+        self._smoother.Smooth(y.local_vec, x.local_vec)
+        r.data = x - self._matrix * y
+        z.data = self._inverse * r
+        y.data += z
+        self._smoother.SmoothBack(y.local_vec, x.local_vec)
+        y.SetParallelStatus(cumulated)
+
+    @property
+    def nbytes(self) -> int:
+        """This rank's host memory: symmetric matrix, block factors, direct level."""
+        # the master inverse holds its factors on rank 0 and reports no size
+        inverse = int(getattr(self._inverse, "nbytes", 0))
+        return host_bytes(self._symmetric.mat.local_mat) + self._band + inverse
+
+
+def _shared(layout: Any, ndof: int) -> np.ndarray:
+    """Per local DOF, whether another rank holds it too."""
+    return np.real(layout.exchange(np.ones(ndof))) > 1.5
+
+
+def _interface_layer(space: ngs.FESpace, shared: np.ndarray) -> np.ndarray:
+    """The DOFs on the closure of every local cell that holds a shared DOF."""
+    layer = np.zeros(len(shared), dtype=bool)
+    for element in space.Elements(ngs.VOL):
+        dofs = np.asarray(element.dofs, dtype=np.int64)
+        dofs = dofs[dofs >= 0]
+        if shared[dofs].any():
+            layer[dofs] = True
+    return layer
+
+
+def set_up(
+    handle: PmgHandle, form: ngs.BilinearForm
+) -> tuple[RankVCycle, coarse.CoarseMumps | None]:
+    """Build the distributed V-cycle on ``form``; also the MUMPS factors it holds.
+
+    Every rank calls this together. ``handle`` gives the layout, the free DOFs,
+    the rank cells and the columns one setup serves.
+
+    Returns:
+        The cycle, and its direct level's `gfem._linalg.coarse.CoarseMumps` on
+        the MUMPS route (the handle gives it back to the pool), else ``None``.
+    """
+    with _timing.phase("assemble"):
+        form.Assemble()
+    space = form.space
+    layout = handle.layout
+    comm = layout.comm
+    ndof = int(space.ndof)
+    is_complex = bool(space.is_complex)
+    free = free_mask(handle._freedofs, ndof)  # noqa: SLF001
+    cells = pmg.mesh_cells(space.mesh) if handle._cells is None else handle._cells()  # noqa: SLF001
+    base = pmg.direct_set(space, *cells[:4])
+    rule = layout.held_by_any(free_mask(base.dofs, ndof)) & free
+    # cells belong to one rank each, so the poor cells add up
+    poor = int(_mpi.reduce_bcast(comm, np.array([float(base.poor_cells)]))[0])
+    shared = _shared(layout, ndof)
+    layer = layout.held_by_any(_interface_layer(space, shared))
+    mask = (rule | shared | layer) & free
+    dofs = ngs.BitArray(mask.tolist())
+
+    symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
+    for integrator in form.integrators:
+        symmetric += integrator
+    symmetric.Assemble()
+    blocks = pmg.vertex_stars(space, free & ~shared)
+    local = symmetric.mat.local_mat
+    smoother = (
+        local.CreateBlockSmoother(blocks, parallel=True) if blocks else _NoSmoother()
+    )
+
+    held = None
+    if uses_mumps(comm, is_complex=is_complex):
+        held = coarse.CoarseMumps(form.mat, dofs, comm, symmetric=True, label=LABEL)
+        held.columns = handle._expected_columns  # noqa: SLF001
+        held.set_up()
+        inverse = held
+    else:
+        inverse = form.mat.Inverse(dofs, inverse="masterinverse")
+
+    owned = layout.owners
+    counts = _mpi.reduce_bcast(
+        comm,
+        np.array(
+            [
+                float((owned & free).sum()),
+                float((owned & mask).sum()),
+                float((owned & rule).sum()),
+                float((owned & shared & free).sum()),
+                float((owned & layer & ~shared & free).sum()),
+            ]
+        ),
+    )
+    report.pmg_build(
+        direct=int(counts[1]),
+        pml_dofs=None,
+        poor_cells=poor,
+        unknowns=int(counts[0]),
+        frequency=handle._frequency,  # noqa: SLF001
+        rule=int(counts[2]),
+        interface=int(counts[3]),
+        layer=int(counts[4]),
+    )
+    cycle = RankVCycle(
+        form,
+        symmetric,
+        smoother,
+        inverse,
+        pmg._band_bytes(blocks, is_complex=is_complex),  # noqa: SLF001
+        int(counts[1]),
+        is_complex=is_complex,
+    )
+    return cycle, held
