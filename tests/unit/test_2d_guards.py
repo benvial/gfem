@@ -296,9 +296,9 @@ ENTRIES = {
         lambda model: gfem.error_estimate(None, gfem.FieldEstimator(), model=model),
         r"error_estimate.*gmsh",
     ),
-    "boundary_morph": (
-        lambda model: gfem.shape.boundary_morph(model, "ab"),
-        r"boundary_morph.*gmsh",
+    "boundary_morph sliding_ports": (
+        lambda model: gfem.shape.boundary_morph(model, "ab", sliding_ports=("p",)),
+        rf"sliding_ports.*where=.*{SLAB}",
     ),
     "helmholtz_filter": (
         lambda model: gfem.design.helmholtz_filter(model.mesh, "a", radius=1e-6),

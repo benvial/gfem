@@ -257,7 +257,6 @@ _ENTRIES = {
     "characteristic impedance: its S-parameters need no reference impedance.",
     "refine_mesh": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "error_estimate": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
-    "boundary_morph": _GEOMETRY,
     "helmholtz_filter": "Filter the pixels of a LayerGrid instead: "
     "helmholtz_filter(grid, radius=...).",
     "wave_vector_path": _BANDS,
@@ -285,6 +284,15 @@ def refuse_entry(mesh: Any, entry: str) -> None:
     """
     if getattr(mesh, "dim", None) == 2:
         raise entry_refusal(entry)
+
+
+def sliding_ports_refusal() -> NotImplementedError:
+    """The error of ``boundary_morph(sliding_ports=...)`` on a 2D mesh."""
+    return _refusal(
+        "boundary_morph(sliding_ports=...)",
+        "A line port's line is held by shape gradients: keep the moving line off "
+        f"it (narrow where=), or {SLAB}.",
+    )
 
 
 def entry_refusal(entry: str) -> NotImplementedError:

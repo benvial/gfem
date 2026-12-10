@@ -28,7 +28,7 @@ from gfem._background import background_of
 from gfem._boundaries import WavePort, surfaces_of
 from gfem._checks import is_traced
 from gfem._curved import gated_triangles
-from gfem._dim2 import refuse_entry
+from gfem._dim2 import sliding_ports_refusal
 from gfem._pytree import readonly
 from gfem._sparse import Coo, coo, spd_solve
 from gfem._symmetry import layout, refuse_planes
@@ -487,9 +487,9 @@ class BoundaryMorph:
         n_params: The number of parameters (moving nodes; on a periodic
             model, tie classes of paired nodes).
         points: Imported coordinates of the moving nodes, metres,
-            shape ``(n_params, 3)`` (a tie class's representative, on the
-            first surface of its pairs).
-        normals: Unit normal of each moving node, shape ``(n_params, 3)``:
+            shape ``(n_params, mesh.dim)`` (a tie class's representative, on
+            the first surface of its pairs).
+        normals: Unit normal of each moving node, shape ``(n_params, mesh.dim)``:
             parameter ``i`` moves node ``i`` (and its tie class) by
             ``t[i] * normals[i]``. A node on the face of a sliding wave port
             (``sliding_ports``) has the normal projected into the face's
@@ -624,7 +624,7 @@ class BoundaryMorph:
 jax.tree_util.register_static(BoundaryMorph)
 
 
-def boundary_morph(  # noqa: PLR0915
+def boundary_morph(  # noqa: PLR0912, PLR0915
     model: Model,
     moving: str,
     *,
@@ -694,6 +694,16 @@ def boundary_morph(  # noqa: PLR0915
     volumes of the solve domain, ``grows`` names the volume that grows for
     ``t > 0``.
 
+    On a 2D mesh the surfaces are lines and the volumes areas: ``moving`` and
+    ``fixed`` name lines, ``grows`` an area, and ``where`` gets coordinates of
+    shape ``(n, 2)``. A node's normal is the normalized sum of its segments'
+    length-weighted normals :math:`(t_y, -t_x)`, and the extension is plane
+    strain on the triangles. A line port's line is held (so are the
+    truncation layer, corners and curved lines), and ``sliding_ports`` is
+    refused: keep the moving line off the port, or narrow ``where``. A moving
+    node where the line meets another named straight line is not projected
+    onto it.
+
     Shapes with few parameters are a JAX map from them to ``t`` built from
     `BoundaryMorph.points` and `BoundaryMorph.normals`, for example
     ``t = dw / 2 * jnp.ones(morph.n_params)`` widens a strip by ``dw``.
@@ -731,6 +741,7 @@ def boundary_morph(  # noqa: PLR0915
         The morph: call it with ``t`` to get the moved mesh.
 
     Raises:
+        NotImplementedError: ``sliding_ports`` is not empty on a 2D mesh.
         RegionNotFoundError: A surface or volume name is not in the mesh.
         ValueError: The selection is empty or entirely held (on ports,
             ``fixed`` surfaces, in the layer or in the elements touching
@@ -748,7 +759,6 @@ def boundary_morph(  # noqa: PLR0915
         TypeError: An argument has the wrong type (``fixed`` or
             ``sliding_ports`` is a string, not a sequence of names).
     """
-    refuse_entry(getattr(model, "mesh", None), "boundary_morph")
     if not isinstance(model, Model):
         msg = f"boundary_morph needs a gfem.Model, got {type(model).__name__}."
         raise TypeError(msg)
@@ -772,6 +782,8 @@ def boundary_morph(  # noqa: PLR0915
             f"{sliding_ports!r}."
         )
         raise TypeError(msg)
+    if mesh.dim == 2 and len(sliding_ports):
+        raise sliding_ports_refusal()
     sliding_surfaces = _sliding_surfaces(model, sliding_ports, moving, fixed)
     pairings = model._periodic  # noqa: SLF001
     for p in pairings:
@@ -789,14 +801,16 @@ def boundary_morph(  # noqa: PLR0915
     ties = _periodic.tie_classes(n_nodes, pairings)
     held, held_tri, _ = _held(model, ties, sliding_surfaces, fixed)
     tag = {r.name: r.tag for r in mesh.regions if r.dim == mesh.dim - 1}
-    tri_tags = mesh.triangle_tags
+    # the surface elements are triangles on a 3D mesh, line segments on a 2D one
+    surface_tags = mesh._topology.surface_tags  # noqa: SLF001
+    cells = mesh.volume_elements
     # The extension is solved on the corner mesh: mid-edge nodes of a curved
     # mesh are no unknowns of it (they are placed after it).
     in_tet = np.zeros(n_nodes, dtype=bool)
-    in_tet[mesh.tetrahedra.ravel()] = True
+    in_tet[cells.ravel()] = True
 
-    moving_tri = np.flatnonzero(tri_tags == tag[moving])
-    candidates = np.unique(mesh.triangles[moving_tri])
+    moving_tri = np.flatnonzero(surface_tags == tag[moving])
+    candidates = np.unique(mesh.surface_elements[moving_tri])
     selected = _select(candidates, x0, where, moving)
     params = np.unique(ties[selected[~held[selected]]])
     if len(params) == 0:
@@ -829,7 +843,7 @@ def boundary_morph(  # noqa: PLR0915
     constrained = held | ~in_tet
     constrained[params] = True
     slide = ~held_tri
-    slide_tris = mesh.triangles[slide]
+    slide_tris = mesh.surface_elements[slide]
     slide_normals = _morph.unit_normals(x0, slide_tris)
     # a node on a stack plane or a symmetry plane is on a planar facet: a
     # degenerate triangle on the node carries the plane's normal into the sliding
@@ -837,13 +851,13 @@ def boundary_morph(  # noqa: PLR0915
     for on, normal in in_planes:
         plane_nodes = np.flatnonzero(on & ~constrained)
         slide_tris = np.concatenate(
-            [slide_tris, np.repeat(plane_nodes, 3).reshape(-1, 3)]
+            [slide_tris, np.repeat(plane_nodes, mesh.dim).reshape(-1, mesh.dim)]
         )
         slide_normals = np.concatenate(
             [slide_normals, np.tile(normal, (len(plane_nodes), 1))]
         )
     free = _morph.free_directions(n_nodes, slide_tris, slide_normals, constrained, ties)
-    stiffness = _morph.stiffness(x0, mesh.tetrahedra, extension)
+    stiffness = _morph.stiffness(x0, cells, extension)
     chord = bubble = None
     if mesh.curved:
         chord, bubble = _midnode_maps(
@@ -1002,7 +1016,8 @@ def _held(
     for s in fixed:
         holder.setdefault(s, f"fixed surface {s!r}")
     tag = {r.name: r.tag for r in mesh.regions if r.dim == mesh.dim - 1}
-    held_tri = np.isin(mesh.triangle_tags, [tag[s] for s in holder])
+    surface_tags = mesh._topology.surface_tags  # noqa: SLF001
+    held_tri = np.isin(surface_tags, [tag[s] for s in holder])
     cause = np.full(n_nodes, "", dtype=object)
 
     def label(nodes: np.ndarray, why: str) -> None:
@@ -1021,10 +1036,11 @@ def _held(
         )
 
     for s, why in holder.items():
-        on = mesh.triangle_tags == tag[s]
+        on = surface_tags == tag[s]
         label(
             with_mids(
-                mesh.triangles[on], None if surface_mids is None else surface_mids[on]
+                mesh.surface_elements[on],
+                None if surface_mids is None else surface_mids[on],
             ),
             why,
         )
@@ -1032,7 +1048,7 @@ def _held(
     if layer is not None:
         label(
             with_mids(
-                mesh.tetrahedra[layer],
+                mesh.volume_elements[layer],
                 None if volume_mids is None else volume_mids[layer],
             ),
             "the perfectly matched layer",
@@ -1040,7 +1056,7 @@ def _held(
     truncation = _truncation.truncation(model)
     label(
         with_mids(
-            mesh.tetrahedra[truncation.layer],
+            mesh.volume_elements[truncation.layer],
             None if volume_mids is None else volume_mids[truncation.layer],
         ),
         "the truncation layer",
@@ -1135,10 +1151,12 @@ def _project_on_sliding_faces(
     mesh = model.mesh
     x0 = mesh.imported_nodes
     tags = [mesh.region(s).tag for s in sorted(surfaces)]
-    faces = mesh.triangles[np.isin(mesh.triangle_tags, tags)]
+    faces = mesh.surface_elements[
+        np.isin(mesh._topology.surface_tags, tags)  # noqa: SLF001
+    ]
     face_normals = _morph.unit_normals(x0, faces)
     corner = faces.ravel()
-    corner_normal = np.repeat(face_normals, 3, axis=0)
+    corner_normal = np.repeat(face_normals, faces.shape[1], axis=0)
     out = normals.copy()
     for i, node in enumerate(params):
         here = corner_normal[corner == node]
@@ -1150,7 +1168,7 @@ def _project_on_sliding_faces(
         _, s, vt = np.linalg.svd(here)
         rank = int((s > 1e-8 * s[0]).sum())
         free = vt[rank:]  # the directions the node may move in
-        n_t = free.T @ (free @ normals[i]) if len(free) else np.zeros(3)
+        n_t = free.T @ (free @ normals[i]) if len(free) else np.zeros(mesh.dim)
         length = float(np.linalg.norm(n_t))
         if length < np.sin(_MIN_SLIDE_ANGLE):
             if len(corner_normal[corner == node]):
@@ -1187,7 +1205,8 @@ def _plane_constraints(
     the solve), with the normal of its axis.
     """
     found: list[tuple[np.ndarray, np.ndarray]] = []
-    stack = background_of(model.background)
+    # a 2D model is uniform along z, the stack's axis: its planes constrain nothing
+    stack = background_of(model.background) if model.mesh.dim == 3 else None
     planes = stack.interfaces if stack is not None else ()
     if len(planes):
         if is_traced(planes):
@@ -1207,7 +1226,7 @@ def _plane_constraints(
         for plane, here in zip(model.symmetry_planes, info.planes, strict=True):
             k = "xyz".index(plane.axis)
             on = np.abs(x0[:, k] - plane.position) <= here.tol
-            found.append((on, np.eye(3)[k]))
+            found.append((on, np.eye(model.mesh.dim)[k]))
     return found
 
 
@@ -1230,10 +1249,13 @@ def _select(
         raise ValueError(msg)
     if not mask.any():
         lo, hi = points.min(axis=0), points.max(axis=0)
+        span = ", ".join(
+            f"{axis} {a:.6g}..{b:.6g}"
+            for axis, a, b in zip("xyz", lo, hi, strict=False)
+        )
         msg = (
             f"where= selects none of the {len(candidates)} nodes of {moving!r}. "
-            f"They span x {lo[0]:.6g}..{hi[0]:.6g}, y {lo[1]:.6g}..{hi[1]:.6g}, "
-            f"z {lo[2]:.6g}..{hi[2]:.6g} m (where= gets coordinates in metres)."
+            f"They span {span} m (where= gets coordinates in metres)."
         )
         raise ValueError(msg)
     return candidates[mask]
@@ -1277,7 +1299,7 @@ def _curved_only(midnodes: np.ndarray | None) -> np.ndarray:
     return midnodes
 
 
-def _node_normals(
+def _node_normals(  # noqa: PLR0915
     model: Model,
     *,
     moving_tri: np.ndarray,
@@ -1303,7 +1325,7 @@ def _node_normals(
     """
     mesh = model.mesh
     x0 = mesh.imported_nodes
-    tris = mesh.triangles[moving_tri]
+    tris = mesh.surface_elements[moving_tri]
     is_selected = np.zeros(len(x0), dtype=bool)
     is_selected[selected] = True
     full = is_selected[tris].all(axis=1)
@@ -1324,10 +1346,17 @@ def _node_normals(
         weighted = sign[:, None, None] * _quadratic_normals(x0, tris, mids)
         ids = np.concatenate([tris, mids], axis=1)
     else:
-        a, b, c = (x0[tris[:, k]] for k in range(3))
-        weighted = sign[:, None, None] * np.cross(b - a, c - a)[:, None]  # 2 A n
+        if mesh.dim == 2:
+            # a segment's length times its normal $(t_y, -t_x)$, the direction
+            # from its column-0 side to its column-1 side
+            t = x0[tris[:, 1]] - x0[tris[:, 0]]
+            normal = np.stack([t[:, 1], -t[:, 0]], axis=1)
+        else:
+            a, b, c = (x0[tris[:, k]] for k in range(3))
+            normal = np.cross(b - a, c - a)  # 2 A n
+        weighted = sign[:, None, None] * normal[:, None]
         ids = tris
-    total = np.zeros((2, len(x0), 3))
+    total = np.zeros((2, len(x0), mesh.dim))
     area = np.zeros((2, len(x0)))
     for k in range(ids.shape[1]):
         w = weighted[:, k if mesh.curved else 0]
@@ -1348,7 +1377,7 @@ def _node_normals(
     mid_normals = mid_total[mid_ok] / mid_length[mid_ok, None]
     slot = np.where(covered[params], 0, 1)
     n_params = int(groups.max()) + 1
-    summed, summed_area = np.zeros((n_params, 3)), np.zeros(n_params)
+    summed, summed_area = np.zeros((n_params, mesh.dim)), np.zeros(n_params)
     np.add.at(summed, groups, total[slot, params])
     np.add.at(summed_area, groups, area[slot, params])
     total, area = summed, summed_area
@@ -1371,7 +1400,8 @@ def _face_signs(
     """+1 where t > 0 moves along a face's right-hand normal, else -1."""
     mesh = model.mesh
     active = model._domain.active  # noqa: SLF001
-    nb = mesh.triangle_neighbours[faces]
+    topology = mesh._topology  # noqa: SLF001
+    nb = topology.surface_neighbours[faces]
     exists = nb >= 0
     on_side = exists & active[np.maximum(nb, 0)]
     one_sided = on_side.sum(axis=1) == 1
@@ -1398,7 +1428,7 @@ def _face_signs(
     if grows not in mesh.volumes:
         raise RegionNotFoundError(grows, mesh.volumes, kind="volume")
     in_grows = exists & (
-        mesh.tetrahedron_tags[np.maximum(nb, 0)] == mesh.region(grows).tag
+        topology.volume_tags[np.maximum(nb, 0)] == mesh.region(grows).tag
     )
     ok = in_grows.sum(axis=1) == 1
     if not ok[need].all():
@@ -1415,9 +1445,10 @@ def _face_signs(
 def _sides(model: Model, faces: np.ndarray) -> str:
     mesh = model.mesh
     name = mesh._region_names()  # noqa: SLF001
-    nb = mesh.triangle_neighbours[faces]
+    topology = mesh._topology  # noqa: SLF001
+    nb = topology.surface_neighbours[faces]
     pairs = {
-        tuple(name[int(mesh.tetrahedron_tags[t])] if t >= 0 else "outside" for t in row)
+        tuple(name[int(topology.volume_tags[t])] if t >= 0 else "outside" for t in row)
         for row in nb
     }
     return ", ".join(f"{a} | {b}" for a, b in sorted(pairs))
