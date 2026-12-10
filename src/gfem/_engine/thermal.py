@@ -205,7 +205,9 @@ def check_properties(model: Model, active: np.ndarray, reads: tuple[str, ...]) -
             value (or a NaN value) for a property in ``reads``.
     """
     mesh = model.mesh
-    values = {name: element_values(model, name) for name in reads}
+    # a temperature law counts as present: whether a solve may read it is the
+    # solve gate's question, not a missing property
+    values = {name: element_values(model, name, temperature_law=1.0) for name in reads}
     missing = []
     for region in mesh.volumes:
         tets = mesh.elements(region)
@@ -899,6 +901,9 @@ class SteadyThermalRule(ThermalRule):
 
     #: The operator family (a key of `sensitivity.PROPERTIES`).
     form = "steady_thermal"
+    #: The properties whose temperature laws this rule solves (none yet: the
+    #: solve gate refuses a law on a property the problem's physics reads).
+    temperature_laws: ClassVar[frozenset[str]] = frozenset()
     #: The problem as built.
     spec: SteadyThermal
     problem_name = "steady thermal"

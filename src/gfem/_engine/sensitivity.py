@@ -458,6 +458,8 @@ PROPERTIES: dict[str, frozenset[str]] = {
     "dc_conduction": frozenset({"conductivity"}),
     # a(u, v) = int k grad u . grad v (+ convection, which reads no material)
     "steady_thermal": frozenset({"thermal_conductivity"}),
+    # the steady thermal forms and the potential's, joined by the Joule heat
+    "electro_thermal": frozenset({"thermal_conductivity", "conductivity"}),
     # the steady form and the heat capacity int rho c_p u v
     "transient_thermal": frozenset(
         {"thermal_conductivity", "mass_density", "specific_heat"}
@@ -789,6 +791,11 @@ def is_parameter_leaf(kind: tuple) -> bool:
     )
 
 
+def is_temperature_law_kind(kind: tuple) -> bool:
+    """Whether input ``kind`` is a parameter of a `gfem.TemperatureLaw`."""
+    return kind[0] == "temperature_law"
+
+
 #: Input kinds that a rule differentiates itself (its `explicit_problem` or
 #: `explicit_inputs` terms), with the operator families that do. Each entry is
 #: ``(kind or predicate of a kind, forms)``. A listed pair passes `unsupported`
@@ -801,6 +808,8 @@ RULE_CONTRACTED: list[tuple[tuple | Callable[[tuple], bool], frozenset[str]]] = 
     (is_background_kind, frozenset({"driven"})),
     (FREQUENCY_KIND, frozenset({"driven"})),
     (WAVE_VECTOR_KIND, frozenset({"driven"})),
+    # a temperature law's parameters: the Newton adjoint's own terms
+    (is_temperature_law_kind, frozenset({"steady_thermal", "electro_thermal"})),
 ]
 
 
@@ -813,7 +822,7 @@ def rule_contracted(form: str, kind: tuple) -> bool:
     )
 
 
-def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
+def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911, PLR0912
     """Why the kernel cannot differentiate ``form`` by input ``kind``, or None."""
     if rule_contracted(form, kind):
         return None
@@ -843,6 +852,11 @@ def unsupported(form: str, kind: tuple) -> str | None:  # noqa: PLR0911
         return (
             "gradients with respect to a permittivity law's parameters are not "
             "available in this version of gfem"
+        )
+    if kind[0] == "temperature_law":
+        return (
+            "temperature-law parameters differentiate in SteadyThermal and "
+            f"ElectroThermal only, not in {form} results"
         )
     if kind[0] == "nodes":
         if form in SHAPE_FORMS:

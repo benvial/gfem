@@ -7074,6 +7074,46 @@
    },
    "value_key": "5a0a096d8b06b296a1d5e08f2a7364e798dcddf91b6017fc4c863169f9d2115d"
   },
+  "TemperatureLaw+linear": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"linear\", \"value\": 2.0, \"coefficient\": 0.001, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"linear\",\"value\":2.0,\"coefficient\":0.001,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "5954f6f46d3aaca1c15acaa2784f2b2ea48ee044c4c95b499500eacc872786d7"
+  },
+  "TemperatureLaw+reciprocal_linear": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"reciprocal_linear\", \"value\": 2300000.0, \"coefficient\": 0.0039, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"reciprocal_linear\",\"value\":2300000.0,\"coefficient\":0.0039,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "335318c5ca9b3f7ae251a401f8366cd3e68951cc33fea4e8b69653ba91d1ab16"
+  },
+  "TemperatureLaw+power": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"power\", \"value\": 148.0, \"exponent\": -1.3, \"reference_temperature\": 300.0}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"power\",\"value\":148.0,\"exponent\":-1.3,\"reference_temperature\":300.0}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "888dab320eb45f43ce2d9feb9ac830366678af2b590702722da21b5aa889f944"
+  },
+  "TemperatureLaw+table": {
+   "tag": "TemperatureLaw",
+   "file": "{\"$type\": \"TemperatureLaw\", \"form\": \"table\", \"values\": [1.0, 2.0, 5.0], \"temperatures\": [200.0, 300.0, 400.0]}",
+   "key": "{\"$type\":\"TemperatureLaw\",\"form\":\"table\",\"values\":[1.0,2.0,5.0],\"temperatures\":[200.0,300.0,400.0]}",
+   "arrays": {
+    "file": {},
+    "key": {}
+   },
+   "value_key": "c219189500778ca68e439e14bcdb84290c127411f65e6125113d2f09af065f73"
+  },
   "Doping+uniform": {
    "tag": "Doping",
    "file": "{\"$type\": \"Doping\", \"regions\": [\"oxide\"], \"dopant\": \"donor\", \"kind\": \"uniform\", \"amplitude\": 1e+23, \"depth\": null, \"straggle\": null, \"diffusion_length\": null, \"surface\": null, \"lateral_straggle\": null, \"window\": null, \"user_function\": null}",

@@ -18,6 +18,7 @@ from gfem._adjoint.solve_vjp import MODEL_VALUE_CHECKS
 from gfem._checks import is_traced, static_float
 from gfem._materials import Material, MaterialField, PermittivityLaw
 from gfem._pytree import readonly, register_fields
+from gfem._temperature_law import refuse_temperature_law
 
 __all__ = [
     "Background",
@@ -314,6 +315,9 @@ def planes_from(background: Background | None, values: dict[str, Any]) -> Any:
 
 def lossless(material: Material) -> bool:
     """Whether ``material`` has neither ``tan_delta`` nor ``conductivity``."""
+    refuse_temperature_law(
+        material, "conductivity", "a background layer", "A background stack"
+    )
     return not np.any(material.tan_delta) and not np.any(material.conductivity)
 
 

@@ -559,6 +559,21 @@ class KerrConvergenceError(RuntimeError):
     """
 
 
+class ThermalConvergenceError(RuntimeError):
+    r"""A steady thermal solve with temperature-dependent properties did not converge.
+
+    `gfem.solve` returns no partial result. The message names the problem,
+    the Newton iterations taken, the last scaled residual, the highest
+    temperature reached, whether load continuation was tried and its
+    smallest step, and the remedies: lower the sources, the drive or the
+    power; refine the mesh; check the range of each
+    `gfem.TemperatureLaw`. Under a current or power drive with a conductivity
+    that falls as the temperature rises, no steady state may exist past a
+    critical drive (thermal runaway): the Joule heat then grows faster than
+    the conduction can remove it.
+    """
+
+
 class UnresolvedDebyeLengthWarning(UserWarning):
     r"""The mesh of a drift-diffusion solve is coarser than the Debye length.
 
@@ -743,6 +758,18 @@ class FittedRangeWarning(UserWarning):
     electrostatic model a constant permittivity, or clear the range with
     ``dataclasses.replace(law, frequency_range=None)`` once the law has been
     checked there; or filter the warning with Python's `warnings` module.
+    """
+
+
+class TemperatureRangeWarning(UserWarning):
+    r"""A solve reads a tabulated temperature law outside its table.
+
+    A `gfem.TemperatureLaw.table` holds its end values outside
+    :math:`[T_0, T_{n-1}]`, so the solve still runs, but the property is
+    unknown there. One warning per solve names each region and property read
+    outside its table, the table range and the solved minimum and maximum
+    temperature. Extend the table over the temperatures reached, or filter
+    the warning with Python's `warnings` module.
     """
 
 

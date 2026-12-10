@@ -34,6 +34,7 @@ from gfem._raman_spectrum import RamanSpectrum  # noqa: E402
 from gfem._recovery import RecoveredField  # noqa: E402
 from gfem._sample import FieldSample, sample  # noqa: E402
 from gfem._sources import LineCurrent, PolarizationSource, SurfaceCurrent  # noqa: E402
+from gfem._temperature_law import TemperatureLaw  # noqa: E402
 from gfem._tolerance import ToleranceReport, tolerance_report  # noqa: E402
 from gfem.acousto_optic import AcoustoOpticShift, acousto_optic_shift  # noqa: E402
 from gfem.bands import (  # noqa: E402
@@ -83,6 +84,8 @@ from gfem.errors import (  # noqa: E402
     SolverUnavailableError,
     SweepNotConvergedWarning,
     SweepRankDeficientWarning,
+    TemperatureRangeWarning,
+    ThermalConvergenceError,
     ThinLayerWarning,
     UnabsorbedBendWarning,
     UnanchoredBandWindowWarning,
@@ -397,6 +400,9 @@ __all__ = [
     "SweepRankDeficientWarning",
     "SymmetryPlane",
     "TabulatedIncidentField",
+    "TemperatureLaw",
+    "TemperatureRangeWarning",
+    "ThermalConvergenceError",
     "ThermoOpticShift",
     "ThinLayerWarning",
     "ThreeWaveCoupling",
