@@ -331,6 +331,8 @@ Thermal and DC conduction, electromagnetic heat and heat flow
 | Source on and off; doubled power; ten time constants | Two superposed steps; twice the rise; steady temperature | {gfem-test}`tests/unit/test_transient_thermal.py` | Every change |
 | Steady thermal solves and their balance | Closed forms of the discrete problem | {gfem-test}`tests/unit/test_steady_thermal.py` | Every change |
 | Thermo-optic shift, optical window, 3D route | Mode re-solved on the heated permittivity; phase per length times length | {gfem-test}`tests/verification/test_thermo_optic.py` | Every change |
+| Conductivity $k_0 (T/T_0)^{-1.3}$ in a bar, with and without a source; a manufactured solution with a linear law | Kirchhoff transform of the bar; the manufactured solution; error rate on three meshes | {gfem-test}`tests/verification/test_thermal_nonlinear.py` | Every change |
+| Electro-thermal bar with a resistivity that grows linearly, under current and voltage drive | Closed-form temperature and $R = V/I$; the resistance rate on three meshes | {gfem-test}`tests/verification/test_electro_thermal.py` | Every change |
 | Phase of a route through a 3D rise | Section's phase per length times its length | {gfem-test}`tests/verification/test_route_phase.py` | Every change |
 | Heater section extruded in 3D layers | Slab's resistance per length and core rise per watt per metre | {gfem-test}`tests/verification/test_thermal_extrusion.py` | Every change |
 | DC conduction | Closed forms; terminal power equals dissipation | {gfem-test}`tests/verification/test_dc_conduction.py` | Every change |

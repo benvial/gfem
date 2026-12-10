@@ -15,7 +15,7 @@ A thermal solve's temperatures are absolute, in kelvin, and its rise is the
 temperature minus the {term}`source-free temperature`: the temperature with
 every heat source off, which the boundaries alone set. The device is the
 heater section of {doc}`recipes/heater-temperature`, a TiN strip over a
-silicon waveguide, read as a {term}`slab cross-section`.
+silicon waveguide, read as a {term}`slab cross-section`. The rise is linear in the sources only while every conductivity is constant; a {term}`temperature law` breaks that ({doc}`recipes/temperature-dependent-properties`).
 
 **Kelvin.** A temperature at or below 0 K raises, whatever its origin:
 

@@ -318,7 +318,8 @@ Backward Euler lags by 3.5 % at 0.5 µs steps; halving the step roughly halves t
 - The time grid is uniform; there is no adaptive stepping. A short pulse needs
   steps much shorter than it.
 - Sources switch between constant levels at grid times; a ramp is a staircase.
-- Materials are constant and linear. A gradient through a long run keeps or
+- Materials are constant and linear: a transient solve takes a constant conductivity, and a
+  temperature law raises ({doc}`temperature-dependent-properties`). A gradient through a long run keeps or
   checkpoints the trajectory ({doc}`thermal-gradient`).
 
 ## Next

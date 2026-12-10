@@ -70,6 +70,7 @@ recipes/thermo-optic-phase
 recipes/thermal-gradient
 recipes/thermal-step-response
 recipes/electromagnetic-heating
+recipes/temperature-dependent-properties
 ```
 
 ```{toctree}
