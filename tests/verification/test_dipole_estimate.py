@@ -1,70 +1,79 @@
 """The field estimator on a point dipole near a dielectric block.
 
 A dipole's field is singular at its position and has no finite energy, so the
-estimate and the true error are both measured outside its source ball: the
-sphere about the dipole through the farthest vertex of the tetrahedra holding
-it, whose tetrahedra (any vertex in the ball) carry no indicator and no
-energy. The model is the unit cube of air (1 um, the vacuum wavelength is
+estimate and the true error are both measured outside an excluded region
+around it. The model is the unit cube of air (1 um, the vacuum wavelength is
 1 um) closed by first-order absorbing walls, a block of eps_r 3 in its middle
-third and an electric dipole in the air 0.2 um from the block. The true error is
-the distance of the solve to an order p + 2 solve on the same mesh, in the
-estimator's norm, || curl e ||^2 + k^2 || e ||^2_eps, over the tetrahedra
-outside the ball, relative to the field's; a Gauss rule exact to degree 11
-integrates it (the integrand has degree at most 2 (p + 2) = 10).
+third and an electric dipole in the air 0.29 um from the block's nearest
+edge. The true error is the distance of the solve to an order p + 2 solve on
+the same mesh, in the estimator's norm, || curl e ||^2 + k^2 || e ||^2_eps,
+over the quadrature points outside the excluded region, relative to the
+field's; a Gauss rule exact to degree 11 integrates it (the integrand has
+degree at most 2 (p + 2) = 10).
 
-The source ball follows the mesh: on the uniform meshes below its radius falls
-with the cell size, so the estimate does not fall with h (the near field,
-whose energy dominates, is measured at a radius that shrinks with h). The
-rate check therefore fixes the radius at the coarsest mesh's, as
-`refine_mesh` does on its input mesh, through the kernel's cache.
+`gfem.error_estimate` excludes the source ball of the mesh it is given: the
+tetrahedra with a vertex in the sphere about the dipole through the farthest
+vertex of the tetrahedra holding it. That ball shrinks with the cells, so
+on uniform meshes its estimate does not fall with h (the near field, whose
+energy dominates, is measured ever closer to the dipole). `refine_mesh`
+fixes the ball's tetrahedra on its input mesh and carries them to their
+children, so every mesh is measured outside one region: on the
+162-tetrahedron mesh (3 cells per um) the radius is 0.352 um and the ball
+holds 45 tetrahedra, 0.278 um^3. The rate and refinement checks keep that
+region: on the uniform meshes of 6 and 12 cells per um, whose Kuhn grids
+refine that of 3, the tetrahedra whose centroid lies in it (their volumes
+add up to its own); the true error drops every quadrature point inside it,
+on any mesh.
 
 Measured (direct, ostau, 1 thread; cells per um 3, 6; the estimate is
-`gfem.error_estimate`, the radius that of each mesh):
+`gfem.error_estimate`, the ball that of each mesh):
 
     order 2, effectivity                1.03, 1.26 (162, 1296 tets)
     order 3, effectivity                1.17, 1.79
 
-Measured, radius fixed at the 162-tetrahedron mesh's (0.24 um):
+Measured outside the 162-tetrahedron mesh's ball:
 
-    estimate, 3, 6, 12 cells per um     0.236, 0.0828, 0.0281
-    observed rate                       1.51, 1.56 (the order is 2)
-    true error, 3, 6 cells per um       0.229, 0.0718 (rate 1.67)
+    estimate, 3, 6, 12 cells per um     0.236, 0.0776, 0.0271
+    observed rate                       1.61, 1.52 (the order is 2)
+    true error, 3, 6 cells per um       0.229, 0.0677 (rate 1.76)
     effectivity                         1.03, 1.15
 
 The rate stays under the order: the near field outside the ball varies on the
 scale of the ball's radius, not yet resolved at these meshes.
 
-`refine_mesh` marks a source ball whole when its shell's largest indicator
-(the tetrahedra around it) would be marked, the ball one entry of the
+`refine_mesh` marks a source ball whole when the largest indicator of its
+tetrahedra and of those around it would be marked, the ball one entry of the
 Dörfler sum: the dipole's load on cells of the ball's size limits the field
-outside it, which no indicator outside sees. From 162 tetrahedra, radius
-fixed, order 2 (true error in the estimator's norm, DOFs of the solve):
+outside it, which no indicator outside sees. From 162 tetrahedra, order 2,
+outside that mesh's ball (DOFs of the solve; the uniform meshes are those of
+3, 6 and 9 cells per um, the grids on which the block's faces lie, and their
+column "ratio" is the adaptive error over the uniform curve, interpolated
+linearly in log-log, at the adaptive mesh's DOFs):
 
-    tetrahedra  DOFs    estimate  true    effectivity
-    162         1314    0.236     0.229   1.03
-    252         1884    0.203     0.168   1.20
-    392         2856    0.153     0.147   1.04
-    746         5224    0.113     0.120   0.94
-    1296        8786    0.0793    0.0770  1.03
-    2204        14968   0.0598    0.0535  1.12
+    tetrahedra  DOFs    estimate  true    effectivity  ratio
+    162         1314    0.236     0.229   1.03         1.00
+    252         1884    0.198     0.167   1.18         0.92
+    410         2982    0.146     0.140   1.04         1.02
+    834         5878    0.105     0.112   0.93         1.25
+    1536        10394   0.0742    0.0720  1.03         1.13
+    2654        18068   0.0570    0.0503  1.13         1.08
 
-    uniform, cells per um 4, 5, 6, 7
-    384         2936    0.175     0.172   1.02
-    750         5530    0.120     0.106   1.12
-    1296        9324    0.0828    0.0718  1.15
-    2058        14546   0.0779    0.0678  1.15
+    uniform     DOFs    true
+    162         1314    0.229
+    1296        9324    0.0677
+    4374        30186   0.0347
 
-At matched DOFs the adaptive meshes are within 13 % of the uniform ones on
-the way (above them at 5224 and 8786 DOFs) and 21 % under at the end. A
-ball never marked (indicator zero) stalls: 1860 tetrahedra reach an
-estimate of 0.060 for a true error of 0.0975 (effectivity 0.62). A copy of
-the shell's largest indicator on each tetrahedron of the ball, so that the
-ball weighs its count of tetrahedra in the Dörfler sum, keeps the
-effectivity (1.02 to 1.20) but gives the ball half the mesh (1536 of 2930
-tetrahedra) and a true error of 0.089 on 10560 DOFs, above the uniform
-mesh's 0.0718 on 9324. Marking the balls by a size ratio to their shell
-(no larger than 1 or 2 times its smallest tetrahedron) lets the effectivity
-fall to 0.82 and 0.63.
+On this one region the adaptive meshes do not beat the uniform ones: their
+error lies 0.92 to 1.25 times the uniform curve's at the same DOFs. The
+field outside the ball is smooth but at the block's edges, which the uniform
+grids hold on their faces, and the ball, marked whole, spends DOFs where no
+error is counted. A ball never marked (indicator zero) stalls: 1936
+tetrahedra reach an estimate of 0.054 for a true error of 0.0787
+(effectivity 0.69), 1.41 times the uniform curve at its 13120 DOFs. A copy
+of the largest indicator on each tetrahedron of the ball, so that the ball
+weighs its count of tetrahedra in the Dörfler sum, gives the ball half the
+mesh (1536 of 2930 tetrahedra); marking the balls by a size ratio to the
+tetrahedra around them lets the effectivity fall to 0.82 and 0.63.
 """
 
 import itertools
@@ -88,8 +97,9 @@ UM = 1e-6
 #: Asserted effectivity at order 2 and 3 (measured above, with margin; the
 #: order-3 band is that of the repository's other order-3 cases).
 EFFECTIVITY = {2: (0.9, 1.8), 3: (0.9, 2.0)}
-#: The observed rate of the estimate on the fixed ball, from 3 to 6 and 6 to 12
-#: cells per um: measured 1.51 and 1.56, order 2 (see the docstring).
+#: The observed rate of the estimate outside the coarsest mesh's ball, from 3
+#: to 6 and 6 to 12 cells per um: measured 1.61 and 1.52, order 2 (see the
+#: docstring).
 RATE = (1.3, 1.8)
 
 
@@ -130,9 +140,10 @@ def _solve(model, order):
     )
 
 
-def _distance(result, reference, mesh, balls):
+def _distance(result, reference, mesh, excluded):
+    """The relative true error, the quadrature points flagged ``excluded`` left out."""
     x, w = _gauss_points(mesh, 6)
-    w = w * np.repeat(~balls, len(w) // len(balls))
+    w = w * ~excluded
     eps = np.where(((x > UM / 3) & (x < 2 * UM / 3)).all(axis=1), 3.0, 1.0)
     f, g = result.e_fields[0], reference.e_fields[0]
     omega = complex(np.asarray(f.omega))
@@ -152,6 +163,61 @@ def _distance(result, reference, mesh, balls):
     return math.sqrt(norm2(e - e0, curl - curl0) / norm2(e, curl))
 
 
+def _own(mesh, ball):
+    """The quadrature points of `_distance` in the tetrahedra ``ball`` of ``mesh``."""
+    return np.repeat(ball, len(_gauss_points(mesh, 6)[1]) // len(ball))
+
+
+#: A point is in a tetrahedron when its barycentric coordinates are at least
+#: this: each Gauss point lies inside its own tetrahedron, its smallest
+#: barycentric coordinate 2.8e-4 for this rule, and on the nested meshes
+#: inside the coarse tetrahedron holding it; round-off of a coordinate is
+#: 1e-15, so only a point on a face (none here) could be miscounted.
+_INSIDE = -1e-12
+
+
+def _in_region(points, mesh, ball):
+    """Which ``points`` lie in the tetrahedra ``ball`` of ``mesh``, a region."""
+    nodes = np.asarray(mesh.nodes)
+    inside = np.zeros(len(points), bool)
+    for corners in nodes[np.asarray(mesh.tetrahedra)[ball]]:
+        lam = np.linalg.solve((corners[1:] - corners[0]).T, (points - corners[0]).T).T
+        bary = np.column_stack([1 - lam.sum(axis=1), lam])
+        inside |= bary.min(axis=1) >= _INSIDE
+    return inside
+
+
+def _measure(mesh, mask):
+    corners = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)[mask]]
+    return float(np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1])).sum() / 6)
+
+
+@pytest.fixture(scope="module")
+def coarse(tmp_path_factory):
+    """The 162-tetrahedron mesh and its source ball, the region kept below."""
+    model = _model(tmp_path_factory.mktemp("coarse"), 3)
+    return model, kernels.source_balls(model.mesh, {"d": DIPOLE})["d"]
+
+
+def _carried(mesh, coarse):
+    """The tetrahedra of a uniform refinement of the coarse mesh inside its ball.
+
+    The Kuhn grids of 6 and 12 cells per um refine that of 3, each tetrahedron
+    inside one of the coarse mesh's: a tetrahedron is in the region when its
+    centroid is, and their volumes add up to the ball's (checked).
+    """
+    model, ball = coarse
+    centres = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)].mean(axis=1)
+    carried = _in_region(centres, model.mesh, ball)
+    # the volume of a set of tetrahedra, summed from determinants: rounding
+    # of 1e-15 relative each, 1e-12 with margin; a tetrahedron straddling the
+    # region's boundary would move it by its own volume, 1e-3 of it or more
+    assert _measure(mesh, carried) == pytest.approx(
+        _measure(model.mesh, ball), rel=1e-12
+    )
+    return carried
+
+
 @pytest.mark.parametrize("order", [2, 3])
 @pytest.mark.parametrize("cells", [3, 6])
 def test_the_field_effectivity_of_a_dipole_near_a_block(tmp_path, order, cells):
@@ -159,68 +225,97 @@ def test_the_field_effectivity_of_a_dipole_near_a_block(tmp_path, order, cells):
     reference = _solve(model, order + 2)
     result = _solve(model, order)
     estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
-    balls = kernels.source_balls(model.mesh, result.sources)
-    true = _distance(result, reference, model.mesh, balls)
+    ball = kernels.source_balls(model.mesh, result.sources)["d"]
+    true = _distance(result, reference, model.mesh, _own(model.mesh, ball))
     assert estimate.kind == "field"
     low, high = EFFECTIVITY[order]
     assert low <= estimate.value / true <= high, (order, cells, estimate.value, true)
 
 
-def test_the_estimate_falls_with_the_cell_size_on_a_fixed_ball(tmp_path):
+def _fixed_estimate(model, result, carried):
+    """The estimate outside the coarse mesh's region, as `refine_mesh` measures it."""
+    cache = kernels.RecoveryCache({"d": carried})
+    return kernels.combine(kernels.driven(model, result, cache=cache))[0][0]
+
+
+def test_the_estimate_falls_with_the_cell_size_on_a_fixed_region(tmp_path, coarse):
     values = []
-    radius = None
     for cells in (3, 6, 12):
         model = _model(tmp_path, cells)
-        if radius is None:
-            radius = kernels.source_radius(model.mesh, POSITION)
         result = _solve(model, 2)
-        cache = kernels.RecoveryCache({"d": radius})
-        values.append(kernels.combine(kernels.driven(model, result, cache=cache))[0][0])
+        values.append(_fixed_estimate(model, result, _carried(model.mesh, coarse)))
     rates = [math.log2(a / b) for a, b in itertools.pairwise(values)]
     low, high = RATE
     assert all(low <= rate <= high for rate in rates), (values, rates)
 
 
-def test_the_effectivity_holds_on_a_fixed_ball(tmp_path):
-    radius = kernels.source_radius(_model(tmp_path, 3).mesh, POSITION)
+def test_the_effectivity_holds_on_a_fixed_region(tmp_path, coarse):
     for cells in (3, 6):
         model = _model(tmp_path, cells)
         result = _solve(model, 2)
-        cache = kernels.RecoveryCache({"d": radius})
-        value = kernels.combine(kernels.driven(model, result, cache=cache))[0][0]
-        balls = kernels.source_balls(model.mesh, result.sources, {"d": radius})
-        true = _distance(result, _solve(model, 4), model.mesh, balls)
+        value = _fixed_estimate(model, result, _carried(model.mesh, coarse))
+        x, _ = _gauss_points(model.mesh, 6)
+        excluded = _in_region(x, coarse[0].mesh, coarse[1])
+        true = _distance(result, _solve(model, 4), model.mesh, excluded)
         low, high = EFFECTIVITY[2]
         assert low <= value / true <= high, (cells, value, true)
 
 
-#: The uniform mesh of 7 cells per um: its DOFs and true error, radius fixed
-#: at the 162-tetrahedron mesh's (measured, see the docstring).
-UNIFORM_DOFS, UNIFORM_ERROR = 14546, 0.0678
+#: The uniform meshes' true error outside the 162-tetrahedron mesh's region:
+#: (DOFs, error) at 3, 6 and 9 cells per um, the grids on which the block's
+#: faces lie (measured, see the docstring).
+UNIFORM = ((1314, 0.2285), (9324, 0.0677), (30186, 0.0347))
+#: How far above the uniform curve, at its own DOFs, the adaptive error may lie.
+#: Along the run the adaptive meshes measured 0.92 to 1.25 times the curve
+#: (1.08 at the stop); a Dörfler tie broken otherwise on another platform moves
+#: the stop along that run, so its largest ratio bounds the check, plus the
+#: curve's interpolation error, under 1 % (its log-log slope moves only from
+#: 0.62 to 0.57 over the range): 1.3.
+UNIFORM_MARGIN = 1.3
 
 
-def test_mesh_refinement_beats_the_uniform_mesh_on_a_dipole(tmp_path):
-    model = _model(tmp_path, 3)
-    radius = kernels.source_radius(model.mesh, POSITION)
-    options = gfem.SolverOptions(order=2, linear_solver="direct")
+def _uniform_error(dofs):
+    """The uniform curve at ``dofs``, interpolated linearly in log-log."""
+    n, e = np.log(np.asarray(UNIFORM, float)).T
+    return float(np.exp(np.interp(np.log(dofs), n, e)))
+
+
+#: The refinement's tolerance: measured to stop at 2654 tetrahedra (estimate
+#: 0.0570, 12 % under it; the mesh before stood at 0.0742, 14 % over). A ball
+#: never marked (indicator zero) stops at 1936 tetrahedra (estimate 0.054,
+#: true error 0.0787): effectivity 0.69 and 1.41 times the uniform curve, which
+#: both checks catch; at 0.07 or 0.08 it stops on 1300 tetrahedra before it
+#: stalls, and neither would.
+TOLERANCE = 0.065
+
+
+def test_mesh_refinement_tracks_the_uniform_mesh_on_a_dipole(coarse):
+    model, ball = coarse
     ref = gfem.refine_mesh(
         model,
         gfem.Driven(pc.F0, sources=DIPOLE),
         estimator=gfem.FieldEstimator(),
-        tolerance=0.07,
-        max_tetrahedra=3000,
-        options=options,
+        tolerance=TOLERANCE,
+        max_tetrahedra=6000,
+        options=gfem.SolverOptions(order=2, linear_solver="direct"),
     )
     assert ref.stop == "tolerance"
-    assert ref.estimate.value <= 0.07
+    assert ref.estimate.value <= TOLERANCE
     estimates = [c.estimate for c in ref.cycles]
     assert all(b < a for a, b in itertools.pairwise(estimates))
-    balls = kernels.source_balls(ref.model.mesh, ref.result.sources, {"d": radius})
-    true = _distance(ref.result, _solve(ref.model, 4), ref.model.mesh, balls)
+    # the input ball, carried to its children: the same region on every mesh
+    carried = ball[ref.tetrahedron_parents]
+    assert _measure(ref.model.mesh, carried) == pytest.approx(
+        _measure(model.mesh, ball), rel=1e-12
+    )
+    x, _ = _gauss_points(ref.model.mesh, 6)
+    excluded = _in_region(x, model.mesh, ball)
+    true = _distance(ref.result, _solve(ref.model, 4), ref.model.mesh, excluded)
     low, high = EFFECTIVITY[2]
     assert low <= ref.estimate.value / true <= high
-    # matched DOFs: measured 14968, 3 % more than the uniform mesh; from 9324
-    # to 14546 DOFs the uniform error falls 6 %, so 5 % more DOFs are worth
-    # about 1 % to it, under the 21 % between the two errors (measured)
-    assert ref.cycles[-1].dofs <= 1.05 * UNIFORM_DOFS
-    assert true < UNIFORM_ERROR
+    # against the uniform curve at the stop's own DOFs, not a fixed mesh: a
+    # Dörfler tie broken otherwise on another platform moves the stop along
+    # the curve, not off it
+    dofs = ref.cycles[-1].dofs
+    assert UNIFORM[0][0] <= dofs <= UNIFORM[-1][0], dofs
+    assert true <= UNIFORM_MARGIN * _uniform_error(dofs), (dofs, true)

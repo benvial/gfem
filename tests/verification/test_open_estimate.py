@@ -52,6 +52,21 @@ the measured one, with margin.
 
     rate of the plane-wave estimate, 1296 to 10368 tets   0.90 (h^p would be 2)
     refine_mesh, tolerance 0.2           converges at 6140 tets, estimate 0.195
+
+A point dipole with a layer: `test_dipole_estimate`'s block (eps_r 3 in the
+middle third of the 1 um air cube, the dipole in the air 0.29 um from it) in
+a one-cell layer on all six sides, 3 cells per um, at `pml_cases.F0`. The
+estimate and the true error leave out the dipole's source ball (110 of 750
+tetrahedra). Measured (order 2, order 4 reference, ostau, 1 thread):
+
+    dipole, layer, 750 tets, F0          1.26
+    dipole, layer, 750 tets, F0 / 2      1.41
+    dipole, scatterer box, layer, 1296 tets, F0 / 2   1.47
+
+A plane wave and the dipole in one solve: each column is estimated alone,
+outside its own ball for the dipole, everywhere for the plane wave; each
+column's estimate equals that of the same source solved alone (measured to
+1e-15).
 """
 
 import math
@@ -60,6 +75,7 @@ import free_space_cases as fs
 import numpy as np
 import pml_cases as pc
 import pytest
+import scipy.constants as const
 from scipy.special import roots_jacobi
 
 import gfem
@@ -80,6 +96,7 @@ EFFECTIVITY = {
     "plane wave in a layer": (0.9, 1.8),
     "lumped port in a layer": (0.9, 1.8),
     "plane wave on absorbing faces": (0.9, 1.8),
+    "dipole in a layer": (0.9, 1.8),
 }
 #: Asserted effectivity at order 3 (measured 1.98 and 1.23, with margin); the
 #: layer case is above the (0.9, 1.8) target, as the order-3 lines are.
@@ -123,12 +140,17 @@ def _lambda_moduli(model: gfem.Model, f: float, x: np.ndarray) -> np.ndarray:
     return np.stack([sy * sz / sx, sx * sz / sy, sx * sy / sz], axis=1)
 
 
-def _true_error(model, result, reference, name, *, incident) -> float:
-    """Relative distance of the order-p field to the reference, in the layer's norm."""
-    f = FREQUENCY if model.pml is not None else float(result.frequency[0])
+def _true_error(model, result, reference, name, *, incident, excluded=None) -> float:
+    """Relative distance of the order-p field to the reference, in the layer's norm.
+
+    ``excluded`` flags tetrahedra left out of both norms (a dipole's ball).
+    """
+    f = float(result.frequency[0])
     x, w, per = _gauss(model.mesh)
+    if excluded is not None:
+        w = w * np.repeat(~np.asarray(excluded), per)
     omega = 2 * math.pi * f
-    k = omega / 299792458.0
+    k = omega / const.c
     layered = model.pml is not None
     lam = _lambda_moduli(model, f, x) if layered else np.ones((len(x), 3))
     eps = np.repeat(np.asarray(element_values(model, "eps_r")).real, per)
@@ -282,3 +304,82 @@ def test_the_field_effectivity_on_absorbing_faces_at_order_3(tmp_path):
     error = _true_error(model, result, ref, "w", incident=True)
     low, high = ORDER_3_EFFECTIVITY["plane wave on absorbing faces"]
     assert low <= estimate.value / error <= high, estimate.value / error
+
+
+# --- a point dipole with a layer --------------------------------------------
+
+#: An electric dipole in the air, as in `test_dipole_estimate`.
+DIPOLE = gfem.ElectricDipole(
+    "d", position=(0.13e-6, 0.41e-6, 0.87e-6), moment=(0.3e-30, 0.5e-30, 1e-30)
+)
+
+
+def _dipole_layer_model(directory):
+    """`test_dipole_estimate`'s block in a one-cell layer, 3 cells per um."""
+
+    def volume(c):
+        if ((c > 1 / 3) & (c < 2 / 3)).all():
+            return "block"
+        return "air" if ((c > 0) & (c < 1)).all() else "pml"
+
+    path = pc.box(
+        directory / "d.msh", pc.SIDES, thickness=1 / 3, cells=3, volume=volume
+    )
+    air = gfem.Material()
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path),
+        materials={"air": air, "block": gfem.Material(eps_r=3.0), "pml": air},
+        pml=gfem.PML("pml"),
+        background=air,
+    )
+
+
+def test_the_field_effectivity_of_a_dipole_in_a_layer(tmp_path):
+    from gfem._engine import estimate as kernels
+
+    model = _dipole_layer_model(tmp_path)
+    problem = gfem.Driven(pc.F0, excite=(), sources=DIPOLE, keep_fields=True)
+    result = gfem.solve(model, problem, options=ORDER(2))
+    ref = gfem.solve(model, problem, options=ORDER(4))
+    estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
+    ball = kernels.source_balls(model.mesh, result.sources)["d"]
+    error = _true_error(model, result, ref, "d", incident=False, excluded=ball)
+    low, high = EFFECTIVITY["dipole in a layer"]
+    assert low <= estimate.value / error <= high, estimate.value / error
+
+
+#: The relative agreement of a column's estimate solved beside another source
+#: and solved alone. One matrix, factorized the same way, solves both, with the
+#: same right-hand side per column: the fields differ by the direct solve's
+#: round-off only (a blocked solve of several right-hand sides may order its
+#: sums differently), kappa * 1e-16 relative for a condition number kappa. The
+#: estimate is a ratio of norms of the field's recovered residual, a fifth of
+#: the field here (estimates 0.28 and 0.96), so it moves by at most about five
+#: times that: 1e-8 holds for kappa up to 1e7, which a well-shaped order-2
+#: mesh of 1296 tetrahedra away from a resonance stays far below. Measured
+#: 1e-15.
+ALONE_RTOL = 1e-8
+
+
+def test_an_incident_field_and_a_dipole_are_estimated_column_by_column(tmp_path):
+    from gfem._engine import estimate as kernels
+
+    model = _layer_model(tmp_path)
+
+    def solve(*sources):
+        problem = gfem.Driven(FREQUENCY, excite=(), sources=sources, keep_fields=True)
+        return gfem.solve(model, problem, options=ORDER(2))
+
+    both = solve(WAVE, DIPOLE)
+    (fields,) = kernels.driven(model, both)  # one frequency
+    columns = {
+        label: math.sqrt(eta2.sum())
+        for (_, label), eta2 in zip(both.kept, fields, strict=True)
+    }
+    assert set(columns) == {"w", "d"}
+    for source in (WAVE, DIPOLE):
+        value = columns[source.name]
+        assert math.isfinite(value)
+        assert value > 0
+        alone = gfem.error_estimate(solve(source), gfem.FieldEstimator(), model=model)
+        assert value == pytest.approx(alone.value, rel=ALONE_RTOL), source.name
