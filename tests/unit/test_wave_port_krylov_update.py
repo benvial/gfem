@@ -432,6 +432,7 @@ def test_woodbury_stays_for_a_floquet_shift_and_a_hermitian_base():
         def __init__(self):  # no preconditioner: only the routing reads it
             self.symmetry = "complex_symmetric"
             self._complex = True
+            self.kind = "bddc_gmres"
 
     base = Base()
     assert system_operator._in_the_operator(base, term)
