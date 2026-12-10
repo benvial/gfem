@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import math
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import numpy as np
@@ -67,7 +68,7 @@ def admit_refinement(
     Returns the estimators and one tolerance each.
     """
     estimators, tolerances = _quantities(estimator, tolerance)
-    _check_problem(model, problem)
+    _check_problem(model, problem, estimators)
     _refuse_blends(model, "refine_mesh")
     for each in estimators:
         if isinstance(each, QuantityEstimator) and each.objective is None:
@@ -321,7 +322,9 @@ def _check_estimator(estimator: Any) -> None:
         )
 
 
-def _check_problem(model: Model, problem: Any) -> None:
+def _check_problem(
+    model: Model, problem: Any, estimators: tuple[Estimator, ...]
+) -> None:
     """Raise for a problem mesh refinement has no path for, before any solve."""
     if isinstance(problem, PortMode):
         raise MeshRefinementUnsupportedError(
@@ -344,13 +347,19 @@ def _check_problem(model: Model, problem: Any) -> None:
             "refine_mesh needs a gfem.Electrostatic, gfem.Driven or "
             f"gfem.Eigenmode problem, got {type(problem).__name__}."
         )
-    if isinstance(problem, Driven) and problem.sources:
+    if isinstance(problem, Driven):
         # before the layer: its remedy, an absorbing face, would meet this next
-        raise _refuse_source("gfem.refine_mesh", problem.sources[0])
+        _check_sources(
+            "gfem.refine_mesh", problem.sources, field=_only_field(estimators)
+        )
     if model.pml is not None and isinstance(problem, (Driven, Eigenmode)):
         # the electrostatic estimator reads the background the solve sees
-        raise _pml.refuse_estimate(
-            "gfem.refine_mesh", model.pml, type(problem).__name__
+        _check_layer(
+            "gfem.refine_mesh",
+            model.pml,
+            type(problem).__name__,
+            field=_only_field(estimators),
+            driven=isinstance(problem, Driven),
         )
     if isinstance(problem, Driven) and problem.sweep == "adaptive":
         raise MeshRefinementUnsupportedError(
@@ -380,6 +389,58 @@ def _check_problem(model: Model, problem: Any) -> None:
             "side of a periodic pair would break its node pairing. Refine the "
             "mesh in your mesher.",
         )
+
+
+def _only_field(estimators: Sequence[Estimator]) -> bool:
+    """Whether every estimator is the field estimator."""
+    return all(isinstance(e, FieldEstimator) for e in estimators)
+
+
+def _check_sources(subject: str, sources: Iterable[Any], *, field: bool) -> None:
+    """Raise for the first source the estimate has no path for.
+
+    The field estimate reads an incident field's total (and scattered)
+    field, a source-free field in the solve domain, and admits it; a
+    quantity estimate has no verified identity for it. Every other source
+    is refused (`_refuse_source`).
+    """
+    for source in sources:
+        if isinstance(source, INCIDENT):
+            if not field:
+                raise _refuse_quantity(subject, "incident field", source)
+            continue
+        raise _refuse_source(subject, source)
+
+
+def _refuse_quantity(
+    subject: str, feature: str, source: Any
+) -> MeshRefinementUnsupportedError:
+    """The refusal of a quantity estimate on an incident field's column."""
+    return MeshRefinementUnsupportedError(
+        feature,
+        f"{subject} has no verified quantity estimate for the {feature} "
+        f"{source.name!r}: the quantity identities have no term for its load, "
+        "and the field estimate is the one measured there. Use "
+        "gfem.FieldEstimator().",
+    )
+
+
+def _check_layer(
+    subject: str, pml: Any, problem: str | None, *, field: bool, driven: bool
+) -> None:
+    """Raise for a layer the estimate has no path for.
+
+    The field estimate of a driven result admits the layer (its stretched
+    fluxes and moduli); a quantity estimate and any eigenmode estimate do not.
+    """
+    if field and driven:
+        return
+    raise _pml.refuse_estimate(
+        subject,
+        pml,
+        problem,
+        field=field,
+    )
 
 
 def _refuse_source(subject: str, source: Any) -> MeshRefinementUnsupportedError:
@@ -834,9 +895,12 @@ def _touching(model: Model, surface: str) -> np.ndarray:
 
 
 def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
-    if isinstance(result, DrivenResult) and result.sources:
-        source = next(iter(result.sources.values()))
-        raise _refuse_source(f"gfem.{type(estimator).__name__}", source)
+    if isinstance(result, DrivenResult):
+        _check_sources(
+            f"gfem.{type(estimator).__name__}",
+            result.sources.values(),
+            field=isinstance(estimator, FieldEstimator),
+        )
     if isinstance(estimator, QuantityEstimator) and estimator.objective is None:
         _check_entries(estimator, _entries_of_result(result))
     if isinstance(estimator, QuantityEstimator) and isinstance(result, EigenmodeResult):
@@ -849,7 +913,13 @@ def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
         _mpi.refuse_feature("error_estimate")
     if model.pml is not None and isinstance(result, (DrivenResult, EigenmodeResult)):
         # the electrostatic estimator reads the background the solve sees
-        raise _pml.refuse_estimate(f"gfem.{type(estimator).__name__}", model.pml)
+        _check_layer(
+            f"gfem.{type(estimator).__name__}",
+            model.pml,
+            None,
+            field=isinstance(estimator, FieldEstimator),
+            driven=isinstance(result, DrivenResult),
+        )
     if floquet_ports_in(model.ports):
         raise MeshRefinementUnsupportedError(
             "floquet port",

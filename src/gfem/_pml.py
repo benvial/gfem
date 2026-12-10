@@ -747,24 +747,40 @@ def physical_regions(regions: Iterable[str], pml: PML | None) -> tuple[str, ...]
 
 
 def refuse_estimate(
-    subject: str, pml: PML, problem: str | None = None
+    subject: str, pml: PML, problem: str | None = None, *, field: bool = False
 ) -> MeshRefinementUnsupportedError:
     """The refusal of a wave estimator or refinement on a model with a layer.
 
+    The field estimate of a driven problem is the one admitted; this is the
+    refusal of a quantity estimate (``field`` false) and of an eigenmode
+    problem's field estimate (``field`` true).
+
     Args:
-        subject: What refuses, e.g. ``"gfem.FieldEstimator"``.
+        subject: What refuses, e.g. ``"gfem.QuantityEstimator"``.
         pml: The model's layer.
         problem: The problem type refined, e.g. ``"Driven"``, or ``None``.
+        field: Whether the estimator is the field estimator.
     """
     what = "a model" if problem is None else f"a gfem.{problem} problem on a model"
+    regions = ", ".join(map(repr, pml.regions))
+    if field:
+        return MeshRefinementUnsupportedError(
+            "perfectly matched layer",
+            f"{subject} has no path for an eigenmode problem on a model with a "
+            f"perfectly matched layer (regions {regions}): the layer's stretch "
+            "of a mode is the one at the problem's target, which the result "
+            "does not carry, so its indicators cannot read the stretched "
+            "fluxes. Refine the mesh in your mesher, or refine the same device "
+            "closed by gfem.Absorbing and solve the refined mesh with the "
+            "layer.",
+        )
     return MeshRefinementUnsupportedError(
         "perfectly matched layer",
-        f"{subject} has no path for {what} with a perfectly matched layer "
-        f"(regions {', '.join(map(repr, pml.regions))}): its indicators weigh "
-        "the layer with its background material, not the stretched one, so "
-        "they would mark the layer and its inner face. Refine the mesh in "
-        "your mesher, or refine the same device closed by gfem.Absorbing and "
-        "solve the refined mesh with the layer.",
+        f"{subject} has no verified quantity estimate for {what} with a "
+        f"perfectly matched layer (regions {regions}): use "
+        "gfem.FieldEstimator(), which weighs the layer by its stretch, or "
+        "refine the same device closed by gfem.Absorbing and solve the refined "
+        "mesh with the layer.",
     )
 
 

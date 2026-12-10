@@ -1,10 +1,11 @@
-"""Error estimates and mesh refinement refuse incident fields and point dipoles.
+"""Error estimates and mesh refinement refuse point dipoles and incident quantities.
 
-The estimators' residuals know nothing of a volume or a point source, so
-they would mark the scatterer and the dipole's position spuriously: every
-estimator and `gfem.refine_mesh` refuse a problem with sources by name. A
-unit cube of air closed by an absorbing face: no layer, whose own refusal
-would come first.
+The estimators' residuals know nothing of a point source, so they would mark
+the dipole's position spuriously: every estimator and `gfem.refine_mesh`
+refuse a problem with a dipole by name. An incident field is admitted by the
+field estimator only (its quantity estimates have no verified identity for
+it). A unit cube of air closed by an absorbing face: no layer, whose own
+refusal would come first.
 """
 
 import pml_cases as pc
@@ -49,36 +50,71 @@ ESTIMATORS = [
 ]
 
 
-@pytest.mark.parametrize("feature", SOURCES)
 @pytest.mark.parametrize("estimator", ESTIMATORS, ids=["field", "objective"])
-def test_an_error_estimate_of_a_source_column_is_refused(
-    model, results, feature, estimator
-):
-    name = SOURCES[feature].name
+def test_an_error_estimate_of_a_dipole_column_is_refused(model, results, estimator):
     subject = type(estimator).__name__
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=rf"^gfem.{subject} has no path for the {feature} {name!r}",
+        match=rf"^gfem.{subject} has no path for the point dipole 'd'",
     ) as caught:
-        gfem.error_estimate(results[feature], estimator, model=model)
-    assert caught.value.feature == feature
+        gfem.error_estimate(results["point dipole"], estimator, model=model)
+    assert caught.value.feature == "point dipole"
 
 
-@pytest.mark.parametrize("feature", SOURCES)
-def test_refine_mesh_refuses_a_source_before_any_solve(model, monkeypatch, feature):
+def test_a_quantity_estimate_of_an_incident_column_is_refused(model, results):
+    with pytest.raises(
+        gfem.MeshRefinementUnsupportedError,
+        match=r"^gfem.QuantityEstimator has no verified quantity estimate for the "
+        r"incident field 'w'.*Use gfem.FieldEstimator\(\)",
+    ) as caught:
+        gfem.error_estimate(results["incident field"], ESTIMATORS[1], model=model)
+    assert caught.value.feature == "incident field"
+
+
+def test_the_field_estimate_of_an_incident_column_is_admitted(model, results):
+    estimate = gfem.error_estimate(
+        results["incident field"], gfem.FieldEstimator(), model=model
+    )
+    assert estimate.kind == "field"
+    assert estimate.value > 0
+
+
+def test_refine_mesh_refuses_a_dipole_before_any_solve(model, monkeypatch):
     from gfem import refinement
 
     def no_solve(*_, **__):
         raise AssertionError("solved")
 
     monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
-    source = SOURCES[feature]
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=rf"^gfem.refine_mesh has no path for the {feature} {source.name!r}",
+        match=r"^gfem.refine_mesh has no path for the point dipole 'd'",
     ) as caught:
-        gfem.refine_mesh(model, gfem.Driven(F, sources=source))
-    assert caught.value.feature == feature
+        gfem.refine_mesh(model, gfem.Driven(F, sources=DIPOLE))
+    assert caught.value.feature == "point dipole"
+
+
+def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
+    model, monkeypatch
+):
+    from gfem import refinement
+
+    def no_solve(*_, **__):
+        raise AssertionError("solved")
+
+    monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
+    with pytest.raises(
+        gfem.MeshRefinementUnsupportedError,
+        match=r"^gfem.refine_mesh has no verified quantity estimate for the "
+        r"incident field 'w'",
+    ) as caught:
+        gfem.refine_mesh(
+            model,
+            gfem.Driven(F, sources=WAVE),
+            estimator=ESTIMATORS[1],
+            tolerance=1.0,
+        )
+    assert caught.value.feature == "incident field"
 
 
 def test_the_source_is_named_before_the_layer(tmp_path):

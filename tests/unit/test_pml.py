@@ -804,29 +804,34 @@ def test_interface_participation_refuses_a_surface_all_in_the_layer(tmp_path):
 def _refused(subject):
     return pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=rf"^{subject} has no path for a model with a perfectly matched "
-        r"layer \(regions '.*'\): its indicators weigh the layer with its "
-        r"background material.*gfem.Absorbing",
+        match=rf"^{subject} has no verified quantity estimate for a model with a "
+        r"perfectly matched layer \(regions '.*'\): use gfem.FieldEstimator\(\)"
+        r".*gfem.Absorbing",
     )
 
 
 @pytest.mark.parametrize(
-    ("estimator", "subject"),
+    "estimator",
     [
-        (gfem.FieldEstimator(), "gfem.FieldEstimator"),
-        (gfem.QuantityEstimator(s=("p1", "p1")), "gfem.QuantityEstimator"),
-        (
-            gfem.QuantityEstimator(objective=lambda r, _: abs(r.s["p1", "p1"][0])),
-            "gfem.QuantityEstimator",
-        ),
+        gfem.QuantityEstimator(s=("p1", "p1")),
+        gfem.QuantityEstimator(objective=lambda r, _: abs(r.s["p1", "p1"][0])),
     ],
+    ids=["s", "objective"],
 )
-def test_driven_error_estimates_refuse_the_layer(tmp_path, estimator, subject):
+def test_driven_error_estimates_refuse_the_layer(tmp_path, estimator):
     model = _line(tmp_path, gfem.PML("pml"))
     result = _driven(model)
-    with _refused(subject) as caught:
+    with _refused("gfem.QuantityEstimator") as caught:
         gfem.error_estimate(result, estimator, model=model)
     assert caught.value.feature == "perfectly matched layer"
+
+
+def test_the_driven_field_estimate_admits_the_layer(tmp_path):
+    model = _line(tmp_path, gfem.PML("pml"))
+    result = _driven(model)
+    estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
+    assert estimate.kind == "field"
+    assert 0 < estimate.value < 1
 
 
 @pytest.mark.parametrize(
@@ -838,16 +843,38 @@ def test_driven_error_estimates_refuse_the_layer(tmp_path, estimator, subject):
 )
 def test_eigenmode_error_estimates_refuse_the_layer(tmp_path, estimator, subject):
     model = _split_box(tmp_path)
-    with _refused(subject):
+    with pytest.raises(
+        gfem.MeshRefinementUnsupportedError, match=rf"^{subject} has no "
+    ) as caught:
         gfem.error_estimate(_modes(model), estimator, model=model)
+    assert caught.value.feature == "perfectly matched layer"
 
 
 @pytest.mark.parametrize(
-    "problem",
-    [gfem.Driven((pml_cases.F0,)), gfem.Eigenmode(n_modes=1, target=1.0e14)],
-    ids=["driven", "eigenmode"],
+    ("problem", "estimator", "match"),
+    [
+        (
+            gfem.Driven((pml_cases.F0,)),
+            gfem.QuantityEstimator(s=("p1", "p1")),
+            (
+                r"a gfem.Driven problem on a model with a perfectly matched layer "
+                r"\(regions 'pml'\): use gfem.FieldEstimator\(\)"
+            ),
+        ),
+        (
+            gfem.Eigenmode(n_modes=1, target=1.0e14),
+            gfem.FieldEstimator(),
+            (
+                r"an eigenmode problem on a model with a perfectly matched layer "
+                r"\(regions 'pml'\)"
+            ),
+        ),
+    ],
+    ids=["driven quantity", "eigenmode field"],
 )
-def test_refine_mesh_refuses_the_layer_before_any_solve(tmp_path, monkeypatch, problem):
+def test_refine_mesh_refuses_the_layer_before_any_solve(
+    tmp_path, monkeypatch, problem, estimator, match
+):
     from gfem import refinement
 
     def no_solve(*_, **__):
@@ -855,13 +882,11 @@ def test_refine_mesh_refuses_the_layer_before_any_solve(tmp_path, monkeypatch, p
 
     monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
     model = _line(tmp_path, gfem.PML("pml"))
-    name = type(problem).__name__
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
-        match=rf"^gfem.refine_mesh has no path for a gfem.{name} problem on a model "
-        r"with a perfectly matched layer \(regions 'pml'\)",
+        match=rf"^gfem.refine_mesh has no .*{match}",
     ):
-        gfem.refine_mesh(model, problem)
+        gfem.refine_mesh(model, problem, estimator=estimator, tolerance=1.0)
 
 
 def test_electrostatic_refinement_runs_on_a_layered_model(tmp_path):
