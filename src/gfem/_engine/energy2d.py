@@ -64,7 +64,14 @@ def weights(model: Model, polarization: str, omega: float | None) -> np.ndarray:
     if polarization == "Ez":
         return np.real(eps_c).astype(float)
     tan = np.real(element_values(model, "tan_delta", per_axis=0.0))
-    sigma = np.real(element_values(model, "conductivity", per_axis=0.0))
+    sigma = np.real(
+        element_values(
+            model,
+            "conductivity",
+            per_axis=0.0,
+            active=model._domain.active,  # noqa: SLF001
+        )
+    )
     eps_c = eps_c * (1 - 1j * tan)
     if np.any(sigma != 0):
         if omega is None:

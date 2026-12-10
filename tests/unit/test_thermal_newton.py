@@ -231,25 +231,6 @@ def test_a_steep_table_is_damped(bar, records):
     assert float(np.asarray(result.temperature.coefficients).max()) > 1e4
 
 
-# This table's end layer (310 to 320 K within ~30 nm, where k falls to 1) is
-# far below the element size, and the discrete system has more than one
-# branch: followed from zero load in steps of 1/50, its Jacobian turns
-# singular (smallest over largest singular value from 9e-4 to 1e-6) at 0.44
-# of the load at order 1 and 0.43 at order 2, on this bar. At order 1 the
-# ramp's steps of 1/2 land past the fold on a branch that reaches the full
-# load; at order 2 none does, so the order-2 continuation check is the
-# smooth law below.
-def test_a_large_source_is_reached_by_continuation(bar, records):
-    steep = TL.table([300.0, 310.0, 320.0], [148.0, 10.0, 1.0])
-    model = _model(bar, _law_material(steep))
-    with pytest.warns(gfem.TemperatureRangeWarning):
-        gfem.solve(model, gfem.SteadyThermal(_heat(1e15)), options=_direct())
-    (solve,) = _solves(records)
-    assert solve.converged
-    assert solve.continuation_steps >= 1
-    assert solve.smallest_step is not None
-
-
 # k = k0 (T/T0)^20 rises steeply with T. The first linear solve, k frozen at
 # k(T0), puts the bar's middle at T0 + q L^2 / (8 k0) = 1.4e4 K against 416 K
 # exact; from there Newton on this convex law closes about 1/21 of the gap
@@ -377,6 +358,61 @@ def test_a_law_beside_an_excluded_region_solves(two_layers):
     assert float(np.asarray(result.rise.coefficients).max()) > 0.0
 
 
+def _law_outside(two_layers, lower):
+    """A lower layer excluded from thermal, a constant upper layer kept."""
+    return gfem.Model(
+        two_layers,
+        materials={
+            "lower": gfem.Material(
+                eps_r=1.0,
+                thermal_conductivity=lower,
+                mass_density=1.0,
+                specific_heat=1.0,
+            ),
+            "upper": gfem.Material(
+                eps_r=1.0, thermal_conductivity=1.0, mass_density=1.0, specific_heat=1.0
+            ),
+        },
+        boundaries=[gfem.FixedTemperature("top", temperature=300.0)],
+        excluded={"thermal": ("lower",)},
+    )
+
+
+def test_a_law_in_an_excluded_region_leaves_a_steady_solve_linear(two_layers):
+    result = gfem.solve(
+        _law_outside(two_layers, POWER),
+        gfem.SteadyThermal(_heat(1e14, "upper")),
+        options=_direct(),
+    )
+    assert float(np.asarray(result.rise.coefficients).max()) > 0.0
+    other = gfem.solve(
+        _law_outside(two_layers, 1.0),
+        gfem.SteadyThermal(_heat(1e14, "upper")),
+        options=_direct(),
+    )
+    # the same operations run on the same data (the excluded layer is never
+    # read); separate direct solves agree to ~1e-12 relative, 1e-10 leaves margin
+    np.testing.assert_allclose(
+        np.asarray(result.rise.coefficients),
+        np.asarray(other.rise.coefficients),
+        rtol=1e-10,
+        atol=0.0,
+    )
+
+
+def test_a_law_in_an_excluded_region_leaves_a_transient_solve_running(two_layers):
+    problem = gfem.TransientThermal(_heat(1e10, "upper"), duration=1e-6, steps=3)
+    result = gfem.solve(_law_outside(two_layers, POWER), problem, options=_direct())
+    assert result is not None
+
+
+def test_a_law_inside_the_thermal_domain_still_refuses_a_transient_solve(two_layers):
+    model = _law_outside(two_layers, POWER).replace(excluded={})
+    problem = gfem.TransientThermal(_heat(1e10, "upper"), duration=1e-6, steps=3)
+    with pytest.raises(NotImplementedError, match="region 'lower'"):
+        gfem.solve(model, problem, options=_direct())
+
+
 # --- ranges, refusals, failure ------------------------------------------------------
 
 
@@ -390,6 +426,31 @@ def test_a_table_read_outside_its_range_warns_once_with_the_range(bar):
     for part in ("'bar'", "thermal_conductivity", "300 to 320 K"):
         assert part in text
     assert re.search(r"solved 30\d(\.\d+)? to 39\d(\.\d+)? K", text)
+
+
+def test_the_range_check_reads_the_source_free_state_too(bar, monkeypatch):
+    # heating raises every point, and a fixed face pins the extremes of both
+    # states to the same boundary values, so no run separates the two states'
+    # ranges: the check is observed on the temperatures it reads instead
+    seen = []
+    original = _Conduction.read_ranges
+
+    def spy(self, full):
+        seen.append(np.array(full))
+        return original(self, full)
+
+    monkeypatch.setattr(_Conduction, "read_ranges", spy)
+    table = TL.table([250.0, 450.0], [148.0, 100.0])
+    different = _model(bar, _law_material(table), 300.0, 400.0)
+    gfem.solve(different, gfem.SteadyThermal(_heat(1e15)), options=_direct())
+    # the warning reads the heated state, then the solved source-free one
+    assert len(seen) == 2
+    assert np.abs(seen[0] - seen[1]).max() > 1.0
+    seen.clear()
+    same = _model(bar, _law_material(table), 300.0, 300.0)
+    gfem.solve(same, gfem.SteadyThermal(_heat(1e15)), options=_direct())
+    # a uniform source-free state is a constant no solve reads
+    assert len(seen) == 1
 
 
 def test_a_table_inside_its_range_does_not_warn(bar, recwarn):

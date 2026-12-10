@@ -483,31 +483,22 @@ class _Coupled:
             self._handle = _Scaled(self.jacobian(x, s))
             return self._handle
 
-        out = newton.newton(
+        def accept(x: np.ndarray) -> bool:
+            # criterion (b) compares the step with the largest entry of x,
+            # which mixes volts and kelvin: a small step is a solution only
+            # where the scaled residual is small too (a singular Jacobian
+            # gives a small finite step that is no convergence)
+            r, scale = self.residual(x, s)
+            return float(np.linalg.norm(newton.scaled(r, scale))) <= _STEP_GUARD
+
+        return newton.newton(
             residual,
             factor,
             x,
             admissible=lambda x: self.admissible(x, s),
+            accept=accept,
             problem=self.rule.problem_name,
         )
-        if (
-            out.converged
-            and out.criterion == "step"
-            and out.scaled_residual > _STEP_GUARD
-        ):
-            # a singular Jacobian gives a small finite step that is no convergence
-            out = type(out)(
-                out.x,
-                out.iterations,
-                out.scaled_residual,
-                False,
-                None,
-                out.smallest_damping,
-                out.handle,
-                out.handle_x,
-                out.history,
-            )
-        return out
 
     # --- the initial guess ------------------------------------------------------
 
@@ -1150,7 +1141,10 @@ class ElectroThermalRule(SteadyThermalRule):
                 t0 = self._source_free_state(thermal, built, space, lift, boundary)
                 x = self._newton(system, t0)
                 outputs = self._outputs(model, system, t0, x)
-                self._warn_ranges(system, outputs["temperature"])
+                # the source-free state is solved (and read) only when the
+                # boundary data differ; a uniform one is a constant
+                solved = [] if self.boundaries.uniform is not None else [t0]
+                self._warn_ranges(system, outputs["temperature"], *solved)
             finally:
                 system.free_handle()
                 thermal.release()
@@ -1394,28 +1388,42 @@ class ElectroThermalRule(SteadyThermalRule):
         out[~self.domain.conducting] = 0.0
         return out
 
-    def _warn_ranges(self, system: _Coupled, temperature: np.ndarray) -> None:
-        """Warn once when a table law is read outside its temperatures."""
-        lines = []
-        state = system.sigma(temperature)
-        if state["ok"]:
-            rows = [
-                (region, "thermal_conductivity", law, dofs)
-                for region, law, dofs in system.thermal.laws
-            ] + [
-                (region, "conductivity", law, dofs) for region, law, dofs in system.laws
-            ]
+    def _warn_ranges(
+        self, system: _Coupled, temperature: np.ndarray, *others: np.ndarray
+    ) -> None:
+        """Warn once when a table law is read outside its temperatures.
+
+        ``temperature`` is the heated state; ``others`` are the further solved
+        states (the source-free one), whose reads count in the same warning.
+        """
+        rows = [
+            (region, "thermal_conductivity", law, dofs)
+            for region, law, dofs in system.thermal.laws
+        ] + [(region, "conductivity", law, dofs) for region, law, dofs in system.laws]
+        spans: dict[tuple[str, str], tuple[Any, float, float]] = {}
+        for full in (temperature, *others):
+            state = system.sigma(full)
+            if not state["ok"]:
+                continue
             for region, name, law, dofs in rows:
-                span = law._range  # noqa: SLF001
-                if span is None:
+                if law._range is None:  # noqa: SLF001
                     continue
                 t_q = state["t_q"][dofs]
                 low, high = float(t_q.min()), float(t_q.max())
-                if low < span[0] or high > span[1]:
-                    lines.append(
-                        f"region {region!r} {name}: table {span[0]:g} to "
-                        f"{span[1]:g} K, solved {low:.6g} to {high:.6g} K"
-                    )
+                old = spans.get((region, name))
+                spans[region, name] = (
+                    law,
+                    low if old is None else min(low, old[1]),
+                    high if old is None else max(high, old[2]),
+                )
+        lines = []
+        for (region, name), (law, low, high) in spans.items():
+            span = law._range  # noqa: SLF001
+            if low < span[0] or high > span[1]:
+                lines.append(
+                    f"region {region!r} {name}: table {span[0]:g} to "
+                    f"{span[1]:g} K, solved {low:.6g} to {high:.6g} K"
+                )
         if lines:
             warnings.warn(
                 "ElectroThermal read a temperature-dependent property outside its "

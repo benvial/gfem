@@ -418,12 +418,12 @@ class SteadyThermal:
     fails. The rise is then still the temperature minus the source-free
     temperature, which is no longer linear in the sources. Newton factors a
     nonsymmetric matrix, so only ``linear_solver="auto"`` or ``"direct"``
-    solve it (another choice raises `NotImplementedError`), and this version
-    gives no gradients through it: `jax.grad`, `jax.jit` and `jax.vmap` over
-    such a model raise `NotImplementedError`, and `gfem.heat_flow` refuses
-    its result. `gfem.ThermalConvergenceError` is raised when Newton does not
-    converge, and `gfem.TemperatureRangeWarning` when a table law is read
-    outside its table.
+    solve it (another choice raises `NotImplementedError`). `jax.grad`,
+    `jax.jit` and `jax.vmap` work over such a model (the converged state's
+    derivative comes from one adjoint solve of the Newton Jacobian), and
+    `gfem.heat_flow` refuses its result. `gfem.ThermalConvergenceError` is
+    raised when Newton does not converge, and `gfem.TemperatureRangeWarning`
+    when a table law is read outside its table.
 
     Example:
         A heater dissipating 10 mW over a substrate held at 293.15 K::
@@ -533,9 +533,9 @@ class ElectroThermal:
     A current drive on a conductor whose resistance grows with the
     temperature has no steady state beyond a critical current (thermal
     runaway): `gfem.ThermalConvergenceError` is raised then, and a voltage
-    drive of the same nominal power converges. This version gives no
-    gradients through the solve: `jax.grad`, `jax.jit` and `jax.vmap` over the
-    model or the problem raise `NotImplementedError`.
+    drive of the same nominal power converges. `jax.grad`, `jax.jit` and
+    `jax.vmap` work over the model or the problem (the derivative of the
+    converged state comes from one adjoint solve of the coupled Jacobian).
 
     The result (`gfem.ElectroThermalResult`) is a `gfem.SteadyThermalResult`
     that also holds the potential and the terminal voltages and currents.
@@ -566,8 +566,9 @@ class ElectroThermal:
             scalar, or ``heat`` is not a heat source or a sequence of them.
         ValueError: No terminal, or a surface in two terminals or in a
             terminal and the ground; not exactly one drive; a drive that
-            does not fit the terminals; a negative power; a current drive
-            without a ground.
+            does not fit the terminals; a negative or zero power or power per
+            length (use `gfem.SteadyThermal` for an unheated device); a
+            current drive without a ground.
         KeyError: A drive mapping names an unknown terminal.
 
     `gfem.solve` raises ValueError when no volume conducts, a terminal or
@@ -634,6 +635,12 @@ class ElectroThermal:
                 )
             total = _check_finite(value, f"ElectroThermal {name}")
             _check_non_negative(total, f"ElectroThermal: {name}")
+            if not is_traced(total) and float(total) == 0.0:
+                raise ValueError(
+                    f"ElectroThermal: {name}= must be > 0, got 0: a drive that "
+                    "sets no voltage has no state to solve for. Use "
+                    "gfem.SteadyThermal for an unheated device."
+                )
             drives[name] = total
         object.__setattr__(self, "terminals", tuple(items))
         object.__setattr__(self, "ground", ground)

@@ -121,12 +121,22 @@ def test_an_equal_end_drive_heats_the_bar_above_its_ends(bar):
 def test_a_current_drive_into_two_terminals_splits_by_conductance(bar):
     # a second terminal is the same face of the same net: a mapping fixes both
     drive = {"a": 0.02}
+    model = _model(bar)
     got = gfem.solve(
-        _model(bar),
+        model,
         gfem.ElectroThermal(TERMINALS, "top", current=drive),
         options=DIRECT,
     )
-    assert float(got.current[0]) == pytest.approx(0.02, rel=1e-12)
+    # Compared: the terminal current read back from the solved potential
+    # against the 0.02 A asked for. The current drive scales the unit-voltage
+    # potentials by one linear solve, so the read-back differs from the drive by
+    # kappa * eps of that solve, plus the 64-ulp floor Newton stops at (the
+    # potential rows do not depend on T): kappa * 64 eps. kappa is the
+    # stiffness' condition number (the same 8-layer chain as the thermal
+    # stiffness; measured 43 for it, 25 for the potential's), so the bound is
+    # 43 * 64 eps = 6.1e-13; measured relative difference 4.1e-15.
+    bound = _kappa(model) * 64 * EPS
+    assert float(got.current[0]) == pytest.approx(0.02, rel=bound)
 
 
 # --- the drive rules -------------------------------------------------------------
@@ -254,13 +264,23 @@ def test_a_voltage_drive_of_the_same_nominal_power_converges(bar):
 
 
 def test_a_power_drive_converges_below_the_fold(bar):
+    model = _model(bar, SIGMA_LAW)
     got = gfem.solve(
-        _model(bar, SIGMA_LAW),
+        model,
         gfem.ElectroThermal(TERMINALS, "top", power=1e-3),
         options=DIRECT,
     )
-    assert float(got.power) == pytest.approx(1e-3, rel=1e-9)
-    assert float(got.voltage[0] * got.current[0]) == pytest.approx(1e-3, rel=1e-9)
+    # Compared: the solved power (V I of the converged state) against the 1 mW
+    # asked for. The last row of the system is R = V I - P, whose scale is
+    # |V I| + |P| ~ 2 P, and Newton stops with every row within 64 ulp of its
+    # scale (or after a full step below sqrt(eps) whose residual is then of order
+    # eps), so |V I - P| / P <= 128 eps; the row is read back at the same state,
+    # so the 43-fold amplification of the state's own error (kappa of the thermal
+    # stiffness, measured 43) bounds it at 2 * 43 * 64 eps = 1.2e-12. Measured
+    # relative differences 4e-16 (power) and 3e-15 (V I).
+    bound = 2 * _kappa(model) * 64 * EPS
+    assert float(got.power) == pytest.approx(1e-3, rel=bound)
+    assert float(got.voltage[0] * got.current[0]) == pytest.approx(1e-3, rel=bound)
 
 
 def test_a_table_range_warns_once(bar):
@@ -355,3 +375,61 @@ def test_the_result_serves_the_consumers(slab_model, slab_result):
     assert set(slab_result.terminals) == {"h"}
     assert slab_result.potential.quantity == "V"
     assert slab_result.heat.quantity == "q"
+
+
+# --- gfem.heat_flow on an ElectroThermalResult -----------------------------------
+
+
+def test_the_heat_balance_closes_at_order_one_with_a_constant_conductivity(bar):
+    model = _model(bar)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", voltage=0.1), options=DIRECT
+    )
+    flow = float(gfem.heat_flow(got, ("bottom", "top"), model=model))
+    # Order 1: the potential's gradient is constant per element, so the P0 mean
+    # of the Joule heat is the loaded heat and the balance is exact up to the
+    # solve: the flow is a difference of weights . T whose terms carry the
+    # 300 K baseline against a rise of 8.4 K, each with relative error
+    # kappa * 64 eps (Newton floor), hence a bound kappa * 64 eps * T / rise
+    # ~ 2e-11 on the flow's relative error. Measured kappa 43, error 1e-13.
+    rise = float(np.max(got.rise.coefficients))
+    bound = _kappa(model) * 64 * EPS * (T0 + rise) / rise
+    assert flow == pytest.approx(float(got.power), rel=bound)
+
+
+@pytest.mark.parametrize("case", ["law", "order2"])
+def test_heat_flow_refuses_an_inexact_joule_balance(bar, case):
+    if case == "law":
+        model = _model(bar, sigma=TL.linear(SIGMA, -1e-3, reference_temperature=T0))
+        options = DIRECT
+    else:
+        model = _model(bar)
+        options = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", voltage=0.1), options=options
+    )
+    with pytest.raises(NotImplementedError, match="ElectroThermalResult") as err:
+        gfem.heat_flow(got, ("bottom", "top"), model=model)
+    assert "power" in str(err.value)
+    assert ("conductivity" if case == "law" else "order 2") in str(err.value)
+
+
+# --- zero drives -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("drive", ["power", "power_per_length"])
+def test_a_zero_power_drive_is_refused_at_construction(drive):
+    with pytest.raises(ValueError, match=r"must be > 0.*SteadyThermal"):
+        gfem.ElectroThermal(TERMINALS, "top", **{drive: 0.0})
+
+
+@pytest.mark.parametrize("drive", ["voltage", "current"])
+def test_a_zero_voltage_or_current_drive_gives_the_unheated_state(bar, drive):
+    # both solve (the potential is zero, so is the Joule heat): no refusal
+    model = _model(bar)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", **{drive: 0.0}), options=DIRECT
+    )
+    assert float(got.power) == 0.0
+    # the bar sits at its 300 K ends; the rise is zero to the Newton floor
+    assert float(np.abs(np.asarray(got.rise.coefficients)).max()) <= 64 * EPS * T0
