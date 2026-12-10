@@ -306,3 +306,15 @@ def test_gradients_through_pmg_match_direct(bloch, tmp_path):
     # adjoint solve; measured 5.5e-8 relative, so 10 tau bounds them
     assert abs(v_p - v_d) <= TOL * abs(v_d)
     assert np.abs(g_p - g_d).max() <= TOL * np.abs(g_d).max()
+
+
+# -- across ranks: the rank-0 direct level of a general operator ---------------
+
+
+def test_the_rank_0_direct_level_of_a_general_operator_is_an_lu(monkeypatch):
+    from gfem._linalg import pmg_ranks
+
+    monkeypatch.setattr(pmg_ranks, "pardiso_inverse", lambda *_, **__: None)
+    symmetric = pmg_ranks.master_inverse("complex_symmetric", is_complex=True)
+    assert symmetric == "masterinverse"
+    assert pmg_ranks.master_inverse("general", is_complex=True) == "umfpack"

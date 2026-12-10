@@ -144,10 +144,6 @@ def refused(key: str, directory: Path):  # noqa: PLR0911, PLR0912
         case "bddc_order_1_auto":
             options = gfem.SolverOptions(order=1)
             return _line(directory), gfem.Driven(FREQUENCY), options
-        case "pmg_bloch":  # a Bloch model runs on pmg_gmres on one process
-            options = gfem.SolverOptions(linear_solver="pmg_gmres")
-            problem = gfem.Driven(FREQUENCY, wave_vector=pc.C1_K)
-            return _cell(directory), problem, options
         case "petsc_preconditioner":
             options = gfem.SolverOptions(
                 linear_solver="petsc", petsc_options={"pc_type": "ilu"}
@@ -188,7 +184,6 @@ KEYS = (
     "device",
     "bddc_order_1",
     "bddc_order_1_auto",
-    "pmg_bloch",
     "petsc_preconditioner",
 )
 

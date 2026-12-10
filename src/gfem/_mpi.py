@@ -177,11 +177,6 @@ _REFUSALS = {
         "on each rank, so it is refused above one rank: read it on one process, or "
         "pass comm=MPI.COMM_SELF for one-process fields on each rank."
     ),
-    "pmg_bloch": (
-        "linear_solver='pmg_gmres' across MPI ranks does not take a Bloch wave "
-        "vector yet: use linear_solver='bddc_gmres' (or 'auto', which picks it) or "
-        f"'direct' with the MPI PETSc stack, {_COPIES}."
-    ),
     "petsc_preconditioner": (
         "This PETSc preconditioner has no distributed form (pc_type ilu or icc, "
         "or lu or cholesky with a pc_factor_mat_solver_type other than mumps): "
@@ -338,8 +333,6 @@ def refuse(model: Any, problem: Any, options: Any) -> None:
         # thermal (steady and transient) or DC conduction: no distributed solve
         refuse_feature(physics)
     if isinstance(problem, Driven):
-        if options.linear_solver == "pmg_gmres" and problem.wave_vector is not None:
-            refuse_feature("pmg_bloch")
         if problem.sweep == "adaptive":
             refuse_feature("adaptive_sweep")
         if floquet_ports_in(model.ports):

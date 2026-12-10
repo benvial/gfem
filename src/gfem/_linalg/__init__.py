@@ -693,9 +693,9 @@ def _prepare_on_ranks(
 ) -> Handle:
     """`prepare` across ranks: a backend that takes a layout.
 
-    ``direct`` and ``bddc_gmres`` take an operator without :math:`A^T = A` (MUMPS LU,
-    and BDDC with an LU coarse problem); ``petsc`` refuses it as on one process.
-    ``pmg_gmres`` takes an operator with :math:`A^T = A` only.
+    ``direct``, ``bddc_gmres`` and ``pmg_gmres`` take an operator without
+    :math:`A^T = A` (MUMPS LU, BDDC with an LU coarse problem, and dense smoother
+    blocks over an LU direct level); ``petsc`` refuses it as on one process.
 
     Raises:
         NotImplementedError: No backend of ``kind``, on every rank.

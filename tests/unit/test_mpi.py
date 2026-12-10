@@ -812,10 +812,12 @@ def test_one_periodic_pair_passes_for_a_driven_solve_plain_or_bloch(tmp_path):
     assert _mpi.refuse(cell, angle, options) is None
 
 
-def test_pmg_on_one_periodic_pair_passes_for_a_plain_driven_solve(tmp_path):
+def test_pmg_on_one_periodic_pair_passes_for_a_driven_solve(tmp_path):
     cell = mpi_cases._cell(tmp_path)  # one pair
     options = gfem.SolverOptions(linear_solver="pmg_gmres")
     assert _mpi.refuse(cell, gfem.Driven(5e9), options) is None
+    bloch = gfem.Driven(5e9, wave_vector=periodic_cases.C1_K)
+    assert _mpi.refuse(cell, bloch, options) is None
 
 
 def test_pmg_on_floquet_ports_keeps_the_floquet_refusal(tmp_path):

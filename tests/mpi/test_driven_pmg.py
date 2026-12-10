@@ -15,7 +15,9 @@ stack), and neither changes the iterations or S beyond round-off.
 The periodic cell is `periodic_cases.c1` (one x pair, lossy, two lumped ports). Its
 parts cut the long x axis, so the pair's two surfaces sit on two ranks: their DOFs
 are shared, and the seam is solved on the direct level with the interface. With
-the MPI PETSc stack its S is also held against the ranked direct solve.
+the MPI PETSc stack its S is also held against the ranked direct solve. The Bloch
+case is the same cell at `periodic_cases.C1_K`: a general operator, smoothed by
+dense blocks, its direct level factored by LU on both routes.
 """
 
 import logging
@@ -90,7 +92,7 @@ def _pml(directory):
     return model, gfem.Driven((pc.F0,))
 
 
-def _cell(directory):
+def _cell(directory, *, bloch=False):
     path = Path(directory) / "cell.msh"
     if not path.exists():
         edges = tuple(
@@ -112,10 +114,15 @@ def _cell(directory):
             ),
         )
     model = periodic_cases.c1(gfem.Mesh.from_gmsh(path, length_unit="mm"))
-    return model, gfem.Driven(periodic_cases.C1_FREQUENCY)
+    k = periodic_cases.C1_K if bloch else None
+    return model, gfem.Driven(periodic_cases.C1_FREQUENCY, wave_vector=k)
 
 
-CASES = {"line": _line, "pml": _pml, "cell": _cell}
+def _bloch(directory):
+    return _cell(directory, bloch=True)
+
+
+CASES = {"line": _line, "pml": _pml, "cell": _cell, "bloch": _bloch}
 
 
 class _Records(logging.Handler):
@@ -239,12 +246,43 @@ def test_a_pml_model_matches_direct_and_one_process_pmg(tmp_path):
 
 
 @pytest.mark.parametrize("ranks", [3, 4])
-def test_a_periodic_cell_matches_direct_and_one_process_pmg(tmp_path, ranks):
-    _assert_agrees(tmp_path, "cell", ranks, ranked_direct=True)
+@pytest.mark.parametrize("case", ["cell", "bloch"])
+def test_a_periodic_cell_matches_direct_and_one_process_pmg(tmp_path, case, ranks):
+    _assert_agrees(tmp_path, case, ranks, ranked_direct=True)
 
 
-def test_a_periodic_cell_on_the_rank_0_route_gives_the_same_solve(tmp_path):
-    _assert_agrees(tmp_path, "cell", 3, route="rank0")
+@pytest.mark.parametrize("case", ["cell", "bloch"])
+def test_a_periodic_cell_on_the_rank_0_route_gives_the_same_solve(tmp_path, case):
+    _assert_agrees(tmp_path, case, 3, route="rank0")
+
+
+def _split_pairs(directory):
+    """How many of this rank's identified point pairs have one point off its cells."""
+    seen = []
+    direct_set = pmg.direct_set
+
+    def spy(space, nodes, tets, elements, pml=None, *, pairs=()):
+        held = np.zeros(len(nodes), dtype=bool)
+        held[tets.ravel()] = True
+        seen.append(sum(int(np.sum(held[a] != held[b])) for a, b in pairs))
+        return direct_set(space, nodes, tets, elements, pml, pairs=pairs)
+
+    pmg.direct_set = spy
+    try:
+        _solve(directory, "cell", "pmg_gmres")
+    finally:
+        pmg.direct_set = direct_set
+    # rank 0 holds no cells and never reads a direct set
+    return seen[0] if seen else 0
+
+
+@pytest.mark.parametrize("ranks", [3, 4])
+def test_the_periodic_cell_s_pair_is_split_across_parts(tmp_path, ranks):
+    # the rows above test a seam whose two sides sit on two ranks only if the
+    # parts cut the pair's axis: some rank then holds a point whose twin lies on
+    # none of its cells
+    split = on_ranks(_split_pairs, tmp_path, ranks=ranks, limit=300, replicated=False)
+    assert sum(split) > 0, split
 
 
 def _pml_cells(directory):
