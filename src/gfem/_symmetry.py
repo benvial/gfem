@@ -35,6 +35,7 @@ from gfem._materials import (
 )
 from gfem._periodic import REL_TOL
 from gfem._pytree import readonly
+from gfem._temperature_law import refuse_temperature_law
 from gfem.mesh import (
     _TET_EDGES,
     _TET_FACES,
@@ -632,6 +633,9 @@ def _check_tensors(model: Model, plane: SymmetryPlane) -> None:
         if isinstance(material, MaterialField):
             found = _field_coupling(material, n)
         else:
+            refuse_temperature_law(
+                material, "conductivity", region, "A model with symmetry planes"
+            )
             found = _material_coupling(material, n)
         if found is not None:
             name, (i, j) = found

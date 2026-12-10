@@ -326,3 +326,20 @@ def test_a_law_leaf_is_not_the_permittivity_law_family():
     paths = jax.tree_util.tree_flatten_with_path({"materials": {"r": material}})[0]
     families = {input_family(input_kind(p, "model")) for p, _ in paths}
     assert families == {"law", "temperature_law"}
+
+
+# --- readers inside the electromagnetic setup -------------------------------------
+
+
+def test_a_background_stack_refuses_a_conductivity_law():
+    from gfem._background import lossless
+
+    with pytest.raises(NotImplementedError, match="background layer.*conductivity"):
+        lossless(gfem.Material(conductivity=SIGMA))
+    assert lossless(gfem.Material(eps_r=2.0))
+
+
+def test_a_model_with_symmetry_planes_refuses_a_conductivity_law(mesh):
+    plane = gfem.SymmetryPlane(axis="y", wall="PMC", position=-1e-6)
+    with pytest.raises(NotImplementedError, match="region 'bar'.*conductivity"):
+        _model(mesh, LAWS, symmetry_planes=[plane])

@@ -1691,7 +1691,9 @@ class Material:
             value of the permittivity is then ``eps_r[k] (1 - i tan_delta[k])``.
         conductivity: The electrical conductivity in S/m, in the same forms
             as `eps_r`, each principal value >= 0 (not the thermal
-            conductivity, which is `thermal_conductivity`).
+            conductivity, which is `thermal_conductivity`). One scalar
+            may be a `TemperatureLaw` (the conductivity of a metal that
+            depends on temperature), read by the electro-thermal solve.
         axes: Three orthonormal vectors, as rows: the principal directions
             shared by `eps_r`, `mu_r`, `tan_delta` and `conductivity`.
             ``None``: the coordinate axes. At a wave port one of them must
@@ -1702,7 +1704,9 @@ class Material:
             every matrix is diagonal). Equal principal values are stored as
             one value.
         thermal_conductivity: The thermal conductivity in W/(m K), > 0,
-            read by thermal problems. ``None`` means not given.
+            read by thermal problems, or a `TemperatureLaw` for a
+            conductivity that depends on the temperature. ``None`` means
+            not given.
         mass_density: The mass density in kg/m^3, > 0, read by transient
             thermal and piezoelectric problems (``density=`` is its
             deprecated name, kept for one release with a
@@ -1901,6 +1905,8 @@ class Material:
     ) = 1.0
     mu_r: float | tuple[float, float, float] = 1.0
     tan_delta: float | tuple[float, float, float] = 0.0
+    # a TemperatureLaw is also accepted (conductivity, thermal_conductivity): it
+    # is held beside the numbers and every reader refuses or evaluates it
     conductivity: float | tuple[float, float, float] = 0.0
     axes: tuple[tuple[float, float, float], ...] | None = None
     thermal_conductivity: float | None = None
