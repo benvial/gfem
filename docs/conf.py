@@ -294,6 +294,8 @@ gfem_install = {
     "note": "",
     "extra": 'pip install "gfem[{extra}]"',
 }
+# The interim conda channel, in one place: get-started.md's {{ install_conda }}.
+gfem_conda_channel = "https://prefix.dev/gfem"
 # The extras get-started.md installs, in its table's order.
 gfem_extras = (
     "mkl",
@@ -337,6 +339,11 @@ myst_substitutions = {
         for part in (gfem_install["note"], f"```bash\n{gfem_install['line']}\n```")
         if part
     ),
+    "install_conda": (
+        f"```bash\nconda install -c {gfem_conda_channel} -c conda-forge gfem\n```"
+    ),
+    "pixi_init": f"`pixi init -c {gfem_conda_channel} -c conda-forge`",
+    "conda_channel": f"`{gfem_conda_channel}`",
     "install_extras": "```bash\n"
     + "\n".join(gfem_install["extra"].format(extra=e) for e in gfem_extras)
     + "\n```",
