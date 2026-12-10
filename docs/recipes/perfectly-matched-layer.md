@@ -279,9 +279,8 @@ How gfem itself is checked: {doc}`../verification`.
 
 ## Limits
 
-- **Field error estimates only**: `FieldEstimator` weighs the layer by the
-  modulus of its stretch ({ref}`mesh-refinement-open`); quantity estimates
-  and eigenmode estimates raise, and electrostatic refinement works.
+- **Field error estimates only** ({py:obj}`gfem.FieldEstimator`): quantity
+  and eigenmode estimates raise; electrostatic refinement works.
 - **Box layers only**: faces on the coordinate planes, none inside the interior
   box, no curved layer.
 - **One thickness per side**: a side's regions end on one plane.

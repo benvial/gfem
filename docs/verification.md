@@ -740,8 +740,11 @@ Over the capacitance, S and resonance cases, the quantity estimate was between
 the true error; the higher ratios came from fields with no sharp metal edge
 and from layered cavities. The field estimate was between
 {gfem-effectivity}`field low` and {gfem-effectivity}`field high` times the
-true error. Some objectives are estimated far more pessimistically near their
-target; the recipe's Limits quote those ratios.
+true error, a layer under a plane wave at order 3 up to
+{gfem-effectivity}`plane wave in a layer at order 3 high`; next to a point
+dipole, refinement tracked uniform meshes. Some objectives are estimated far
+more pessimistically near their target; the recipe's Limits quote those
+ratios.
 
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
