@@ -1694,12 +1694,33 @@ def _carried(subject: Any, found: dict, seen: set[int]) -> None:
         for item in subject:
             _carried(item, found, seen)
         return
+    parts = getattr(subject, "parts", None)
+    if isinstance(parts, tuple) and parts and hasattr(subject, "mesh"):
+        _carried_by_parts(subject.mesh, parts, found)  # a SplitField
+        return
     for plane, text in _own_planes(subject):
         found.setdefault(_key(plane), text)
     if hasattr(subject, "e_field") and hasattr(subject, "gamma"):  # a PortModeResult
         _carried(subject.e_field, found, seen)
     for name in ("e_fields", "h_fields", "port_modes"):  # a result
         _carried(getattr(subject, name, None), found, seen)
+
+
+def _carried_by_parts(mesh: Mesh, parts: tuple, found: dict) -> None:
+    """Add the planes of the parts of a `SplitField` to ``found``.
+
+    The parts are the sectors of one field: a plane on which they differ in wall
+    is the device's split plane, ``"both"``; a plane on which they agree (one
+    part alone) keeps its wall.
+    """
+    walls: dict[tuple[str, float], set[str]] = {}
+    for part in parts:
+        for plane, _ in part._symmetry_planes:  # noqa: SLF001
+            walls.setdefault((plane.axis, plane.position), set()).add(plane.wall)
+    for (axis, position), kinds in walls.items():
+        wall = next(iter(kinds)) if len(kinds) == 1 else "both"
+        plane = SymmetryPlane(axis, wall, position=position)
+        found.setdefault(_key(plane), describe(plane, mesh))
 
 
 def _own_planes(subject: Any) -> list[tuple[SymmetryPlane, str]]:

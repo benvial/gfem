@@ -73,7 +73,7 @@ def _axes(ax: Axes | None) -> Axes:
 def _need_sample(sample: Any, name: str) -> None:
     if isinstance(sample, gfem.FieldSample):
         return
-    if isinstance(sample, (Field, gfem.RecoveredField)):
+    if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
         msg = (
             f"gfem.plot.{name} draws a FieldSample; sample the field first: "
             "gfem.sample(field, x=..., y=..., z=...)"
@@ -326,7 +326,7 @@ def field(
             cannot take, nothing to draw, or a ``log`` scale the data do not
             span.
     """
-    if isinstance(sample, (Field, gfem.RecoveredField)):
+    if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
         from gfem.plot._mesh import mesh_field
 
         return mesh_field(

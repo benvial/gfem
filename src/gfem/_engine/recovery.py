@@ -43,19 +43,21 @@ def _components(gf: ngs.GridFunction, count: int) -> list[ngs.CoefficientFunctio
     return [cf[i] for i in range(count)]
 
 
-def recover(field: Field) -> tuple[np.ndarray, int, float]:
+def recover(field: Field) -> tuple[np.ndarray, int, float, tuple[float, float]]:
     r"""The per-region recovered components of ``field`` and their indicator.
 
     Args:
         field: A concrete field on one process.
 
     Returns:
-        ``(coefficients, order, indicator)``: the $L^2$ coefficients of order
+        ``(coefficients, order, indicator, squares)``: the $L^2$ coefficients of order
         ``order`` $= \max(p, 1)$ of each Cartesian component, ``(components,
         ndof)`` with one component for a scalar space and the mesh's dimension
         for a vector one (real, or complex for a complex field); and
         $\|F^\ast - F_h\|_{L^2} / \|F_h\|_{L^2}$ over the support (0 for a zero
-        field).
+        field); and the two sums it is the root of the ratio of,
+        $(\|F^\ast - F_h\|_{L^2}^2, \|F_h\|_{L^2}^2)$, which a split field adds
+        over its parts.
     """
     mesh, excluded = field.mesh, field._excluded  # noqa: SLF001
     built, fes, whole = fe_space(
@@ -124,4 +126,4 @@ def recover(field: Field) -> tuple[np.ndarray, int, float]:
             for k in range(count)
         ]
     )
-    return arrays.copy(), q, indicator
+    return arrays.copy(), q, indicator, (float(error), float(norm))

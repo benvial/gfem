@@ -17,7 +17,7 @@ import numpy as np
 
 from gfem import _symmetry
 from gfem._checks import is_traced
-from gfem._field import Field, FieldMap, ReducedFields
+from gfem._field import Field, FieldMap, ReducedFields, SplitField
 from gfem._recovery import RecoveredField
 from gfem.results import PortModeField, PortModeResult
 
@@ -159,7 +159,7 @@ class FieldSample:
 
 
 def sample(
-    field: Field | RecoveredField | PortModeResult,
+    field: Field | SplitField | RecoveredField | PortModeResult,
     *,
     x: ArrayLike | float,
     y: ArrayLike | float,
@@ -182,7 +182,8 @@ def sample(
     as `Field.at` documents. Collective under ranks, as `Field.at` is.
 
     Args:
-        field: A `gfem.Field` of a 3D or 2D mesh, a `gfem.RecoveredField` (the
+        field: A `gfem.Field` or `gfem.SplitField` (read as its `at` reads it)
+            of a 3D or 2D mesh, a `gfem.RecoveredField` (the
             smoothed field of `Field.recovered`; its jumps between regions are
             kept, and so is NaN off the support), or a `gfem.PortModeResult`
             whose mode profile is read (``e_field``, or ``h_field`` for an Hz
@@ -297,7 +298,7 @@ def _mode_target(
             "sample() reads one field, not a sequence of fields: index one, "
             "for example fields[0]."
         )
-    if isinstance(field, Field | RecoveredField):
+    if isinstance(field, Field | SplitField | RecoveredField):
         if frequency is not None:
             raise ValueError(
                 "frequency= picks a row of a PortModeResult; a field is at one "
@@ -417,7 +418,7 @@ def _grid(coords: dict[str, Any], dims: tuple[str, ...], dim: int) -> np.ndarray
 
 
 def _read_field(
-    field: Field | RecoveredField, points: np.ndarray
+    field: Field | SplitField | RecoveredField, points: np.ndarray
 ) -> tuple[np.ndarray, bool]:
     """Values at ``points`` of a field, NaN where it is not defined.
 
@@ -427,6 +428,10 @@ def _read_field(
     from gfem import _probe
 
     source = field.field if isinstance(field, RecoveredField) else field
+    if isinstance(source, SplitField):
+        # the parts share mesh, support and planes' positions: the first one
+        # decides where the field is defined
+        source = source.parts[0]
     vector = _probe.COMPONENTS[source.space] == 3
     # a point of the far side of a symmetry plane is read at its mirror image
     carried = source._symmetry_planes  # noqa: SLF001

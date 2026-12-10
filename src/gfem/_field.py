@@ -710,11 +710,62 @@ class SplitField:
         Raises:
             ValueError: As `Field.at`.
         """
+        from gfem import _objective
+
+        if _objective.recording() is not None:
+            who = "SplitField.at in a recorded objective"
+            # Recorder.point labels a field by the identity of its coefficients,
+            # and a SplitField has none
+            why = "a recorder labels a field by its coefficients, none here"
+            _symmetry.refuse_split(self, who, why)
+            raise NotImplementedError(f"{who} is not supported ({why}).")
         values = [part.at(points) for part in self.parts]
         total = values[0]
         for value in values[1:]:
             total = total + value
         return total
+
+    def recovered(self) -> RecoveredField:
+        r"""The field smoothed inside each volume region, part by part.
+
+        Each part goes through `Field.recovered`, and the result reads as the
+        sum of the parts' recovered fields (`RecoveredField.at`, `gfem.sample`,
+        the plots). Its ``error_indicator`` is
+
+        .. math::
+
+            \sqrt{\frac{\sum_s \|F^\ast_s - F_{h,s}\|_{L^2}^2}
+            {\sum_s \|F_{h,s}\|_{L^2}^2}},
+
+        the sums running over the parts :math:`s`. The parts are
+        :math:`L^2`-orthogonal over a support that the symmetry planes map to
+        itself (an even and an odd part have no overlap), so the squared
+        errors and the squared norms of the parts add up to those of their sum.
+
+        Returns:
+            A `RecoveredField` of the parts' common order :math:`q`.
+
+        Raises:
+            TypeError: The field holds JAX tracers: recover outside
+                `jax.jit`, `jax.grad` and `jax.vmap`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+        """
+        from gfem._recovery import RecoveredField
+
+        # the first part raises the refusals (traced values, ranks)
+        done = tuple(part.recovered() for part in self.parts)
+        squares = [r._squares or (0.0, 0.0) for r in done]  # noqa: SLF001
+        error = sum(e for e, _ in squares)
+        norm = sum(n for _, n in squares)
+        return RecoveredField(
+            field=self,
+            error_indicator=float(np.sqrt(error / norm)) if norm > 0 else 0.0,
+            quantity=self.quantity,
+            unit=self.unit,
+            order=done[0].order,
+            _parts=done,
+            _squares=(float(error), float(norm)),
+        )
 
     def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
         r"""The field sampled for visualization, as a `meshio.Mesh`.

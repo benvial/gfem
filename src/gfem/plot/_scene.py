@@ -125,7 +125,7 @@ class _Plan:
 
 
 def _need_field(field: Any, name: str) -> Field:
-    if isinstance(field, Field):
+    if isinstance(field, (Field, gfem.SplitField)):
         return field
     head = f"gfem.plot.{name} draws"
     if isinstance(field, gfem.FieldSample):

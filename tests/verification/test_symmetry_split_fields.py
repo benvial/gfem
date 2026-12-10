@@ -34,6 +34,7 @@ from symmetry_cases import (
 )
 
 import gfem
+import gfem.plot
 
 RTOL = 1e-8
 OPTIONS = gfem.SolverOptions(order=1, linear_solver="direct")
@@ -462,3 +463,219 @@ def test_c5_the_export_writes_one_file_of_the_unfolded_field(plates, tmp_path):
         back.point_data["E_real"], expected.point_data["E_real"]
     )
     assert len(back.cells[0].data) == len(expected.cells[0].data)
+
+
+# --- views of a split field: recovered, sample, plots, planes, recorder -------------
+#
+# Tolerance. Each view adds the parts' readings in some order; the reference adds
+# the same parts' readings in another one (a sum of at most 4 terms of size at
+# most 1, done in a different association), so the two differ by a few ulp of the
+# largest term: 4 * 2.2e-16 < 1e-15. ``VIEW_RTOL = 1e-12`` leaves three orders
+# of margin over that summation-order difference and nothing else is allowed in.
+VIEW_RTOL = 1e-12
+
+
+def _view_same(got, want, label):
+    want = np.asarray(want)
+    np.testing.assert_allclose(
+        np.asarray(got),
+        want,
+        rtol=VIEW_RTOL,
+        atol=VIEW_RTOL * np.max(np.abs(want)),
+        err_msg=f"{label}: max relative discrepancy {_worst(got, want):.2e}",
+    )
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    """The half slab of C4 (Ez, order 2), its x = LENGTH / 2 plane split."""
+    from scipy.constants import c
+
+    folder = tmp_path_factory.mktemp("split_slab")
+    frequency = c / 1.55e-6
+    half = gfem.Mesh.from_gmsh(
+        write_slab(
+            folder / "half.msh",
+            half_x=True,
+            thick=THICK,
+            clear=CLEAR,
+            h_core=0.1,
+            h_clad=0.3,
+            length=LENGTH,
+            n_x=4,
+            mirror=True,
+            mirror_x=True,
+        ),
+        length_unit="um",
+    )
+    result = gfem.solve(
+        _slab_model(
+            half,
+            (gfem.SymmetryPlane("x", "both", position=CENTRE),),
+            [_line_port("p1", "port1", 0.0)],
+        ),
+        gfem.Driven([frequency], polarization="Ez", keep_fields=True),
+        options=gfem.SolverOptions(order=2, linear_solver="direct"),
+    )
+    return result.e_field(frequency, "p1")
+
+
+@pytest.fixture(scope="module")
+def split_3d(plates):
+    return plates["quarter"].e_field(F[0], "d")
+
+
+def _squares(field):
+    """The parts' squared-error and squared-norm sums, added."""
+    pairs = [part.recovered()._squares for part in field.parts]
+    return sum(e for e, _ in pairs), sum(n for _, n in pairs)
+
+
+@pytest.mark.parametrize("key", ["half", "quarter"])
+def test_recovered_3d_reading_is_the_sum_of_the_parts_recovered_readings(plates, key):
+    field = plates[key].e_field(F[0], "d")
+    got = field.recovered()
+    assert got.field is field
+    assert got.quantity == field.quantity
+    assert got.unit == field.unit
+    parts = [part.recovered() for part in field.parts]
+    assert got.order == parts[0].order
+    want = sum(np.asarray(p.at(PLATE_POINTS)) for p in parts)
+    assert np.max(np.abs(want)) > 0.0
+    _view_same(got.at(PLATE_POINTS), want, f"{key} recovered E")
+    # the reading is the full device's: not one part's
+    one = np.asarray(parts[0].at(PLATE_POINTS))
+    assert _worst(one, want) > 1e-3
+    error, norm = _squares(field)
+    expected = np.sqrt(error / norm)
+    # the same additions of the same sums: the indicator is rebuilt from them
+    np.testing.assert_allclose(got.error_indicator, expected, rtol=VIEW_RTOL)
+    assert 0.0 < got.error_indicator < 1.0
+
+
+def test_recovered_2d_reading_is_the_sum_of_the_parts_recovered_readings(slab):
+    got = slab.recovered()
+    parts = [part.recovered() for part in slab.parts]
+    want = sum(np.asarray(p.at(SLAB_POINTS)) for p in parts)
+    assert np.max(np.abs(want)) > 0.0
+    _view_same(got.at(SLAB_POINTS), want, "2D recovered Ez")
+    error, norm = _squares(slab)
+    # An order-2 field is its own order-2 recovery: the squared error is the
+    # round-off of the projection (indicator measured 6.6e-16 here against 6.3e-16
+    # for a second recovery of the same parts), so the indicators agree in
+    # absolute value only, to VIEW_RTOL.
+    np.testing.assert_allclose(
+        got.error_indicator, np.sqrt(error / norm), rtol=0, atol=VIEW_RTOL
+    )
+
+
+def test_recovered_split_field_of_zero_has_a_zero_indicator(plates):
+    field = plates["half"].e_field(F[0], "d")
+    import dataclasses
+
+    import jax.numpy as jnp
+
+    zero = gfem.SplitField(
+        tuple(
+            dataclasses.replace(p, coefficients=jnp.zeros_like(p.coefficients))
+            for p in field.parts
+        )
+    )
+    assert zero.recovered().error_indicator == 0.0
+
+
+def test_sample_3d_line_of_a_split_field_and_its_recovered_field_are_at(split_3d):
+    x = np.array([-0.311, -0.173, -0.137, 0.137, 0.173, 0.311]) * W
+    y, z = 0.37 * D, 0.61 * L
+    points = np.stack([x, np.full_like(x, y), np.full_like(x, z)], axis=1)
+    for source in (split_3d, split_3d.recovered()):
+        got = gfem.sample(source, x=x, y=y, z=z)
+        want = np.asarray(source.at(points))
+        assert got.quantity == "E"
+        assert not np.isnan(got.values).any()
+        _view_same(got.values, want, f"3D sample of {type(source).__name__}")
+
+
+def test_sample_2d_line_of_a_split_field_and_its_recovered_field_are_at(slab):
+    x = np.array([0.151, 0.263, 0.537, 0.649]) * 1e-6
+    y = 0.137e-6
+    points = np.stack([x, np.full_like(x, y)], axis=1)
+    for source in (slab, slab.recovered()):
+        got = gfem.sample(source, x=x, y=y)
+        _view_same(got.values, source.at(points), f"2D sample {type(source).__name__}")
+        assert not np.isnan(got.values).any()
+
+
+def test_sample_of_a_split_field_is_nan_outside_the_mesh(split_3d):
+    got = gfem.sample(split_3d, x=np.array([0.0, 100.0 * W]), y=0.37 * D, z=0.61 * L)
+    assert np.isnan(got.values[1]).all()
+    assert not np.isnan(got.values[0]).any()
+
+
+def test_plot_field_2d_draws_the_sum_of_the_parts_unfolded_samples(slab):
+    import matplotlib.pyplot as plt
+
+    n = 2 * slab.order
+    samples = [part._sampled(True, n) for part in slab.parts]
+    want = sum(s[2]["Ez_real"] for s in samples)
+    ax = plt.figure().subplots()
+    artist = gfem.plot.field(slab, ax=ax, kind="signed")
+    drawn = np.asarray(artist.get_array())
+    assert drawn.shape == want.shape
+    _view_same(drawn, want, "2D plot.field")
+    plt.close(ax.figure)
+    # a recovered split field draws too, on the same lattice
+    ax = plt.figure().subplots()
+    gfem.plot.field(slab.recovered(), ax=ax, kind="signed")
+    plt.close(ax.figure)
+
+
+def test_plot_field_on_a_3d_split_field_raises_the_3d_field_error(split_3d):
+    with pytest.raises(TypeError, match="2D mesh"):
+        gfem.plot.field(split_3d, component="x")
+
+
+def test_plot_3d_scenes_draw_a_split_field(split_3d):
+    pv = pytest.importorskip("pyvista")
+    plotter = pv.Plotter(off_screen=True, window_size=(64, 64))
+    try:
+        actor = gfem.plot.field3d(split_3d, plotter=plotter, component="x")
+        assert isinstance(actor, pv.Actor)
+        arrows = gfem.plot.arrows3d(split_3d, plotter=plotter, x=-0.173 * W)
+        assert isinstance(arrows, pv.Actor)
+    finally:
+        plotter.close()
+
+
+def test_carried_planes_of_a_split_field_alone_name_the_both_plane(plates):
+    from gfem import _symmetry
+
+    field = plates["quarter"].e_field(F[0], "d")
+    with pytest.raises(NotImplementedError, match='"both" symmetry plane x') as info:
+        _symmetry.refuse_planes(field, "the reader", "later")
+    assert '"both" symmetry plane y' in str(info.value)
+    assert "PMC symmetry plane" not in str(info.value)
+    with pytest.raises(NotImplementedError, match='"both" symmetry plane x'):
+        _symmetry.refuse_split(field, "the reader", "later")
+
+
+def test_carried_planes_of_a_one_part_split_field_are_its_parts_walls(plates):
+    from gfem import _symmetry
+
+    field = plates["half"].e_field(F[0], "d")
+    alone = gfem.SplitField((field.parts[0],))
+    with pytest.raises(NotImplementedError, match="PMC symmetry plane x"):
+        _symmetry.refuse_planes(alone, "the reader", "later")
+    _symmetry.refuse_split(alone, "the reader", "later")  # no split plane: no refusal
+
+
+def test_recorder_refuses_a_split_field_read_at_points(split_3d):
+    from gfem import _objective
+
+    token = _objective._RECORDER.set(object())
+    try:
+        with pytest.raises(NotImplementedError, match=r"SplitField\.at in a recorded"):
+            split_3d.at(PLATE_POINTS)
+    finally:
+        _objective._RECORDER.reset(token)
+    split_3d.at(PLATE_POINTS)  # outside a recording it reads
