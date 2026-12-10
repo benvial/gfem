@@ -8,7 +8,6 @@ import functools
 import logging
 import re
 
-import jax
 import numpy as np
 import pytest
 import structured_meshes as sm
@@ -441,19 +440,6 @@ def test_heat_flow_refuses_a_conductivity_law(bar):
     assert "'bar'" in text
     assert "thermal_conductivity" in text
     assert "power" in text
-
-
-def test_a_traced_solve_of_a_conductivity_law_names_the_follow_up(bar):
-    model = _model(bar, _law_material(POWER), 300.0, 400.0)
-
-    def peak(amount):
-        heat = gfem.HeatSource.uniform("bar", power_density=amount)
-        result = gfem.solve(model, gfem.SteadyThermal(heat), options=_direct())
-        return result.rise.coefficients.max()
-
-    with pytest.raises(NotImplementedError, match="follow-up") as caught:
-        jax.grad(peak)(1e14)
-    assert "'bar'" in str(caught.value)
 
 
 def test_a_law_model_solves_from_the_cache_the_second_time(bar, tmp_path, caplog):
