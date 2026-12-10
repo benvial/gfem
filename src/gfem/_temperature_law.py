@@ -516,6 +516,9 @@ def refuse_em_temperature_laws(model: Any, owner: str) -> None:
     Raises:
         NotImplementedError: Naming the region, the property and a remedy.
     """
+    if not hasattr(model, "_domain_of"):
+        # not a model: the entry's own argument check names the mistake
+        return
     active = model._domain_of("em").active  # noqa: SLF001
     for region in temperature_law_regions(model, "conductivity"):
         if active[model.mesh.elements(region)].any():
