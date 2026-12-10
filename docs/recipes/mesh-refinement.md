@@ -246,8 +246,10 @@ How gfem checks the estimates against known answers:
   keeps its own quadratic walls: mesh curved surfaces finer in your mesher.
 - **Refusals.** `refine_mesh` raises
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
-  adaptive sweep, a port mode, periodic, thermal or sourced problem, a model
-  with a {term}`perfectly matched layer`, and `order=1`. It runs on one
+  adaptive sweep, a port mode, a periodic or thermal problem, an eigenmode
+  with a {term}`perfectly matched layer`, and `order=1`. A layer, incident
+  field or point dipole takes {py:obj}`gfem.FieldEstimator` only; line, surface
+  and polarization sources raise. It runs on one
   process: refine, then solve `ref.model` on ranks
   ({doc}`distributed-solve`).
 

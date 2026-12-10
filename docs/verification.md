@@ -740,8 +740,11 @@ Over the capacitance, S and resonance cases, the quantity estimate was between
 the true error; the higher ratios came from fields with no sharp metal edge
 and from layered cavities. The field estimate was between
 {gfem-effectivity}`field low` and {gfem-effectivity}`field high` times the
-true error. Some objectives are estimated far more pessimistically near their
-target; the recipe's Limits quote those ratios.
+true error, a layer under a plane wave at order 3 up to
+{gfem-effectivity}`plane wave in a layer at order 3 high`; next to a point
+dipole, refinement tracked uniform meshes. Some objectives are estimated far
+more pessimistically near their target; the recipe's Limits quote those
+ratios.
 
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
@@ -765,6 +768,8 @@ target; the recipe's Limits quote those ratios.
 | Lumped port spanning a permeability contrast | Measured band: {gfem-effectivity}`lumped port across a permeability contrast low` to {gfem-effectivity}`lumped port across a permeability contrast high` | {gfem-test}`tests/verification/test_field_estimate.py` | Every change |
 | Metal wedge with a law at $\mathrm{Re}\,\varepsilon = -1.5$ | Measured band: {gfem-effectivity}`plasmonic window low` to {gfem-effectivity}`plasmonic window high` | {gfem-test}`tests/verification/test_field_estimate.py` | Every change |
 | S estimate: lumped port across a permittivity interface, cells stretched 10:1 | Measured band: {gfem-effectivity}`stretched cells at a lumped port across a permittivity contrast low` to {gfem-effectivity}`stretched cells at a lumped port across a permittivity contrast high` × S error | {gfem-test}`tests/verification/test_quantity_estimate.py` | Every change |
+| Field estimate with a perfectly matched layer, a plane wave or a lumped port, and with absorbing faces under a plane wave, and a dipole in a layer, at orders 2 and 3 | Field's error against a solve two orders higher on the same mesh | {gfem-test}`tests/verification/test_open_estimate.py` | Every change |
+| Field estimate of a point dipole outside its source ball; refinement against uniform meshes on one region | Solve two orders higher on the same mesh; uniform meshes | {gfem-test}`tests/verification/test_dipole_estimate.py` | Every change |
 | Stepped line with no known field error; singular benchmark cases | Steady ratio to the $S_{21}$ error; smaller error than uniform splits at equal unknowns | {gfem-test}`tests/verification/test_field_estimate.py` | Every change |
 
 Some references are extrapolated from finer meshes, with their uncertainty

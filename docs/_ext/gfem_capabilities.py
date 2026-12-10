@@ -71,11 +71,19 @@ RAISE_TEST = "tests/verification/test_gradient_matrix_raise_table.py"
 REFUSAL_CASES = "tests/mpi_cases.py"
 ESTIMATE_TEST = "tests/verification/test_quantity_estimate.py"
 FIELD_ESTIMATE_TEST = "tests/verification/test_field_estimate.py"
+OPEN_ESTIMATE_TEST = "tests/verification/test_open_estimate.py"
+DIPOLE_ESTIMATE_TEST = "tests/verification/test_dipole_estimate.py"
 OBJECTIVE_ESTIMATE_TEST = "tests/verification/test_objective_estimate.py"
 #: The estimate test modules, each holding ``EFFECTIVITY_BY_KIND``,
 #: ``OVERESTIMATES`` and ``WITNESSES`` (and optionally
 #: ``ORDER_3_EFFECTIVITY_BY_KIND``, claimed with order 2).
-ESTIMATE_TESTS = (ESTIMATE_TEST, OBJECTIVE_ESTIMATE_TEST, FIELD_ESTIMATE_TEST)
+ESTIMATE_TESTS = (
+    ESTIMATE_TEST,
+    OBJECTIVE_ESTIMATE_TEST,
+    FIELD_ESTIMATE_TEST,
+    OPEN_ESTIMATE_TEST,
+    DIPOLE_ESTIMATE_TEST,
+)
 CAPABILITIES_DOC = "capabilities"
 VERIFICATION_DOC = "verification"  # the matrix's provenance, the effectivity range
 FRONT_DOC = "index"  # the gfem-home layout renders the compact matrix
@@ -1784,9 +1792,10 @@ def load_effectivity(repo: Path) -> dict:
     """The quoted effectivity ranges, from the estimate tests under ``repo``.
 
     Each module of `ESTIMATE_TESTS` holds ``EFFECTIVITY_BY_KIND``,
-    ``OVERESTIMATES`` and ``WITNESSES``; a kind or band name defined in two
-    modules raises. A module's ``ORDER_3_EFFECTIVITY_BY_KIND`` is claimed
-    with order 2, its cases named ``"<case>, order 3"``.
+    ``OVERESTIMATES`` and ``WITNESSES``; a band name defined in two modules
+    raises. A kind's cases may come from several modules, but a case name may
+    not. A module's ``ORDER_3_EFFECTIVITY_BY_KIND`` is claimed with order 2,
+    its cases named ``"<case>, order 3"`` and listed after every order-2 case.
 
     Returns:
         Per emitted kind, as `effectivity_by_kind` returns it; ``quantity``,
@@ -1806,17 +1815,35 @@ def load_effectivity(repo: Path) -> dict:
     bands: dict = {"WITNESSES": {}, "OVERESTIMATES": {}}
     kind_owners: dict = {}
     band_owners: dict = {}
+
+    def add(source: str, cases: dict) -> None:
+        for kind, ranges in cases.items():
+            # several modules may hold cases of one kind; a case name may not
+            # repeat within it
+            _merge(
+                by_kind.setdefault(kind, {}),
+                f"{kind!r} case",
+                ranges,
+                source,
+                kind_owners.setdefault(kind, {}),
+            )
+
     try:
         for source, module in modules.items():
-            cases = {kind: dict(r) for kind, r in module.EFFECTIVITY_BY_KIND.items()}
-            for kind, r in getattr(module, "ORDER_3_EFFECTIVITY_BY_KIND", {}).items():
-                cases.setdefault(kind, {}).update(
-                    {f"{case}, order 3": v for case, v in r.items()}
-                )
-            _merge(by_kind, "estimate kind", cases, source, kind_owners)
+            add(source, {k: dict(r) for k, r in module.EFFECTIVITY_BY_KIND.items()})
             for name, collected in bands.items():
                 values = {k: (source, v) for k, v in getattr(module, name).items()}
                 _merge(collected, name, values, source, band_owners)
+        for source, module in modules.items():
+            add(
+                source,
+                {
+                    kind: {f"{case}, order 3": v for case, v in r.items()}
+                    for kind, r in getattr(
+                        module, "ORDER_3_EFFECTIVITY_BY_KIND", {}
+                    ).items()
+                },
+            )
     except AttributeError as exc:
         raise CapabilitiesError(f"the effectivity ranges are gone: {exc}") from exc
     kinds, emitted = _estimate_kinds()

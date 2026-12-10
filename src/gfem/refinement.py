@@ -109,6 +109,35 @@ class FieldEstimator:
     lossless Drude term at its plasma frequency, without conductivity) the flux
     has no weight, and `refine_mesh` and `error_estimate` raise `ValueError`.
 
+    A point dipole's field is singular at its position and has no finite
+    energy. Under `gfem.ElectricDipole` or `gfem.MagneticDipole` the estimate
+    of a dipole's field is of its error outside the dipole's source ball: the
+    tetrahedra with a vertex in the sphere around the dipole through the
+    farthest vertex of the tetrahedra holding it. In that field's estimate
+    they have indicator zero and are left out of the energy; the other
+    fields of the result (ports, incident fields, other dipoles) are
+    estimated everywhere. A ball holding the whole solve domain leaves
+    nothing to estimate: `refine_mesh` and `error_estimate` raise
+    `ValueError`. `refine_mesh` fixes the ball's tetrahedra on its input
+    mesh and carries them to their children through the bisection, so every
+    cycle measures outside the same region. Its estimates, the returned one
+    included, are thus outside the input mesh's ball: `error_estimate` on the
+    refined model measures outside the refined mesh's own, smaller ball, and
+    gives another value. The error inside the balls is not estimated, but the
+    dipole's load on the cells of a ball limits the field outside it:
+    `refine_mesh` marks a ball whole when the largest indicator of its
+    tetrahedra and of those around it would be marked.
+
+    A perfectly matched layer (`gfem.PML`) on a driven result counts in the
+    estimate with its stretched material: the fluxes are recovered from the
+    stretched curl, and the norm weighs the layer by the moduli
+    :math:`|\Lambda_i|\,\varepsilon_r` of the permittivity and
+    :math:`|\Lambda_i|^{-1}\mu_r^{-1}` of the inverse permeability, with
+    :math:`\Lambda` the stretch tensor at the solve frequency. Under an
+    incident field the tetrahedra of the layer read the scattered field (the
+    one the layer's equations hold) and the others the total field. An
+    eigenmode result on a model with a layer has no field estimate.
+
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
     """
@@ -597,20 +626,24 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             ``keep_fields=True``); a `QuantityEstimator` names a source port
             that was not excited, a mode the result does not hold, the Q of a
             lossless mode, or a cluster with no other mode in the result; a
-            permittivity law is zero at a driven frequency.
+            permittivity law is zero at a driven frequency; a point dipole's
+            source ball covers the solve domain (start from a mesh finer near
+            the dipole).
         MeshRefinementUnsupportedError: The estimator or the result has no
             estimate in this version of gfem (``feature`` names what): an
-            adaptive sweep, a periodic model, a driven result with sources
-            (``feature`` ``"incident field"`` or ``"point dipole"``), a driven
-            or eigenmode result on a model with a `gfem.PML`, another result
-            type, a result
-            solved at order 1, a quantity entry with no verified estimate (an S
-            entry read at a lumped port with no resistance, whose row is
-            undefined; an S entry or a driven objective beside an impedance or
-            absorbing surface, a lumped port across a permeability contrast or
-            a permittivity law at :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a
-            plasmon-bound mode; see `QuantityEstimator`), or an objective
-            reading what it may not.
+            adaptive sweep, a periodic model, a driven result with a line or
+            surface current or a polarization source, or with an incident
+            field or a point dipole under a `QuantityEstimator`, a driven
+            result on a model with a `gfem.PML` under a `QuantityEstimator`,
+            an eigenmode result on a model with a `gfem.PML`, another result
+            type, a result solved at order 1, a quantity entry with no
+            verified estimate (an S entry read at a lumped port with no
+            resistance, whose row is undefined; an S entry or a driven
+            objective beside an impedance or absorbing surface, a lumped port
+            across a permeability contrast or a permittivity law at
+            :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a plasmon-bound
+            mode; see `QuantityEstimator`), or an objective reading what it
+            may not.
         DegenerateModeError: A `QuantityEstimator` names a mode of a
             degenerate cluster, or one within the default
             `SolverOptions.cluster_rtol` of another mode (the message names
@@ -679,7 +712,11 @@ def refine_mesh(
     A driven problem is solved with ``keep_fields=True`` whatever it asks:
     the estimate reads every frequency's field of every excited port, and
     ``result`` keeps them. Its low-frequency floor is checked once, on the
-    returned mesh, not on every cycle.
+    returned mesh, not on every cycle. Under a point dipole every estimate,
+    the returned one included, is outside the input mesh's source ball,
+    carried to the children of its tetrahedra (`FieldEstimator`):
+    `error_estimate` on the returned model measures outside that mesh's own,
+    smaller ball, and gives another value.
 
     Example:
         Refine a capacitance solve to a 1 % field error::
@@ -761,13 +798,17 @@ def refine_mesh(
             mode index at or above ``n_modes``, a cluster of at least
             ``n_modes`` modes (one more is needed to tell it apart), or the Q
             of a lossless mode; a permittivity law is zero at a driven
-            frequency.
+            frequency; a point dipole's source ball covers the solve domain
+            of the input mesh, before any solve (start from a mesh finer near
+            the dipole).
         MeshRefinementUnsupportedError: The problem or the estimator has no
             mesh refinement (``feature`` names what): an adaptive sweep, a port
             mode problem, a periodic model or a Bloch wave vector, a driven
-            problem with sources (``feature`` ``"incident field"`` or
-            ``"point dipole"``), a driven or eigenmode problem on a model with
-            a `gfem.PML` (before any solve),
+            problem with a line or surface current or a polarization source,
+            or with an incident field or a point dipole under a
+            `QuantityEstimator`, a driven problem on a model with a `gfem.PML`
+            under a `QuantityEstimator`, an eigenmode problem on a model with
+            a `gfem.PML` (all before any solve),
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
@@ -924,6 +965,10 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
     tracks = _Tracks(estimators)
     # as the cycles report it: the record's and the row's
     reported = _shaped(list(tolerances), joint)
+    # each point dipole's source ball, fixed on the input mesh (checked
+    # before any solve) and carried to the children of its tetrahedra, so
+    # every mesh is measured outside the same region
+    input_balls = _source_balls(model, problem)
     # opened before the first mesh is solved, whose phases show in it; the
     # number of refinement cycles is not known in advance
     with _progress.task(_progress.MESH_REFINEMENT) as row:
@@ -940,7 +985,9 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
         cycles: list[RefinementCycle] = []
         failure: Exception | None = None
         while True:
-            cache = _recovery_cache()  # this mesh's, dropped before the next solve
+            # this mesh's, dropped before the next solve
+            balls = {name: ball[tet_parents] for name, ball in input_balls.items()}
+            cache = _recovery_cache(balls)
             estimates, modes = _estimates(
                 current,
                 result,
@@ -988,7 +1035,8 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
             if stop is not None:
                 _cycle_settled(len(cycles) - 1, cycle, reported, stop, row=row)
                 break
-            marked = _dorfler(_marking(estimates, tolerances, above), error_fraction)
+            marking = _marking(estimates, tolerances, above)
+            marked = _mark(marking, current, balls, error_fraction)
             cycles[-1] = dataclasses.replace(cycle, marked=int(marked.sum()))
             fine, refinement = bisect(current.mesh, marked)
             if max_tetrahedra is not None and len(fine.tetrahedra) > max_tetrahedra:
@@ -1410,11 +1458,64 @@ def _is_objective(estimator: Any) -> bool:
     return isinstance(estimator, QuantityEstimator) and estimator.objective is not None
 
 
-def _recovery_cache() -> RecoveryCache:
-    """A new `gfem._engine.estimate.RecoveryCache`: one per solved mesh."""
+def _recovery_cache(balls: dict[str, np.ndarray] | None = None) -> RecoveryCache:
+    """A new `gfem._engine.estimate.RecoveryCache`: one per solved mesh.
+
+    ``balls`` are the point dipoles' source-ball tetrahedra it keeps.
+    """
     from gfem._engine import estimate as kernels
 
-    return kernels.RecoveryCache()
+    return kernels.RecoveryCache(balls)
+
+
+def _mark(
+    indicators: np.ndarray,
+    model: Model,
+    balls: dict[str, np.ndarray],
+    error_fraction: float,
+) -> np.ndarray:
+    """Dörfler marking (`_dorfler`), each point dipole's source ball one entry.
+
+    A dipole's own indicators are zero in its ball, yet its load on cells of
+    the ball's size limits the field outside it. Each ball enters the marking
+    once, at the largest indicator over its tetrahedra and its shell (another
+    column's field may hold one in the ball), and is marked whole when that
+    entry is: it is refined at its neighbourhood's pace. One entry, not one
+    per tetrahedron: copies on each of its tetrahedra would weigh the ball by
+    its count of them, a count each refinement of it doubles, and leave the
+    field outside it unrefined.
+    """
+    if not balls:
+        return _dorfler(indicators, error_fraction)
+    from gfem._engine import estimate as kernels
+
+    values = np.asarray(indicators, float)
+    shells = kernels.ball_shells(model.mesh, balls)
+    outside = ~np.logical_or.reduce(list(balls.values()))
+    entries = [values[balls[name] | shells[name]].max() for name in balls]
+    chosen = _dorfler(np.concatenate([values[outside], entries]), error_fraction)
+    count = int(outside.sum())
+    marked = np.zeros(len(values), bool)
+    marked[outside] = chosen[:count]
+    for ball, hit in zip(balls.values(), chosen[count:], strict=True):
+        if hit:
+            marked |= ball
+    return marked
+
+
+def _source_balls(model: Model, problem: Any) -> dict[str, np.ndarray]:
+    """Each point dipole's source-ball tetrahedra of ``problem`` on ``model``.
+
+    Raises:
+        ValueError: A ball covers the solve domain.
+    """
+    from gfem._engine import estimate as kernels
+
+    if not isinstance(problem, Driven):
+        return {}
+    balls = kernels.source_balls(model.mesh, {s.name: s for s in problem.sources})
+    kernels.check_source_balls(model, balls)
+    return balls
 
 
 def _estimator_mode(estimator: Estimator) -> int | None:

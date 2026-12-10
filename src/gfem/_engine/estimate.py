@@ -46,7 +46,7 @@ import functools
 import math
 import operator
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import ngsolve as ngs
 import numpy as np
@@ -65,20 +65,26 @@ from gfem._engine.dispersion import (
 )
 from gfem._engine.domain import em_region, pec_surfaces
 from gfem._engine.fields import fe_space
-from gfem._engine.mesh import EngineMesh
+from gfem._engine.mesh import EngineMesh, cell_domains
 from gfem._engine.runtime import serial_spaces, task_manager
+from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
 from gfem._field import Field
+from gfem._pml import Stretch, field_stretch, layer_tetrahedra
+from gfem._sources import INCIDENT
 from gfem.model import PEC, PMC, Conductor, Model
 from gfem.results import DrivenResult, EigenmodeResult, ElectrostaticResult
 
 if TYPE_CHECKING:
     from gfem._eigen.rule import ParticipationDual
+    from gfem.mesh import Mesh
 
 __all__ = [
     "FluxRecovery",
     "RecoveryCache",
     "Terms",
+    "ball_shells",
     "capacitance",
+    "check_source_balls",
     "combine",
     "driven",
     "eigenmode",
@@ -88,6 +94,8 @@ __all__ = [
     "objective_of_s",
     "omega",
     "s_entry",
+    "source_balls",
+    "source_radius",
 ]
 
 
@@ -257,11 +265,20 @@ class FluxRecovery:
         cracks: bool = False,
         sheets: Sequence[str] = (),
         static: bool = False,
+        stretch: Stretch | None = None,
+        layer_cut: bool = False,
     ) -> None:
         """Build the recovery of an order-``order`` solution on ``model``.
 
         ``cracks`` cuts the spaces along the model's interior PEC sheets,
         ``sheets`` along these surfaces too (where they are interior).
+        ``stretch`` is the perfectly matched layer's stretch of the solve:
+        the fluxes recovered in the layer are the stretched ones the
+        solve's weak form keeps continuous (`_stretched_parts`), and the
+        norm weights the moduli of the stretched tensors
+        (`layer_weights`). ``layer_cut`` cuts the spaces along the layer's
+        inner face too, where an incident field makes the field read in the
+        layer (the scattered one) differ from the one read outside it.
         ``static`` marks an electrostatic solve, whose ``eps`` is the static
         permittivity; a wave solve's real ``eps`` takes a law region's
         eps_inf, read only where no law is present (`_lossy_eps_eff`).
@@ -273,6 +290,16 @@ class FluxRecovery:
         self.dx = quadrature.dx(order, definedon=self.region)
         names = set(pec_surfaces(model)) if cracks else set()
         self._cracks = _sheet_faces(model, self.built, names | set(sheets))
+        self.stretch = stretch
+        self.layer: ngs.CoefficientFunction | None = None
+        if stretch is not None:
+            # a stretch only exists with a layer, so the mask is not None
+            in_layer = np.asarray(layer_tetrahedra(model.mesh, model.pml), bool)
+            self.layer = coefficient(self.built, in_layer.astype(float))
+            if layer_cut:
+                self._cracks |= _layer_faces(
+                    model.mesh, self.built, self.region, in_layer
+                )
         self.natural = _natural_surfaces(model, cracks=cracks, sheets=sheets)
         self._constrained = _exterior_elements(
             self.built, self.region, set(self.natural)
@@ -283,6 +310,11 @@ class FluxRecovery:
         self.mu, self.mu_inverse, self.mu_parts, self.mu_inverse_parts = (
             self._mu_weights()
         )
+        self.value_metric: StretchMetric | None = None
+        self._half: ngs.CoefficientFunction | None = None
+        self._half_inverse: ngs.CoefficientFunction | None = None
+        if stretch is not None:
+            self._stretch_mu(stretch)
         self._p0 = ngs.L2(self.built.mesh, order=0)
 
     def _projection(
@@ -359,6 +391,51 @@ class FluxRecovery:
         """Real per-element values and their inverse as coefficients."""
         inverse = 1.0 / values if values.ndim == 1 else np.linalg.inv(values)
         return coefficient(self.built, values), coefficient(self.built, inverse)
+
+    def _stretch_mu(self, stretch: Stretch) -> None:
+        r"""Put the layer's stretch into the curl terms' coefficients and weights.
+
+        The recovered flux is $\nu' \nabla\times E$ with $\nu'$ the
+        stretched inverse permeability (the curl metric the solve's weak form
+        uses, so the flux whose tangential trace it keeps continuous). Its
+        weights are those of the modulus $|\nu'|$: for a background diagonal
+        in the layer's axes $|\nu'| = |\Lambda|^{-1}|\nu|$ entrywise,
+        and for a tilted one the congruence
+        $|\Lambda|^{-1/2}|\nu||\Lambda|^{-1/2}$ (an equivalent norm).
+        """
+        scale = self.built.scale
+        curl_metric = stretch_metric(stretch, "curl", scale)
+        self.value_metric = stretch_metric(stretch, "value", scale)
+        self._half, self._half_inverse = _modulus_halves(stretch, scale)
+        parts = self.mu_inverse_parts
+        nu = parts[0] if len(parts) == 1 else parts[0] + 1j * parts[1]
+        stretched = curl_metric.compose(nu)
+        self.mu_inverse_parts = [stretched.real, stretched.imag]
+        self.mu = _congruence(self._half, self.mu)
+        self.mu_inverse = _congruence(self._half_inverse, self.mu_inverse)
+
+    def layer_weights(
+        self,
+        flux_weight: ngs.CoefficientFunction,
+        mass_weight: ngs.CoefficientFunction,
+    ) -> tuple[ngs.CoefficientFunction, ngs.CoefficientFunction]:
+        r"""The norm weights of eps_eff's flux and energy, in the layer's norm.
+
+        ``flux_weight`` is $|\varepsilon_\mathrm{eff}|^{-1}$ and
+        ``mass_weight`` $|\varepsilon_\mathrm{eff}|$ of the background
+        (`_modulus_weights`). The stretched moduli are
+        $|\varepsilon'| = |\Lambda|^{1/2}|\varepsilon_\mathrm{eff}|
+        |\Lambda|^{1/2}$, equal to $|\Lambda||\varepsilon_\mathrm{eff}|$
+        entrywise for a background diagonal in the layer's axes (a scalar
+        included) and an equivalent norm for a tilted tensor; the flux weight
+        is its inverse. Unchanged without a layer.
+        """
+        if self._half is None or self._half_inverse is None:
+            return flux_weight, mass_weight
+        return (
+            _congruence(self._half_inverse, flux_weight),
+            _congruence(self._half, mass_weight),
+        )
 
     def recover(self, flux: ngs.CoefficientFunction) -> ngs.GridFunction:
         """The global L2 projection of ``flux`` into ``HDiv(order - 1)``."""
@@ -458,6 +535,70 @@ def _sheet_faces(model: Model, built: EngineMesh, names: set[str]) -> frozenset[
     )
 
 
+def _modulus_halves(
+    stretch: Stretch, scale: float
+) -> tuple[ngs.CoefficientFunction, ngs.CoefficientFunction]:
+    r"""$|\Lambda|^{1/2}$ and $|\Lambda|^{-1/2}$ as diagonal 3x3 coefficients.
+
+    $|\Lambda_x| = |s_y||s_z|/|s_x|$ and so on, with
+    $|s| = \sqrt{1 + \sigma^2}$ real.
+    """
+    # Norm is the real modulus; .imag would fail on an axis with no layer, whose
+    # factor NGSolve folds to a real constant
+    mods = [ngs.Norm(s) for s in stretch_factors(stretch, scale)]
+    sx, sy, sz = mods
+    half = [ngs.sqrt(v) for v in (sy * sz / sx, sx * sz / sy, sx * sy / sz)]
+
+    def diag(v: Sequence[Any]) -> ngs.CoefficientFunction:
+        return ngs.CF((v[0], 0, 0, 0, v[1], 0, 0, 0, v[2]), dims=(3, 3))
+
+    return diag(half), diag([1 / v for v in half])
+
+
+def _congruence(
+    half: ngs.CoefficientFunction, weight: ngs.CoefficientFunction
+) -> ngs.CoefficientFunction:
+    """``half weight half``: a scalar weight becomes a diagonal tensor."""
+    if len(tuple(weight.dims)) == 2:
+        return half * weight * half
+    return weight * (half * half)
+
+
+def _layer_faces(
+    mesh: Mesh, built: EngineMesh, region: ngs.Region, in_layer: np.ndarray
+) -> frozenset[int]:
+    """NGSolve face numbers between a layer tetrahedron and a physical one.
+
+    Found in array form from the tetrahedra's face triples; only the faces of
+    the cut (the layer's inner surface) are then looked up in NGSolve, among
+    the faces of one of their tetrahedra.
+    """
+    tets = np.sort(np.asarray(mesh.tetrahedra), axis=1)
+    _, domain = cell_domains(mesh)
+    inside = np.asarray(region.Mask(), bool)[domain - 1]
+    layer = np.asarray(in_layer, bool)
+    # the four faces of every tetrahedron as sorted node triples; a face of two
+    # tetrahedra is two equal rows, adjacent once the rows are sorted
+    triples = tets[:, [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]].reshape(-1, 3)
+    owner = np.repeat(np.arange(len(tets)), 4)
+    order = np.lexsort(triples.T[::-1])
+    triples, owner = triples[order], owner[order]
+    shared = (triples[1:] == triples[:-1]).all(axis=1)
+    first, second = owner[:-1][shared], owner[1:][shared]
+    cut = inside[first] & inside[second] & (layer[first] != layer[second])
+    cells = np.empty(len(built.cell_order), dtype=np.int64)
+    cells[built.cell_order] = np.arange(len(built.cell_order))  # gfem cell -> NGSolve
+    triangles = triples[:-1][shared][cut]
+    faces = set()
+    for tet, triangle in zip(first[cut], triangles, strict=True):
+        for face in built.mesh[ngs.ElementId(ngs.VOL, int(cells[tet]))].faces:
+            nodes = sorted(built.node_order[v.nr] for v in built.mesh[face].vertices)
+            if nodes == triangle.tolist():
+                faces.add(face.nr)
+                break
+    return frozenset(faces)
+
+
 class RecoveryCache:
     """The recoveries and recovered errors of one mesh's solves.
 
@@ -478,7 +619,13 @@ class RecoveryCache:
     the mesh: it keeps every recovered error alive.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, source_balls: Mapping[str, np.ndarray] | None = None) -> None:
+        #: Source-ball tetrahedra (masks over the mesh's) by dipole name, fixed
+        #: beforehand (refinement carries its input mesh's to their children);
+        #: a dipole not named gets `source_balls` of the mesh estimated.
+        self.source_balls: dict[str, np.ndarray] = {
+            name: np.asarray(ball, bool) for name, ball in (source_balls or {}).items()
+        }
         self._recoveries: dict[tuple, FluxRecovery] = {}
         self._entries: dict[tuple, Any] = {}
         self._held: list[Any] = []
@@ -491,13 +638,35 @@ class RecoveryCache:
         cracks: bool = False,
         sheets: Sequence[str] = (),
         static: bool = False,
+        stretch: Stretch | None = None,
+        layer_cut: bool = False,
     ) -> FluxRecovery:
-        """The `FluxRecovery` of ``model`` at ``order``, built on first use."""
-        key = (id(model), order, cracks, tuple(sorted(sheets)), static)
+        """The `FluxRecovery` of ``model`` at ``order``, built on first use.
+
+        The layer's ``stretch`` enters the key by what the stretched
+        operator depends on (`Stretch.key`: the layer geometry, the
+        reference frequency and the target reflection), and ``layer_cut``
+        as given.
+        """
+        key = (
+            id(model),
+            order,
+            cracks,
+            tuple(sorted(sheets)),
+            static,
+            None if stretch is None else stretch.key,
+            layer_cut,
+        )
         if key not in self._recoveries:
             self._held.append(model)
             self._recoveries[key] = FluxRecovery(
-                model, order, cracks=cracks, sheets=sheets, static=static
+                model,
+                order,
+                cracks=cracks,
+                sheets=sheets,
+                static=static,
+                stretch=stretch,
+                layer_cut=layer_cut,
             )
         return self._recoveries[key]
 
@@ -534,19 +703,50 @@ class RecoveryCache:
         )
 
     def wave_residuals(
-        self, recovery: FluxRecovery, field: Field, k: complex
+        self,
+        recovery: FluxRecovery,
+        field: Field,
+        k: complex,
+        scattered: Field | None = None,
     ) -> tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]]:
         """The recovered errors of a wave field at ``k`` (`_residuals`).
 
         mu^-1 curl E and eps_eff E, each as its real (and imaginary) part;
-        eps_eff at ``k`` in the mesh's length unit.
+        eps_eff at ``k`` in the mesh's length unit. With a ``scattered``
+        field (an incident field's, with a layer) the layer's tetrahedra
+        read it and the others ``field`` (`mixed_view`).
         """
 
         def make() -> Any:
             eps, _ = self.effective_eps(recovery, k)
-            return _residuals(recovery, self.parts(field), eps)
+            values, curls = self.view(recovery, field, scattered)
+            return _residuals(recovery, values, eps, curls)
 
-        return self._memo(("wave", id(recovery), id(field), complex(k)), (field,), make)
+        return self._memo(
+            ("wave", id(recovery), id(field), id(scattered), complex(k)),
+            (field, scattered),
+            make,
+        )
+
+    def view(
+        self, recovery: FluxRecovery, field: Field, scattered: Field | None = None
+    ) -> tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]]:
+        """The field read by the estimate and its curl, as real parts.
+
+        Of ``field``, or with a ``scattered`` field of the layer's
+        tetrahedra's own: ``scattered`` there, ``field`` elsewhere.
+        """
+
+        def make() -> Any:
+            return _mixed_view(
+                recovery,
+                self.parts(field),
+                None if scattered is None else self.parts(scattered),
+            )
+
+        return self._memo(
+            ("view", id(recovery), id(field), id(scattered)), (field, scattered), make
+        )
 
     def potential_residual(
         self, recovery: FluxRecovery, field: Field
@@ -687,14 +887,40 @@ def driven(
     """Normalized squared indicators of each kept field, grouped by frequency.
 
     One group per frequency, holding one field per excited port, estimated
-    one at a time.
+    one at a time. A point dipole's field is estimated outside its source
+    ball (``cache.source_balls``, else `source_balls`); every other field
+    over the whole solve domain.
+
+    Raises:
+        ValueError: A dipole's source ball covers the solve domain
+            (`check_source_balls`).
     """
     cache = cache or RecoveryCache()
     groups: dict[float, list[np.ndarray]] = {}
+    unfixed = {n: s for n, s in result.sources.items() if n not in cache.source_balls}
+    balls = {**source_balls(model.mesh, unfixed), **cache.source_balls}
+    check_source_balls(model, balls)
     with task_manager(threads):
-        for (frequency, _), field in zip(result.kept, result.e_fields, strict=True):
-            recovery = cache.recovery(model, field.order, cracks=True)
-            groups.setdefault(frequency, []).append(_wave(recovery, field, cache))
+        for (frequency, label), field in zip(result.kept, result.e_fields, strict=True):
+            stretch = field_stretch(model, field) if model.pml is not None else None
+            # an incident field with a layer: the layer's equations hold the
+            # scattered field, the others the total one, and the two differ
+            # across the layer's inner face
+            scattered = None
+            if stretch is not None and isinstance(result.sources.get(label), INCIDENT):
+                scattered = result.e_field(frequency, label, part="scattered")
+            recovery = cache.recovery(
+                model,
+                field.order,
+                cracks=True,
+                stretch=stretch,
+                layer_cut=scattered is not None,
+            )
+            # a dipole's column is measured outside its own ball only: the
+            # other columns' fields are regular there
+            groups.setdefault(frequency, []).append(
+                _wave(recovery, field, cache, scattered, balls.get(label))
+            )
     return list(groups.values())
 
 
@@ -713,7 +939,13 @@ def eigenmode(
         return [[_wave(recovery, field, cache)] for field in fields]
 
 
-def _wave(recovery: FluxRecovery, field: Field, cache: RecoveryCache) -> np.ndarray:
+def _wave(
+    recovery: FluxRecovery,
+    field: Field,
+    cache: RecoveryCache,
+    scattered: Field | None = None,
+    balls: np.ndarray | None = None,
+) -> np.ndarray:
     """eta_K^2 / energy of one time-harmonic electric field.
 
     eta_K^2 = || R(mu^-1 curl E) - mu^-1 curl E ||^2_{|mu|,K}
@@ -726,6 +958,16 @@ def _wave(recovery: FluxRecovery, field: Field, cache: RecoveryCache) -> np.ndar
     domain. A complex mu_r enters mu^-1 curl E whole and the norms through
     its modulus (`FluxRecovery`). Without loss eps_eff = eps_r,
     |mu| = mu, and this is the lossless estimate.
+
+    With a layer (``recovery.stretch``) eps_eff and mu^-1 are the stretched
+    tensors of the solve in the layer, and the weights their moduli
+    (`FluxRecovery.layer_weights`). With ``scattered`` (an incident field
+    and a layer) the layer's tetrahedra read that field and the others
+    ``field``.
+
+    ``balls`` flags the tetrahedra of the source ball of the point dipole
+    whose field this is (`source_balls`): their indicators are zero and they
+    are left out of the energy. The recovery itself is global.
     """
     built = recovery.built
     k = complex(np.asarray(field.omega)) / scipy.constants.c * built.scale
@@ -737,19 +979,116 @@ def _wave(recovery: FluxRecovery, field: Field, cache: RecoveryCache) -> np.ndar
         flux_weight, mass_weight = (
             coefficient(built, w) for w in _modulus_weights(values)
         )
-    parts = cache.parts(field)
-    curls, fluxes = cache.wave_residuals(recovery, field, k)
+    flux_weight, mass_weight = recovery.layer_weights(flux_weight, mass_weight)
+    parts, view_curls = cache.view(recovery, field, scattered)
+    curls, fluxes = cache.wave_residuals(recovery, field, k, scattered)
     eta2 = np.zeros(len(recovery.model.mesh.tetrahedra))
     energy = 0.0
-    for gf, rc, rf in zip(parts, curls, fluxes, strict=True):
-        curl = ngs.curl(gf)
+    for gf, curl, rc, rf in zip(parts, view_curls, curls, fluxes, strict=True):
         eta2 += recovery.element_integrals(
             rc * (recovery.mu * rc)
         ) + k2 * recovery.element_integrals(rf * (flux_weight * rf))
-        energy += recovery.element_integrals(
+        density = recovery.element_integrals(
             curl * (recovery.mu_inverse * curl) + k2 * (gf * (mass_weight * gf))
-        ).sum()
+        )
+        energy += (density if balls is None else density[~balls]).sum()
+    if balls is not None:
+        eta2[balls] = 0.0
     return eta2 / energy
+
+
+#: A tetrahedron with a vertex within this relative slack of a source ball's
+#: radius is in the ball: the vertices' coordinates carry round-off of order
+#: 1e-16 relative to the mesh extent, far under it, and a vertex that is on the
+#: sphere by construction (the radius is itself a vertex distance) must count.
+_BALL_SLACK = 1e-9
+
+
+def source_radius(mesh: Mesh, position: Sequence[float]) -> float:
+    """The source-ball radius (m) of a point on ``mesh``.
+
+    The largest distance from ``position`` to a vertex of the tetrahedra
+    holding it (to `probe.ON_FACE`, barycentric): a point on a face, an edge
+    or a vertex lies in several, and all count.
+    """
+    from gfem._engine.probe import ON_FACE, _barycentric
+
+    nodes = np.asarray(mesh.nodes, float)
+    tets = np.asarray(mesh.tetrahedra)
+    point = np.asarray(position, float)
+    bary = _barycentric(nodes, tets, np.broadcast_to(point, (len(tets), 3)))
+    held = tets[bary.min(axis=1) >= -ON_FACE]
+    if not len(held):
+        raise ValueError(f"Point {tuple(point)} m is outside the mesh.")
+    return float(np.linalg.norm(nodes[held] - point, axis=-1).max())
+
+
+def source_balls(
+    mesh: Mesh,
+    sources: Mapping[str, Any],
+    radii: Mapping[str, float] | None = None,
+) -> dict[str, np.ndarray]:
+    """Each point dipole's source-ball tetrahedra, by name, in source order.
+
+    A tetrahedron is in the ball of radius ``radii[name]`` (`source_radius`
+    when the name is not in ``radii``) around a dipole when one of its
+    vertices lies within that radius, to `_BALL_SLACK`. Sources that are not
+    point dipoles have none.
+    """
+    from gfem._sources import DIPOLES
+
+    nodes = np.asarray(mesh.nodes, float)
+    tets = np.asarray(mesh.tetrahedra)
+    balls = {}
+    for name, source in sources.items():
+        if not isinstance(source, DIPOLES):
+            continue
+        rho = (radii or {}).get(name)
+        if rho is None:
+            rho = source_radius(mesh, source.position)
+        distance = np.linalg.norm(nodes - np.asarray(source.position, float), axis=1)
+        balls[name] = (distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1)
+    return balls
+
+
+def ball_shells(mesh: Mesh, balls: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Each source ball's shell, as a tetrahedron mask, by dipole name.
+
+    The shell of a ball (a mask of `source_balls`) is the tetrahedra outside
+    every ball sharing a vertex with it. Refinement marks a ball by its own
+    and its shell's indicators: its dipole's are zero in it, yet the dipole's
+    load on cells of the ball's size limits the field outside it.
+    """
+    if not balls:
+        return {}
+    tets = np.asarray(mesh.tetrahedra)
+    outside = ~np.logical_or.reduce(list(balls.values()))
+    shells = {}
+    for name, ball in balls.items():
+        touched = np.zeros(len(mesh.nodes), bool)
+        touched[tets[ball]] = True
+        shells[name] = outside & touched[tets].any(axis=1)
+    return shells
+
+
+def check_source_balls(model: Model, balls: Mapping[str, np.ndarray]) -> None:
+    """Raise when a dipole's source ball leaves no tetrahedron to measure on.
+
+    Its field is estimated outside the ball, relative to its energy there:
+    a ball holding every tetrahedron of the solve domain leaves both zero.
+
+    Raises:
+        ValueError: A ball covers the solve domain; the message names the
+            dipole.
+    """
+    active = np.asarray(model._domain.active, bool)  # noqa: SLF001
+    for name, ball in balls.items():
+        if not (active & ~ball).any():
+            raise ValueError(
+                f"The source ball of the point dipole {name!r} covers the "
+                "whole solve domain: no tetrahedron is left outside it to "
+                "estimate its field on. Start from a mesh finer near the dipole."
+            )
 
 
 def _modulus_weights(eps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1995,17 +2334,62 @@ def q(
 def _effective_eps(
     recovery: FluxRecovery, k: complex
 ) -> tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]]:
-    """eps_eff and its inverse at ``k``, each as its real (and imaginary) part.
+    r"""eps_eff and its inverse at ``k``, each as its real (and imaginary) part.
 
     eps_eff = eps_r (1 - i tan_delta) - i eta0 sigma scale / k per
     tetrahedron, a scalar or a 3x3 tensor; real (``recovery.eps``) on a
-    lossless model.
+    lossless model. With a layer, eps_eff is the stretched
+    $\varepsilon' = w J^{-1} \varepsilon_\mathrm{eff} J^{-1}$ (always as two
+    parts) and its inverse is not given: the quantity kernels, which read
+    it, refuse a layer.
     """
     eps = _lossy_eps_eff(recovery, k)
+    if recovery.value_metric is not None:
+        return _stretched_eps(recovery, eps), []
     if eps is None:
         return [recovery.eps], [recovery.eps_inverse]
     inverse = 1.0 / eps if eps.ndim == 1 else np.linalg.inv(eps)
     return _split(recovery.built, eps), _split(recovery.built, inverse)
+
+
+def _stretched_eps(
+    recovery: FluxRecovery, eps: np.ndarray | None
+) -> list[ngs.CoefficientFunction]:
+    """The layer's stretched eps_eff (``None``: real ``recovery.eps``), two parts."""
+    metric = cast("StretchMetric", recovery.value_metric)
+    if eps is None:
+        background = recovery.eps
+    else:
+        re, im = _split(recovery.built, eps)
+        background = re + 1j * im
+    stretched = metric.compose(background)
+    return [stretched.real, stretched.imag]
+
+
+def _mixed_view(
+    recovery: FluxRecovery,
+    total: Sequence[ngs.GridFunction],
+    scattered: Sequence[ngs.GridFunction] | None,
+) -> tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]]:
+    """The parts of a field and their curls; with ``scattered``, the layer reads it.
+
+    An incident field makes the field the layer's equations hold the
+    scattered one, and the total one outside it, so the layer's
+    tetrahedra take ``scattered`` and the others ``total``. The two differ
+    by the incident field across the layer's inner face, where the recovery
+    spaces are cut.
+    """
+    if scattered is None or recovery.layer is None:
+        return list(total), [ngs.curl(gf) for gf in total]
+    inside = recovery.layer
+    values = [
+        inside * s + (1 - inside) * t for s, t in zip(scattered, total, strict=True)
+    ]
+    curls = [
+        inside * ngs.curl(s) + (1 - inside) * ngs.curl(t)
+        for s, t in zip(scattered, total, strict=True)
+    ]
+    return values, curls
 
 
 def _lossy_eps_eff(recovery: FluxRecovery, k: complex) -> np.ndarray | None:
@@ -2105,15 +2489,19 @@ def _parts(field: Field) -> list[ngs.GridFunction]:
 
 def _residuals(
     recovery: FluxRecovery,
-    parts: Sequence[ngs.GridFunction],
+    parts: Sequence[ngs.CoefficientFunction],
     eps: Sequence[ngs.CoefficientFunction],
+    curls: Sequence[ngs.CoefficientFunction] | None = None,
 ) -> tuple[list[ngs.CoefficientFunction], list[ngs.CoefficientFunction]]:
     """The recovered errors of mu^-1 curl E and of eps E, as real parts.
 
-    ``parts`` is the field's view (`_parts`). ``eps`` is real, or complex as
-    its real and imaginary parts (`_effective_eps`).
+    ``parts`` is the field's view (`_parts`) and ``curls`` its curl (by
+    default of ``parts``, which are then grid functions). ``eps`` is real, or
+    complex as its real and imaginary parts (`_effective_eps`).
     """
-    curl = recovery.curl_residuals([ngs.curl(gf) for gf in parts])
+    if curls is None:
+        curls = [ngs.curl(gf) for gf in parts]
+    curl = recovery.curl_residuals(list(curls))
     flux = [recovery.flux_residual(v) for v in _times(eps, parts)]
     return curl, flux
 

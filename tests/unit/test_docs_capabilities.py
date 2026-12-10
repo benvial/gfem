@@ -760,6 +760,15 @@ def objective_estimate_test():
     return caps._import(REPO / caps.OBJECTIVE_ESTIMATE_TEST)
 
 
+@pytest.fixture(scope="module")
+def open_estimate_tests():
+    """The layer, incident-field and dipole estimate tests (cases of ``field``)."""
+    return tuple(
+        caps._import(REPO / path)
+        for path in (caps.OPEN_ESTIMATE_TEST, caps.DIPOLE_ESTIMATE_TEST)
+    )
+
+
 def _cases(*modules, kind):
     """The case names of ``kind`` over ``modules``, order 3 after order 2."""
     names = []
@@ -780,17 +789,25 @@ def _span(module, kind):
 
 
 def test_each_emitted_kind_is_quoted_as_its_cases_span(
-    derived, estimate_test, objective_estimate_test, field_estimate_test
+    derived,
+    estimate_test,
+    objective_estimate_test,
+    field_estimate_test,
+    open_estimate_tests,
 ):
     from gfem.refinement import EMITTED_KINDS
 
-    modules = (estimate_test, objective_estimate_test, field_estimate_test)
+    modules = (
+        estimate_test,
+        objective_estimate_test,
+        field_estimate_test,
+        *open_estimate_tests,
+    )
     for kind in EMITTED_KINDS:
-        module = next(m for m in modules if kind in m.EFFECTIVITY_BY_KIND)
-        low, high = _span(module, kind)
+        spans = [_span(m, kind) for m in modules if kind in m.EFFECTIVITY_BY_KIND]
         assert derived["effectivity"][kind] == {
-            "low": f"{low:g}",
-            "high": f"{high:g}",
+            "low": f"{min(s[0] for s in spans):g}",
+            "high": f"{max(s[1] for s in spans):g}",
             "cases": _cases(*modules, kind=kind),
         }
 
@@ -806,16 +823,25 @@ def test_the_quoted_quantity_effectivity_spans_the_entry_kinds(derived, estimate
     ]
 
 
-def test_the_quoted_field_effectivity_spans_both_orders_of_the_field_test(
-    derived, field_estimate_test
+def test_the_quoted_field_effectivity_spans_both_orders_of_the_field_tests(
+    derived, field_estimate_test, open_estimate_tests
 ):
     # The field estimator is claimed at orders 2 and 3: the quoted range
-    # covers both dicts, the order-3 cases named as such.
+    # covers both dicts of every module, the order-3 cases named as such and
+    # after every order-2 case.
     quoted = derived["effectivity"]["field"]
     assert (quoted["low"], quoted["high"]) == ("0.9", "2")
-    order_2 = list(field_estimate_test.EFFECTIVITY_BY_KIND["field"])
-    order_3 = list(field_estimate_test.ORDER_3_EFFECTIVITY_BY_KIND["field"])
+    modules = (field_estimate_test, *open_estimate_tests)
+    order_2 = [c for m in modules for c in m.EFFECTIVITY_BY_KIND["field"]]
+    order_3 = [c for m in modules for c in m.ORDER_3_EFFECTIVITY_BY_KIND["field"]]
     assert quoted["cases"] == order_2 + [f"{c}, order 3" for c in order_3]
+
+    # The order-3 layer case reaches 2.1, above the field range: quoted on its
+    # own, the range not widened.
+    assert derived["effectivity"]["plane wave in a layer at order 3"] == {
+        "low": "0.9",
+        "high": "2.1",
+    }
 
 
 def test_the_loss_jump_witness_is_the_field_tests_measured_band(derived):
