@@ -59,7 +59,8 @@ A {term}`distributed solve` runs these, with their gradients:
   sheets, anisotropic materials and `MaterialField`, with gradients, also
   under `jax.jit` and `jax.vmap`;
 - the solvers `auto` (`bddc_gmres` for driven and electrostatic, `direct` for
-  eigenmode), `direct`, `petsc` and `bddc_gmres` (order 2 and above);
+  eigenmode), `direct`, `petsc`, `bddc_gmres` (order 2 and above) and, when you name it,
+  `pmg_gmres` (order 1 to 4, models without a periodic pair);
 - the collective calls `gfem.power_flow`, `gfem.cross_sections`,
   `gfem.far_field`, `gfem.beam_coupling`, `gfem.region_mean`,
   `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`,

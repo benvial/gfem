@@ -37,13 +37,27 @@ The default `linear_solver="auto"` leaves `"direct"` when its estimate, about
 the `"gfem.solver"` logger. Two iterative solvers take over:
 
 - **`"pmg_gmres"`** for a driven problem in 3D at order 1 to 4, in one
-  process, periodic pairs, Bloch wave vectors and Floquet ports included.
+  process, periodic pairs, Bloch wave vectors and Floquet ports included, and
+  across MPI ranks on models without a periodic pair, when you name it.
 - **`"bddc_gmres"`** across MPI ranks, on periodic and Bloch models, and for
   electrostatic, thermal and DC conduction problems.
 
 Pick `"pmg_gmres"` for a model several wavelengths across. Its iteration count
 stays near 10 as the model grows, where `"bddc_gmres"`'s grows with the size
 in wavelengths.
+
+## Across MPI ranks
+
+`"pmg_gmres"` runs across MPI ranks when you set it; `"auto"` still picks
+`"bddc_gmres"` there (or `"direct"` with a perfectly matched layer). The mesh
+gives rank 0 no cells, so `N` ranks hold `N - 1` parts. The V-cycle is the one
+of a single process, and the iteration count stays within 2 of it at order 2
+and within 3 at order 3. The rank interface and one layer of cells on each side
+of it are solved exactly, so the direct set grows with the number of parts,
+and shrinks as a share of the unknowns as each part grows. Its direct level
+runs on MUMPS across ranks with the MPI PETSc stack, and on rank 0 without it;
+S and the iterations do not depend on the route. Periodic, Bloch and Floquet
+models keep `"bddc_gmres"` across ranks for now.
 
 ## How much memory it needs
 
@@ -116,7 +130,7 @@ How gfem itself is checked: {doc}`../verification`.
   is built, because there its factors take as much memory as the direct
   solver's and their setup is slower. At order 1 the solver is the direct solver
   plus a few GMRES steps, and `"auto"` never picks it there.
-- **One process**: across MPI ranks use `"bddc_gmres"`.
+- **MPI ranks**: periodic, Bloch and Floquet models use `"bddc_gmres"`; `"auto"` picks it across ranks.
 - **A Bloch wave vector costs memory**: its smoother holds dense block inverses
   and its direct level is an LU, so `"auto"` weighs 1.5 times the per-unknown
   bytes and twice the direct-set bytes.

@@ -290,8 +290,10 @@ class SolverOptions:
             the size. At order 2 it needs about a quarter of the direct
             solver's memory, and it is faster than the direct solver from a
             few million unknowns on. It solves driven problems at orders 1 to 4
-            on one process, periodic, Bloch and Floquet ones included; a
-            GPU and MPI ranks raise, and so do orders 5 to 12. At order 1 it
+            periodic, Bloch and Floquet ones included on one process, and
+            across MPI ranks on models without a periodic pair when named
+            (``"auto"`` keeps ``"bddc_gmres"`` there); a GPU raises, and so
+            do orders 5 to 12. At order 1 it
             is the direct level alone (the direct solver and a few GMRES
             steps), which ``"auto"`` never picks. Its iterations follow the
             mesh's cells per wavelength in the material, not the order: refine
