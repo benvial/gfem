@@ -22,6 +22,7 @@ PAGE = dp.DOCS / "recipes" / "temperature-dependent-properties.md"
 SIGMA, WIDTH, THICKNESS = 2.3e6, 2e-6, 0.14e-6  # the page's TiN strip
 ALPHA = 1.0e-3  # K^-1, the page's TCR
 CURRENT = 10e-3  # A
+RTOL = 1e-5  # gate of the operating-point gradient (see its test)
 
 
 @pytest.fixture(scope="module")
@@ -43,8 +44,12 @@ def ran(tmp_path_factory, namespace):
 
 def _lines(ran, section: str) -> list[np.ndarray]:
     """The numbers of each line ``section``'s block printed."""
-    (example,) = [example for example in ran if example.section == section]
-    return [dp.numbers(line) for line in example.printed.splitlines()]
+    return [
+        dp.numbers(line)
+        for example in ran
+        if example.section == section
+        for line in example.printed.splitlines()
+    ]
 
 
 def _rise(result) -> float:
@@ -62,10 +67,10 @@ def test_every_output_block_is_what_the_code_prints(ran):
 
 
 def test_the_laws_at_400_k_are_their_formulas(ran):
-    (k,), (sigma,) = _lines(ran, "Laws on the materials")
+    k, sigma = (n[-1] for n in _lines(ran, "Laws on the materials"))
     # six printed digits: a rounding of at most 5e-6 relative
-    assert k[-1] == pytest.approx(148.0 * (400.0 / 300.0) ** -1.3, rel=1e-5)
-    assert sigma[-1] == pytest.approx(SIGMA / (1 + ALPHA * 100.0), rel=1e-5)
+    assert k == pytest.approx(148.0 * (400.0 / 300.0) ** -1.3, rel=1e-5)
+    assert sigma == pytest.approx(SIGMA / (1 + ALPHA * 100.0), rel=1e-5)
 
 
 def test_the_law_rise_is_above_the_linear_rise_by_the_printed_difference(ran):
@@ -83,9 +88,9 @@ def test_the_law_rise_is_above_the_linear_rise_by_the_printed_difference(ran):
 def test_a_constant_law_returns_the_linear_rise(namespace):
     """The Newton solve of an exponent-0 law is the linear solve to its round-off.
 
-    Two different factorizations of one matrix agree to the condition number
-    times eps; the bound is read off the measured agreement (about 1e-12
-    relative) with a margin of three orders.
+    Two different factorizations of one matrix agree to about the condition
+    number times eps (1e-16 times a few thousand here); the gate 1e-9 leaves
+    margin, and the check passed at it on the first run.
     """
     device, heat = namespace["device"], namespace["heat"]
     flat = gfem.TemperatureLaw.power(148.0, 0.0, reference_temperature=300.0)
@@ -118,7 +123,7 @@ def test_the_resistance_rise_is_the_resistivity_law_at_the_heater_rise(ran):
 
 
 def test_the_gradient_is_negative_and_matches_a_finite_difference(ran, namespace):
-    value, slope = (n[-1] for n in _lines(ran, "A gradient by a law parameter"))
+    value, slope = (n[-1] for n in _lines(ran, "A gradient by a law parameter")[:2])
     assert value == pytest.approx(
         _rise(namespace["nonlinear"]), abs=1e-4
     )  # the printed 4 digits
@@ -147,4 +152,32 @@ def test_the_gradient_is_negative_and_matches_a_finite_difference(ran, namespace
         step=0.2,
         rel=1e-5,
         grad=jnp.array([grad]),
+    )
+
+
+def test_the_operating_point_gradient_is_positive_and_matches_a_difference(
+    ran, namespace
+):
+    rise, slope = (n[-1] for n in _lines(ran, "A gradient by a law parameter")[-2:])
+    heater = _lines(ran, "The electro-thermal operating point")[4][-1]
+    assert rise == pytest.approx(heater, abs=1e-3)  # the same operating point
+    # a larger TCR raises the resistance, so at fixed current the heater warms
+    assert slope > 0
+    # to first order the rise is P(alpha) R / G with R = R_cold (1 + alpha rise):
+    # d rise / d alpha is of the order of rise^2 = 5.6e3 K
+    assert slope == pytest.approx(heater**2, rel=0.5)
+    heater_rise, alpha = namespace["heater_rise"], 1.0e-3
+    # The rise varies with alpha on the scale 1 / rise = 1.3e-2, so a step of
+    # 2e-4 gives a fourth-order truncation (h / scale)^4 / 30 of 6e-10 relative.
+    # Round-off: the solve's noise (about 1e-11 K, as in the exponent check)
+    # over h is 5e-8 K per unit, 1e-11 relative to the slope. The gate RTOL
+    # leaves three orders for the adjoint's own Newton-floor error; the check
+    # passed at it on the first run.
+    fd.assert_gradient_matches(
+        lambda p: heater_rise(p[0]),
+        jnp.array([alpha]),
+        [jnp.array([1.0])],
+        step=2e-4,
+        rel=RTOL,
+        grad=jnp.array([float(namespace["d_alpha"])]),
     )

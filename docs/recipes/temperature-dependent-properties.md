@@ -151,6 +151,31 @@ d(rise) / d(exponent) = -1.020e-03 K
 
 A more negative exponent lowers $k$ above 300 K, so the core warms: the slope is negative. The gradient is the adjoint of the converged Newton Jacobian, one linear solve whatever the number of parameters. Gradients of {py:obj}`gfem.SteadyThermal` by the heat source, the boundaries and the `MaterialField` conductivities work the same way ({doc}`thermal-gradient`).
 
+The operating point differentiates the same way. The derivative of the heater's mean rise at 10 mA with respect to the TCR $\alpha$ of the TiN law:
+
+```python
+def heater_rise(alpha):
+    law = gfem.TemperatureLaw.reciprocal_linear(
+        2.3e6, alpha, reference_temperature=300.0
+    )
+    point = gfem.solve(device(silicon_law, law), drive)
+    return gfem.region_mean(point.rise, "heater")
+
+
+rise, d_alpha = jax.value_and_grad(heater_rise)(1.0e-3)
+print(f"heater rise {float(rise):.3f} K")
+print(f"d(rise) / d(alpha) = {float(d_alpha):.1f} K per unit of alpha")
+```
+
+
+```text
+heater rise 74.525 K
+d(rise) / d(alpha) = 5552.8 K per unit of alpha
+```
+
+
+A larger TCR raises the resistance, so the same current dissipates more and the heater warms: the slope is positive. Drives, law parameters, constant conductivities, `heat=` sources and boundary values are inputs; node coordinates raise.
+
 ## Check your results
 
 - **Constant limit.** A law with exponent 0 gives the rise of the constant material.
@@ -162,7 +187,7 @@ A more negative exponent lowers $k$ above 300 K, so the core warms: the slope is
 - **Steady and electro-thermal solves only.** {py:obj}`gfem.TransientThermal` and {py:obj}`gfem.heat_flow` refuse a material with a law; give them a constant. A driven electromagnetic solve refuses a conductivity law too.
 - **Direct solver only.** The Newton Jacobian is not symmetric, so `linear_solver` is `"auto"` or `"direct"`.
 - **Scalar conductivities.** A law is isotropic and real; an anisotropic or complex conductivity takes a constant.
-- **Gradients** reach the law parameters, the sources and the constant material fields. Node-coordinate (shape) gradients through a law raise. This version gives no gradients through {py:obj}`gfem.ElectroThermal`.
+- **Gradients** reach the law parameters, the drive, the sources and the constant material fields. Node-coordinate (shape) gradients through a law raise.
 - **Runaway.** A current or power drive on a resistance that grows with $T$ has no steady state past a critical drive: the heat grows faster than the conduction removes it. The solve raises {py:obj}`gfem.errors.ThermalConvergenceError`, naming the drive and the highest temperature reached. A voltage drive of the same power converges.
 
 ## Next

@@ -23,7 +23,7 @@ feature also runs in 2D.
 | {py:obj}`gfem.SteadyThermal` | Temperature under heat sources | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
 | {py:obj}`gfem.TransientThermal` | Temperature traces over time | Cross-section | Yes | Matrix | {doc}`recipes/thermal-step-response` |
 | {py:obj}`gfem.DCConduction` | Conductance and Joule heat | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
-| {py:obj}`gfem.ElectroThermal` | Potential, temperature, terminal voltages and currents with conductivities that follow the temperature | Cross-section | Yes | No | {doc}`recipes/temperature-dependent-properties` |
+| {py:obj}`gfem.ElectroThermal` | Potential, temperature, terminal voltages and currents with conductivities that follow the temperature | Cross-section | Yes | Matrix; node gradients raise | {doc}`recipes/temperature-dependent-properties` |
 | {py:obj}`gfem.Piezoelectric` | Admittance per length, clamped capacitance | Yes | No | Matrix | {doc}`recipes/piezoelectric-admittance` |
 | {py:class}`gfem.MechanicalEigenmode` | Complex frequency, Q, group velocity at an {term}`axial wavenumber` (2D) | Yes | Yes | `omega` and fields | {doc}`recipes/mechanical-modes` |
 
