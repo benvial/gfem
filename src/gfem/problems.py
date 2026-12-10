@@ -566,8 +566,9 @@ class ElectroThermal:
             scalar, or ``heat`` is not a heat source or a sequence of them.
         ValueError: No terminal, or a surface in two terminals or in a
             terminal and the ground; not exactly one drive; a drive that
-            does not fit the terminals; a negative power; a current drive
-            without a ground.
+            does not fit the terminals; a negative or zero power or power per
+            length (use `gfem.SteadyThermal` for an unheated device); a
+            current drive without a ground.
         KeyError: A drive mapping names an unknown terminal.
 
     `gfem.solve` raises ValueError when no volume conducts, a terminal or
@@ -634,6 +635,12 @@ class ElectroThermal:
                 )
             total = _check_finite(value, f"ElectroThermal {name}")
             _check_non_negative(total, f"ElectroThermal: {name}")
+            if not is_traced(total) and float(total) == 0.0:
+                raise ValueError(
+                    f"ElectroThermal: {name}= must be > 0, got 0: a drive that "
+                    "sets no voltage has no state to solve for. Use "
+                    "gfem.SteadyThermal for an unheated device."
+                )
             drives[name] = total
         object.__setattr__(self, "terminals", tuple(items))
         object.__setattr__(self, "ground", ground)

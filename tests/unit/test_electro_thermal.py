@@ -392,3 +392,24 @@ def test_heat_flow_refuses_an_inexact_joule_balance(bar, case):
         gfem.heat_flow(got, ("bottom", "top"), model=model)
     assert "power" in str(err.value)
     assert ("conductivity" if case == "law" else "order 2") in str(err.value)
+
+
+# --- zero drives -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("drive", ["power", "power_per_length"])
+def test_a_zero_power_drive_is_refused_at_construction(drive):
+    with pytest.raises(ValueError, match=r"must be > 0.*SteadyThermal"):
+        gfem.ElectroThermal(TERMINALS, "top", **{drive: 0.0})
+
+
+@pytest.mark.parametrize("drive", ["voltage", "current"])
+def test_a_zero_voltage_or_current_drive_gives_the_unheated_state(bar, drive):
+    # both solve (the potential is zero, so is the Joule heat): no refusal
+    model = _model(bar)
+    got = gfem.solve(
+        model, gfem.ElectroThermal(TERMINALS, "top", **{drive: 0.0}), options=DIRECT
+    )
+    assert float(got.power) == 0.0
+    # the bar sits at its 300 K ends; the rise is zero to the Newton floor
+    assert float(np.abs(np.asarray(got.rise.coefficients)).max()) <= 64 * EPS * T0
