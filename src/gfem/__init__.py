@@ -28,6 +28,7 @@ from gfem._materials import (  # noqa: E402
     DjordjevicSarkar,
     Drude,
     Lorentz,
+    PermeabilityLaw,
     PermittivityLaw,
 )
 from gfem._raman_spectrum import RamanSpectrum  # noqa: E402
@@ -113,6 +114,7 @@ from gfem.measurements import (  # noqa: E402
     Multipoles,
     OpticalForce,
     beam_coupling,
+    bulk_power,
     characteristic_impedance,
     cross_sections,
     current_moments,
@@ -362,6 +364,7 @@ __all__ = [
     "OptomechanicalOverlap",
     "PassivityEnforcementError",
     "Periodic",
+    "PermeabilityLaw",
     "PermittivityFit",
     "PermittivityFitWarning",
     "PermittivityLaw",
@@ -430,6 +433,7 @@ __all__ = [
     "band_diagram",
     "beam_coupling",
     "brillouin_gain",
+    "bulk_power",
     "cascade",
     "characteristic_impedance",
     "conventions",
