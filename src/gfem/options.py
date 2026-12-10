@@ -289,7 +289,7 @@ class SolverOptions:
             model grows in wavelengths, where ``"bddc_gmres"``'s grow with
             the size. At order 2 it needs about a quarter of the direct
             solver's memory, and it is faster than the direct solver from a
-            few million unknowns on. It solves driven problems at orders 1 to 4
+            few million unknowns on. It solves driven problems at orders 1 to 4,
             periodic, Bloch and Floquet ones included on one process, and
             across MPI ranks on models without a periodic pair when named
             (``"auto"`` keeps ``"bddc_gmres"`` there); a GPU raises, and so
