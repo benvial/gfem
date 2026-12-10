@@ -184,7 +184,7 @@ A larger TCR raises the resistance, so the same current dissipates more and the 
 
 ## Limits
 
-- **Steady and electro-thermal solves only.** {py:obj}`gfem.TransientThermal` and {py:obj}`gfem.heat_flow` refuse a material with a law; give them a constant. A driven electromagnetic solve refuses a conductivity law too.
+- **Steady and electro-thermal solves only.** {py:obj}`gfem.TransientThermal` and {py:obj}`gfem.heat_flow` refuse a material with a law; give them a constant. An electromagnetic solve refuses a conductivity law in its domain; exclude the heater from it.
 - **Direct solver only.** The Newton Jacobian is not symmetric, so `linear_solver` is `"auto"` or `"direct"`.
 - **Scalar conductivities.** A law is isotropic and real; an anisotropic or complex conductivity takes a constant.
 - **Gradients** reach the law parameters, the drive, the sources and the constant material fields. Node-coordinate (shape) gradients through a law raise.
