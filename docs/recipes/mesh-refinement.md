@@ -231,6 +231,39 @@ for beta in (2, 4, 8, 16):
 How gfem checks the estimates against known answers:
 {ref}`verification-mesh-refinement`.
 
+(mesh-refinement-open)=
+## Open and sourced models
+
+`FieldEstimator` also estimates a model with a {term}`perfectly matched layer`,
+a plane wave or other incident field, and a point dipole.
+
+- **Layer.** The layer counts in the estimate with the weight of its
+  stretched material: the modulus of the stretch, $|\Lambda|$, in place of the
+  background tensor.
+- **Point dipole.** The field is singular at the source, so the error is
+  measured outside a ball around it, and the ball's own tetrahedra stay out of
+  the reported estimate and of the energy it is relative to. The ball's radius
+  comes from the tetrahedra that hold the dipole, and `refine_mesh` fixes it
+  on its input mesh. The ball counts as one entry when marking: it takes the
+  largest indicator of the tetrahedra around it, and is bisected whole when
+  marked. A `LineCurrent` or `SurfaceCurrent` is refused under its own name.
+- **Quantities.** `QuantityEstimator` on such a model still raises
+  {py:obj}`gfem.MeshRefinementUnsupportedError`; `FieldEstimator` is the path.
+- **Eigenmodes with a layer** are refused for both estimators.
+- **A lumped port and a source in one driven result.** The estimate averages
+  every kept column per frequency. To estimate the source alone, solve it with
+  `Driven(..., excite=())`.
+
+Measured effectivity of the field estimate (estimate over true error):
+
+| | `order=2` | `order=3` |
+|---|---|---|
+| Layer or incident field | 1.30 to 1.75 | 1.23 to 1.98 |
+| Point dipole | 1.03 to 1.26 | 1.17 to 1.79 |
+
+Along a `refine_mesh` run on a dipole at `order=2` it stayed between 0.94 and
+1.20. They are estimates, not bounds: the Limits below hold.
+
 ## Limits
 
 - **An estimate, not a bound.** The field estimator measured between
@@ -246,8 +279,10 @@ How gfem checks the estimates against known answers:
   keeps its own quadratic walls: mesh curved surfaces finer in your mesher.
 - **Refusals.** `refine_mesh` raises
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
-  adaptive sweep, a port mode, periodic, thermal or sourced problem, a model
-  with a {term}`perfectly matched layer`, and `order=1`. It runs on one
+  adaptive sweep, a port mode, a periodic or thermal problem, an eigenmode
+  problem on a model with a {term}`perfectly matched layer`, and `order=1`. A quantity estimate of a
+  model with a layer, an incident field or a point dipole raises too: use
+  `FieldEstimator` ({ref}`mesh-refinement-open`). It runs on one
   process: refine, then solve `ref.model` on ranks
   ({doc}`distributed-solve`).
 

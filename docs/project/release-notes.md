@@ -14,6 +14,10 @@ Direct solves:
 
 - **`gfem[rslab]`.** `pip install "gfem[rslab]"` gives a faster CPU direct solver, rslab (MIT, Linux, macOS, Windows), for `linear_solver="direct"` and the 2D port mode solve where MKL is absent; it is picked automatically ({doc}`../get-started`, {doc}`licence`).
 
+Error estimates:
+
+- **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle a perfectly matched layer, an incident field and a point dipole; quantity estimates, and field estimates of an eigenmode with a layer, still raise ({doc}`../recipes/mesh-refinement`).
+
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).
