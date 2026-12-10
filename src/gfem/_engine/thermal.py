@@ -119,7 +119,7 @@ from gfem.errors import (
 from gfem.mesh import Mesh
 from gfem.model import Model
 from gfem.options import SolverOptions
-from gfem.problems import SteadyThermal, TransientThermal
+from gfem.problems import ElectroThermal, SteadyThermal, TransientThermal
 from gfem.results import Field, SteadyThermalResult, TransientThermalResult
 from gfem.thermal import (
     Trace,
@@ -137,7 +137,9 @@ DEFAULT_SOLVER: Kind = "direct"
 _PHYSICS = "thermal"
 
 
-def source_density(problem: SteadyThermal | TransientThermal, mesh: Mesh) -> jax.Array:
+def source_density(
+    problem: SteadyThermal | TransientThermal | ElectroThermal, mesh: Mesh
+) -> jax.Array:
     """The summed power density of the problem's heat sources per tetrahedron.
 
     W/m^3 in `gfem.Mesh.tetrahedra` order, in JAX: linear in each source's
@@ -150,7 +152,7 @@ def source_density(problem: SteadyThermal | TransientThermal, mesh: Mesh) -> jax
 
 
 def source_face_density(
-    problem: SteadyThermal | TransientThermal, mesh: Mesh
+    problem: SteadyThermal | TransientThermal | ElectroThermal, mesh: Mesh
 ) -> jax.Array:
     """The summed face power density of the problem's heat sources per triangle.
 
@@ -436,7 +438,7 @@ class ThermalRule:
     def __init__(
         self,
         model: Model,
-        problem: SteadyThermal | TransientThermal,
+        problem: SteadyThermal | TransientThermal | ElectroThermal,
         options: SolverOptions,
     ) -> None:
         """Check the model and problem (see the problem's docstring).

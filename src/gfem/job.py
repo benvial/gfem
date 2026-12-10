@@ -114,6 +114,7 @@ from gfem.problems import (
     Driven,
     Eigenmode,
     Electrostatic,
+    ElectroThermal,
     KerrDriven,
     MechanicalEigenmode,
     Piezoelectric,
@@ -128,6 +129,7 @@ from gfem.results import (
     DrivenResult,
     EigenmodeResult,
     ElectrostaticResult,
+    ElectroThermalResult,
     Field,
     KerrDrivenResult,
     MechanicalEigenmodeResult,
@@ -781,6 +783,24 @@ def _terminal_args(
     return {"terminals": dict(problem.terminals), "ground": problem.ground}
 
 
+def _electro_thermal_args(problem: ElectroThermal, _: _codec.Context) -> dict[str, Any]:
+    drive = problem.drive
+    value = getattr(problem, drive)
+    if drive in ("voltage", "current"):
+        value = {
+            name: float(v)
+            for name, v in zip(problem.terminal_names, np.asarray(value), strict=True)
+        }
+    else:
+        value = float(value)
+    return {
+        "terminals": dict(problem.terminals),
+        "ground": problem.ground,
+        drive: value,
+        "heat": problem.heat,
+    }
+
+
 def _piezoelectric_args(problem: Piezoelectric, _: _codec.Context) -> dict[str, Any]:
     return {
         "frequency": problem.frequency,
@@ -1068,6 +1088,7 @@ for _cls in (
     # a joule source's power density goes to the sidecar by its leaf path
     HeatSource,
     SteadyThermal,
+    ElectroThermalResult,
     LumpedPort,
     NetworkParameters,
     SweepInfo,
@@ -1303,6 +1324,7 @@ _codec.register(
 _codec.register(MechanicalEigenmodeResult)
 _codec.register(Electrostatic, to_args=_terminal_args)
 _codec.register(DCConduction, to_args=_terminal_args)
+_codec.register(ElectroThermal, to_args=_electro_thermal_args)
 _codec.register(Doping, to_args=_doping_args)
 _codec.register(
     DriftDiffusion,

@@ -562,6 +562,11 @@ spec(
 _HEAT = gfem.HeatSource.uniform("oxide", power=1.0)
 spec(gfem.SteadyThermal, {}, {"heat": {"heat": _HEAT}})
 spec(
+    gfem.ElectroThermal,
+    {"terminals": {"a": "top"}, "ground": "bottom", "voltage": 0.5},
+    {"current": {"voltage": None, "current": {"a": 1e-3}}, "heat": {"heat": _HEAT}},
+)
+spec(
     gfem.TransientThermal,
     {"duration": 1.0, "steps": 4},
     {
@@ -1033,6 +1038,21 @@ spec(
     new=True,
 )
 spec(
+    gfem.ElectroThermalResult,
+    lambda w: {
+        "temperature": _field(w),
+        "rise": _field(w),
+        "heat": _field(w),
+        "power": _jarr(1),
+        "potential": _field(w),
+        "terminals": ("a",),
+        "voltage": _jarr(1),
+        "current": _jarr(1),
+    },
+    {"thickness": {"_thickness": 0.5}, "face_heat": {"_face_heat": _jarr(2)}},
+    new=True,
+)
+spec(
     gfem.TransientThermalResult,
     {
         "time": _jarr(3),
@@ -1479,7 +1499,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 95
+    assert len(registered) == 97
 
 
 # Per class, the arguments left out of its encoding at their default.
