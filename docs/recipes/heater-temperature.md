@@ -247,7 +247,7 @@ The rise is the same. The core warms by a third of a millikelvin: the air's extr
 
 ## Limits
 
-- Conductivities are constant and isotropic: no $k(T)$, no $\sigma(T)$, no radiation, no contact resistance. The heat does not change the current.
+- Conductivities here are constant and isotropic, with no radiation and no contact resistance, so the heat does not change the current. They may follow the temperature: {doc}`temperature-dependent-properties`.
 - A cross-section is infinitely long: the heater's ends and the spreading along the guide need a 3D mesh, read with {py:meth}`gfem.Mesh.from_gmsh`.
 
 ## Next

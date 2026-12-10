@@ -12,6 +12,11 @@ Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).
 
+Heat:
+
+- **Temperature laws.** `gfem.TemperatureLaw` makes a material's thermal or electrical conductivity follow the temperature; `gfem.SteadyThermal` iterates to the temperature it sets, with gradients by the law parameters ({doc}`../recipes/temperature-dependent-properties`).
+- **Electro-thermal solve.** `gfem.ElectroThermal` solves the current and the temperature together under a voltage, current or power drive and gives the operating resistance; a current past thermal runaway raises `gfem.ThermalConvergenceError` ({doc}`../recipes/temperature-dependent-properties`).
+
 Eigenmode solves:
 
 - **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients of the frequency, Q and the mode fields ({doc}`../modes-and-ports`).

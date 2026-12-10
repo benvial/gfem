@@ -23,6 +23,7 @@ feature also runs in 2D.
 | {py:obj}`gfem.SteadyThermal` | Temperature under heat sources | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
 | {py:obj}`gfem.TransientThermal` | Temperature traces over time | Cross-section | Yes | Matrix | {doc}`recipes/thermal-step-response` |
 | {py:obj}`gfem.DCConduction` | Conductance and Joule heat | Cross-section | Yes | Matrix | {doc}`recipes/heater-temperature` |
+| {py:obj}`gfem.ElectroThermal` | Potential, temperature, terminal voltages and currents with conductivities that follow the temperature | Cross-section | Yes | No | {doc}`recipes/temperature-dependent-properties` |
 | {py:obj}`gfem.Piezoelectric` | Admittance per length, clamped capacitance | Yes | No | Matrix | {doc}`recipes/piezoelectric-admittance` |
 | {py:class}`gfem.MechanicalEigenmode` | Complex frequency, Q, group velocity at an {term}`axial wavenumber` (2D) | Yes | Yes | `omega` and fields | {doc}`recipes/mechanical-modes` |
 
@@ -62,6 +63,7 @@ feature also runs in 2D.
 | Heat sources and heat flow | {py:obj}`gfem.joule_heating`, {py:meth}`gfem.HeatSource.uniform`, {py:obj}`gfem.heat_flow` | No | Matrix | {doc}`recipes/heater-temperature` |
 | Electromagnetic heating | {py:obj}`gfem.electromagnetic_heating` | Yes | Matrix | {doc}`recipes/electromagnetic-heating` |
 | Thermo-optic phase | {py:obj}`gfem.thermo_optic_shift`, {py:obj}`gfem.route_phase` | No | Matrix; a lossy section is complex and its node gradients raise | {doc}`recipes/thermo-optic-phase` |
+| Temperature laws | {py:obj}`gfem.TemperatureLaw` on `thermal_conductivity` or `conductivity` | No | Law parameters; node coordinates raise | {doc}`recipes/temperature-dependent-properties` |
 | Rise time, time constant | {py:obj}`gfem.rise_time`, {py:obj}`gfem.time_constant` | No | No | {doc}`recipes/thermal-step-response` |
 
 ### Mechanics and acoustics
@@ -206,7 +208,7 @@ returning a wrong value:
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |
 | **Kerr driven problems** | $E_z$ on 2D models or the vector field on 3D ones (ungauged), one excited port and one frequency, direct solver on the CPU, one process; no periodic or Floquet models; a nonlinear region must not touch a wave port; continuous wave, no heating or free carriers | {doc}`recipes/kerr-ring-bistability` |
-| **Thermal problems** | Linear, constant isotropic properties; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
+| **Thermal problems** | Isotropic properties; temperature laws on thermal and electrical conductivity in steady and electro-thermal solves, direct solver; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
 | **Piezoelectric problems** | 2D sections, one process, direct solver; no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |

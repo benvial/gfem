@@ -315,7 +315,7 @@ The full table is on {doc}`../capabilities`.
 - **Several MPI ranks** give every rank the same heat; solve its thermal
   problem as {term}`rank copies`. **Eigenmodes** and **mesh refinement**
   objectives raise, naming the call.
-- The heat does not change the loss: there is no electro-thermal iteration.
+- The heat does not change the loss; a conductivity law raises here ({doc}`temperature-dependent-properties`).
 
 ## Next
 
