@@ -10,7 +10,6 @@ import jax.numpy as jnp
 import mpi_cases
 import ngsolve as ngs
 import numpy as np
-import periodic_cases as pc
 import pml_cases
 import pytest
 import structured_meshes as sm

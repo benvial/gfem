@@ -1,7 +1,6 @@
 """The p-multigrid on periodic, Bloch and Floquet models."""
 
 import math
-import warnings
 
 import jax
 import jax.numpy as jnp
@@ -23,6 +22,9 @@ from gfem._linalg import pmg, pmg_estimate
 # measured 0.9 tau). 10 tau leaves an 11-fold margin for round-off of the
 # factorizations, which differ between MKL, UMFPACK and Accelerate.
 TOL = 10 * gfem.SolverOptions().tolerance
+
+
+OBLIQUE = pc.G_OBLIQUE
 
 
 def _options(solver, order=2):
@@ -96,13 +98,13 @@ def test_the_stars_of_identified_vertices_are_one_block(tmp_path):
     assert len(apart) == nv
     assert len(merged) == classes < nv
     # the union of the stars is unchanged
-    assert set(sum(apart, [])) == set(sum(merged, []))
+    assert {d for b in apart for d in b} == {d for b in merged for d in b}
 
 
 # G has two pairs: with half stars at its seams the V-cycle takes 24-28
 # iterations per column, merged 2-12, against 7-15 with walls instead of pairs.
+@pytest.mark.filterwarnings(OBLIQUE)
 def test_a_cell_with_two_pairs_iterates_as_with_walls(tmp_path, monkeypatch):
-    warnings.simplefilter("ignore", gfem.ObliqueAbsorberWarning)
     base = pc.g(pc.g_mesh(tmp_path))
     walls = base.replace(
         boundaries=[b for b in base.boundaries if not isinstance(b, gfem.Periodic)]
@@ -123,26 +125,24 @@ def test_a_cell_with_two_pairs_iterates_as_with_walls(tmp_path, monkeypatch):
 # -- slice 3: the general (Bloch) operator -----------------------------------
 
 
-def test_a_general_operator_has_dense_blocks_and_an_lu_direct_level(tmp_path):
+def test_a_general_operator_has_dense_blocks_and_no_symmetric_copy(
+    tmp_path, monkeypatch
+):
     model = pc.c1(pc.c1_mesh(tmp_path, (8, 2, 2)))
     problem = gfem.Driven(pc.C1_FREQUENCY, wave_vector=pc.C1_K)
     built = []
     init = pmg.VCycle.__init__
 
-    def spy(self, form, symmetric, blocks, direct, symmetry, *, is_complex):
-        init(self, form, symmetric, blocks, direct, symmetry, is_complex=is_complex)
+    def spy(self, form, symmetric, blocks, *args, **kwargs):
+        init(self, form, symmetric, blocks, *args, **kwargs)
         sizes = np.array([len(b) for b in blocks], dtype=np.int64)
-        built.append((symmetric, symmetry, self._band, 16 * int((sizes**2).sum())))
+        built.append((symmetric, self._band, 16 * int((sizes**2).sum())))
 
-    pmg.VCycle.__init__ = spy
-    try:
-        gfem.solve(model, problem, options=_options("pmg_gmres"))
-    finally:
-        pmg.VCycle.__init__ = init
-    ((symmetric, symmetry, band, dense),) = built
-    assert symmetric is None  # no symmetric copy
-    assert symmetry == "general"
-    assert band == dense  # 16 sum n_b^2
+    monkeypatch.setattr(pmg.VCycle, "__init__", spy)
+    gfem.solve(model, problem, options=_options("pmg_gmres"))
+    ((symmetric, band, dense),) = built
+    assert symmetric is None
+    assert band == dense  # 16 sum n_b^2, complex entries
 
 
 @pytest.mark.parametrize("order", [2, 3])
@@ -176,12 +176,9 @@ def test_the_direct_level_of_a_general_operator_is_never_sparse_cholesky(
         used.append(kwargs.get("inverse"))
         return inverse(self, *args, **kwargs)
 
-    monkeypatch.setattr(pmg, "pardiso_inverse", lambda *a, **k: None)
+    monkeypatch.setattr(pmg, "pardiso_inverse", lambda *_, **__: None)
     monkeypatch.setattr(ngs.BaseMatrix, "Inverse", spy, raising=False)
-    try:
-        gfem.solve(model, problem, options=_options("pmg_gmres"))
-    except TypeError:  # pragma: no cover - NGSolve's Inverse is not patchable
-        pytest.skip("NGSolve's matrix type does not take the spy")
+    gfem.solve(model, problem, options=_options("pmg_gmres"))
     assert "umfpack" in used
     assert "sparsecholesky" not in used
 
@@ -223,9 +220,7 @@ def test_auto_picks_pmg_for_a_periodic_model_past_the_budget(
     bloch, tmp_path, monkeypatch
 ):
     model = pc.c1(pc.c1_mesh(tmp_path, (16, 1, 1)))
-    problem = gfem.Driven(
-        pc.C1_FREQUENCY, wave_vector=pc.C1_K if bloch else None
-    )
+    problem = gfem.Driven(pc.C1_FREQUENCY, wave_vector=pc.C1_K if bloch else None)
     monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
     rule = driven.DrivenRule(model, problem, gfem.SolverOptions(threads=1))
     assert rule.linear.kind == "pmg_gmres"
@@ -269,6 +264,7 @@ def test_floquet_ports_enter_the_krylov_operator_of_pmg(oblique, tmp_path, monke
     assert len(its) == 2
 
 
+@pytest.mark.filterwarnings("ignore::gfem.UnrequestedOrderWarning")
 def test_floquet_orders_of_a_grating_oblique_match_direct(tmp_path, monkeypatch):
     model = pc.f2(pc.f2_mesh(tmp_path, (4, 2, 2, 2, 2)))
     f = pc.F1_FREQUENCY
@@ -284,8 +280,8 @@ def test_floquet_orders_of_a_grating_oblique_match_direct(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("bloch", [False, True], ids=["periodic", "bloch"])
+@pytest.mark.filterwarnings(OBLIQUE)
 def test_gradients_through_pmg_match_direct(bloch, tmp_path):
-    warnings.simplefilter("ignore", gfem.ObliqueAbsorberWarning)
     jax.config.update("jax_enable_x64", True)
     mesh = pc.g_mesh(tmp_path)
     n = len(mesh.elements("core")) + len(mesh.elements("sub"))

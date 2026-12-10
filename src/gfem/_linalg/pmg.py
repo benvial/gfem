@@ -31,8 +31,8 @@ storage, for which NGSolve factors each block as an unpivoted band
 $L D L^\mathsf{T}$: half the memory of dense inverses, and a faster setup. A
 general operator (a Bloch phase) has dense block inverses on its own matrix.
 Periodic pairs are counted on the identified topology, and the vertices a pair
-identifies share one block. GMRES itself runs on the operator in general storage, whose product is
-faster. Each setup logs one INFO record on ``gfem.solver``
+identifies share one block. GMRES itself runs on the operator in general
+storage, whose product is faster. Each setup logs one INFO record on ``gfem.solver``
 (`gfem._linalg.report.pmg_build`).
 """
 
@@ -257,6 +257,7 @@ def direct_set(
     tets: np.ndarray,
     elements: np.ndarray,
     pml: np.ndarray | None = None,
+    *,
     pairs: Pairs = (),
 ) -> DirectSet:
     """Build the direct set of ``space``.
@@ -376,8 +377,8 @@ def vertex_stars(
             merged.setdefault(int(label[vertex]), []).append(dofs)
         stars = [np.concatenate(parts) for parts in merged.values()]
     blocks = []
-    for dofs in stars:
-        dofs = np.unique(dofs[free[dofs]])
+    for star in stars:
+        dofs = np.unique(star[free[star]])
         if len(dofs):
             blocks.append(dofs.tolist())
     return blocks
@@ -459,10 +460,10 @@ class VCycle(ngs.BaseMatrix):
         *,
         is_complex: bool,
     ) -> None:
-        """Factor the direct level and the smoother's blocks of an assembled form.
+        r"""Factor the direct level and the smoother's blocks of an assembled form.
 
         ``symmetric`` is ``form``'s operator assembled in symmetric storage,
-        the smoother's (band $L D L^\\mathsf{T}$ blocks); ``form``'s matrix
+        the smoother's (band $L D L^\mathsf{T}$ blocks); ``form``'s matrix
         (general storage) is the residual's and the direct level's. For a
         general operator, ``symmetric`` is ``None`` and the smoother's blocks
         are dense inverses on ``form``'s matrix.
@@ -581,7 +582,7 @@ class PmgHandle(KrylovHandle):
         space = form.space
         is_complex = bool(space.is_complex)
         cells = mesh_cells(space.mesh) if self._cells is None else self._cells()
-        direct = direct_set(space, *cells)
+        direct = direct_set(space, *cells[:4], pairs=cells.pairs)
         symmetric = None
         if equals_its_transpose(self.symmetry, is_complex=is_complex):
             symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)

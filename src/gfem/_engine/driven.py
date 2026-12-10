@@ -5650,13 +5650,11 @@ def _auto_inputs(
         "in_flight": min(workers, len(problem.frequency)),
         "general": problem.wave_vector is not None,
         "budget": default_retain_memory(),
-        "pmg": _pmg_inputs(model, problem, options),
+        "pmg": _pmg_inputs(model, options),
     }
 
 
-def _pmg_inputs(
-    model: Model, problem: Driven, options: SolverOptions
-) -> PmgInputs | None:
+def _pmg_inputs(model: Model, options: SolverOptions) -> PmgInputs | None:
     """The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
 
     ``pmg_gmres`` solves order 2 and 3 and an ungauged solve
