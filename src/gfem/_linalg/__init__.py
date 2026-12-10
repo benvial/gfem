@@ -54,7 +54,9 @@ Backends:
 - ``"pmg_gmres"``: GMRES on one V-cycle of a two-level p-multigrid
   (`gfem._linalg.pmg`), to the same relative preconditioned residual as
   ``"bddc_gmres"``, with the same preconditioner reuse. Its direct level is
-  factored as ``"direct"`` factors; its smoother needs :math:`A^T = A`. It reads
+  factored as ``"direct"`` factors; its smoother is band :math:`LDL^T` where
+  :math:`A^T = A` and dense block inverses for a general operator (a Bloch
+  phase). It reads
   the solve domain's cells from ``Operator.cells``.
 - ``"cudss"``: the ``direct`` solver on a GPU (``device="cuda"`` or
   ``"cuda:N"``), NVIDIA cuDSS. The host holds all data; the factors stay on
@@ -236,6 +238,7 @@ def auto_linear_solver(
             whitney=count.whitney,
             order=pmg.order,
             in_flight=in_flight,
+            general=general,
         )
         below = pmg_bytes <= pmg.limit
         why += (
@@ -251,17 +254,29 @@ def auto_linear_solver(
 
 
 def pmg_estimate(
-    unknowns: int, *, direct: int, whitney: int, order: int, in_flight: int
+    unknowns: int,
+    *,
+    direct: int,
+    whitney: int,
+    order: int,
+    in_flight: int,
+    general: bool = False,
 ) -> int:
     r"""Bytes of ``in_flight`` p-multigrid solves of ``unknowns``.
 
     $n\,(c_p N + c_d (D - W))$: `PMG_BYTES_PER_UNKNOWN` $c_p$ of ``order``
     per unknown, and `DIRECT_BYTES_PER_UNKNOWN` $c_d$ per higher-order DOF of
     the ``direct`` set $D$ (its ``whitney`` DOFs $W$ aside), which is a
-    direct factor.
+    direct factor. A ``general`` operator (a Bloch phase) takes $1.5\,c_p$,
+    its smoother's dense block inverses over the band factors (1.5-1.7 times
+    their bytes, measured), and $2\,c_d$, the LU of its direct level
+    (`direct_estimate`).
     """
     per_unknown = PMG_BYTES_PER_UNKNOWN[order]
     higher = DIRECT_BYTES_PER_UNKNOWN * (direct - whitney)
+    if general:
+        per_unknown = per_unknown * 3 // 2
+        higher *= 2
     return in_flight * (per_unknown * unknowns + higher)
 
 

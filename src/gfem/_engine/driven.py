@@ -749,11 +749,21 @@ def _solve_cells(model: Model, built: EngineMesh) -> Callable[[], Cells]:
     active = model._domain_of("em").active  # noqa: SLF001
     layer = () if model.pml is None else model.pml.regions
     tags = tuple(mesh.region(name).tag for name in layer)
-    return functools.partial(solve_cells, mesh, built, active, tags)
+    pairs = _pairs(model)
+    return functools.partial(solve_cells, mesh, built, active, tags, pairs)
+
+
+def _pairs(model: Model) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+    """``model``'s periodic node pairs, in the mesh's vertex numbering."""
+    return tuple((p.first_nodes, p.second_nodes) for p in model._periodic)  # noqa: SLF001
 
 
 def solve_cells(
-    mesh: Mesh, built: EngineMesh, active: np.ndarray, pml_tags: tuple[int, ...]
+    mesh: Mesh,
+    built: EngineMesh,
+    active: np.ndarray,
+    pml_tags: tuple[int, ...],
+    pairs: tuple[tuple[np.ndarray, np.ndarray], ...] = (),
 ) -> Cells:
     """The tetrahedra of a solve domain, in NGSolve's order.
 
@@ -763,6 +773,7 @@ def solve_cells(
         active: Per tetrahedron of ``mesh``, whether it is in the domain.
         pml_tags: The volume tags of the perfectly matched layer's regions;
             its tetrahedra are marked.
+        pairs: The periodic node pairs (`Cells.pairs`).
     """
     order = built.cell_order
     inside = active[order]
@@ -774,6 +785,7 @@ def solve_cells(
         mesh.tetrahedra[order][inside],
         np.flatnonzero(inside),
         pml,
+        pairs,
     )
 
 
@@ -1135,7 +1147,7 @@ class DrivenRule:
                 "Driven",
                 device=options.device,
                 linear_solver=options.linear_solver,
-                solvers=("direct", "bddc_gmres"),
+                solvers=("direct", "bddc_gmres", "pmg_gmres"),
                 reason="factors symmetric operators only",
                 sweep=problem.sweep,
             )
@@ -5647,18 +5659,12 @@ def _pmg_inputs(
 ) -> PmgInputs | None:
     """The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
 
-    ``pmg_gmres`` solves order 2 and 3, an operator equal to its transpose
-    (no Bloch wave vector), no periodic pair or Floquet port, and an
-    ungauged solve (``gauge="tree_cotree"`` needs ``direct``). The direct
-    set is counted on first call, once.
+    ``pmg_gmres`` solves order 2 and 3 and an ungauged solve
+    (``gauge="tree_cotree"`` needs ``direct``); periodic pairs, a Bloch wave
+    vector and Floquet ports are in its scope. The direct set is counted on
+    first call, once.
     """
-    if (
-        options.order not in PMG_BYTES_PER_UNKNOWN
-        or problem.wave_vector is not None
-        or model._periodic  # noqa: SLF001
-        or _floquet.floquet_ports_in(model.ports)
-        or options.gauge == "tree_cotree"
-    ):
+    if options.order not in PMG_BYTES_PER_UNKNOWN or options.gauge == "tree_cotree":
         return None
     count = functools.cache(functools.partial(_direct_set, model, options.order))
     return PmgInputs(options.order, memory_limit(), count)
@@ -5681,7 +5687,7 @@ def _direct_set(model: Model, order: int) -> DirectSetCount:
         pml = np.isin(mesh.tetrahedron_tags[active], tags)
     nodes = mesh.imported_nodes if is_traced(mesh.nodes) else mesh.nodes
     return direct_set_count(
-        np.asarray(nodes, float), mesh.tetrahedra[active], order, pml
+        np.asarray(nodes, float), mesh.tetrahedra[active], order, pml, _pairs(model)
     )
 
 
@@ -5708,10 +5714,8 @@ def _resolve(
 
     Raises:
         ValueError: ``linear_solver="bddc_gmres"`` with a perfectly matched
-            layer, or ``"pmg_gmres"`` with periodic pairs or Floquet ports.
+            layer.
     """
-    if options.linear_solver == "pmg_gmres":
-        _refuse_pmg(model)
     layer = model.pml is not None
     if layer and options.linear_solver == "bddc_gmres":
         raise _pml.refuse_bddc(model.pml)
@@ -5736,24 +5740,6 @@ def _resolve(
         model, problem, options, comm=comm, kind=linear.kind, auto_reason=auto_reason
     )
     return linear, choice
-
-
-def _refuse_pmg(model: Model) -> None:
-    """Raise where ``pmg_gmres`` meets periodic pairs or Floquet ports.
-
-    They have no path through it in this version. A Bloch wave vector is
-    refused earlier, with the other solvers that factor symmetric operators
-    only (`check_bloch`).
-    """
-    floquet = _floquet.floquet_ports_in(model.ports)
-    periodic = model._periodic  # noqa: SLF001
-    if floquet or periodic:
-        label = f"FloquetPort {floquet[0].name!r}" if floquet else periodic[0].label
-        raise ValueError(
-            "linear_solver='pmg_gmres' does not solve models with periodic pairs "
-            f"or Floquet ports in this version of gfem ({label}). Use "
-            "linear_solver='direct' (or 'auto', which picks it while it fits)."
-        )
 
 
 #: Why ``linear_solver="auto"`` falls back on ``direct`` for a model with a

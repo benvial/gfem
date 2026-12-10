@@ -37,8 +37,7 @@ The default `linear_solver="auto"` leaves `"direct"` when its estimate, about
 the `"gfem.solver"` logger. Two iterative solvers take over:
 
 - **`"pmg_gmres"`** for a driven problem in 3D at order 2 or 3, in one
-  process, on an operator equal to its transpose: no Bloch wave vector, no
-  periodic pair, no Floquet port.
+  process, periodic pairs, Bloch wave vectors and Floquet ports included.
 - **`"bddc_gmres"`** across MPI ranks, on periodic and Bloch models, and for
   electrostatic, thermal and DC conduction problems.
 
@@ -111,8 +110,9 @@ How gfem itself is checked: {doc}`../verification`.
 - **Order 2 or 3 only**: `order=1` and order 4 and above raise when
   {py:obj}`gfem.SolverOptions` is built.
 - **One process**: across MPI ranks use `"bddc_gmres"`.
-- **No Bloch wave vector, periodic pair or Floquet port**: use `"direct"` or
-  `"bddc_gmres"`.
+- **A Bloch wave vector costs memory**: its smoother holds dense block inverses
+  and its direct level is an LU, so `"auto"` weighs 1.5 times the per-unknown
+  bytes and twice the direct-set bytes.
 - **No GPU and no 2D model.**
 - **Driven problems only**: eigenmode, electrostatic, thermal and DC
   conduction problems raise and name their own default.

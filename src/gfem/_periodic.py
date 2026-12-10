@@ -458,7 +458,7 @@ def check_floquet(
     """Raise for what a solve with Floquet ports cannot use, before any assembly.
 
     The sibling of `check_bloch`, called after it: only the uniform sweep
-    on the CPU with ``direct`` or ``bddc_gmres`` (or ``"auto"``, which picks
+    on the CPU with ``direct``, ``bddc_gmres`` or ``pmg_gmres`` (or ``"auto"``, which picks
     one of them on one process) has a Floquet port path.
     Checked before the linear solver is resolved, so the refusal does not
     depend on what is installed. Nothing happens without ``ports``.
@@ -492,5 +492,5 @@ def check_floquet(
     if linear_solver == "petsc":
         raise NotImplementedError(
             f"{lead} linear_solver='petsc' has no Floquet port path in this "
-            "version of gfem: use linear_solver='direct' or 'bddc_gmres'."
+            "version of gfem: use linear_solver='direct', 'bddc_gmres' or 'pmg_gmres'."
         )

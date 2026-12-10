@@ -268,11 +268,12 @@ class SolverOptions:
             factorization (estimated at about 48 KiB per unknown, per
             frequency worker, twice that with a Bloch wave vector) fits in
             half the memory the process may use; else ``"pmg_gmres"`` for a
-            3D model at order 2 or 3 with no Bloch wave vector, periodic
-            pair, Floquet port or ``gauge="tree_cotree"``, when its estimate
-            (about 8 KiB per unknown at order 2, 16 KiB at order 3, plus
-            48 KiB per higher-order unknown on its direct set, per frequency
-            worker) fits in all of that memory; else ``"bddc_gmres"``, or
+            3D model at order 2 or 3 without ``gauge="tree_cotree"``
+            (periodic pairs, Bloch wave vectors and Floquet ports included),
+            when its estimate (about 8 KiB per unknown at order 2, 16 KiB at
+            order 3, plus 48 KiB per higher-order unknown on its direct set,
+            per frequency worker; 1.5 and 2 times those with a Bloch wave
+            vector) fits in all of that memory; else ``"bddc_gmres"``, or
             ``"direct"`` with a perfectly matched layer; ``"bddc_gmres"`` for
             electrostatic; ``"direct"`` for eigenmode and for every problem
             type on a GPU (``device``); ``"bddc_gmres"`` for a driven problem
@@ -292,8 +293,8 @@ class SolverOptions:
             the size. At order 2 it needs about a quarter of the direct
             solver's memory, and it is faster than the direct solver from a
             few million unknowns on. It solves driven problems at order 2 or
-            3 on one process; a Bloch wave vector, periodic pairs, Floquet
-            ports, a GPU and MPI ranks raise. See the "Solve a driven model
+            3 on one process, periodic, Bloch and Floquet ones included; a
+            GPU and MPI ranks raise. See the "Solve a driven model
             too large for the direct solver" recipe.
             Pick ``"direct"`` explicitly to lift ``"auto"``'s memory guard.
             Pick ``"petsc"`` to use an

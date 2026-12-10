@@ -180,9 +180,13 @@ def _in_the_operator(base: KrylovHandle, term: LowRankTerm) -> bool:
     matvec instead, with the preconditioner of ``A``, and solves the excitation
     columns only. A term with an infinite or row-scaled shift (a Floquet order
     near grazing) stays in the capacitance, where a huge shift is exact, not in
-    GMRES's operator.
+    GMRES's operator; so does a row-scaled one on a base other than the
+    p-multigrid's, which stays stable down to a relative distance of
+    $10^{-14}$ from grazing with the Floquet term inside its operator.
     """
-    return base.takes_update and term.infinite is None and not term.row_scaled
+    if not base.takes_update or term.infinite is not None:
+        return False
+    return base.kind == "pmg_gmres" or not term.row_scaled
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
