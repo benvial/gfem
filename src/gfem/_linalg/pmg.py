@@ -518,10 +518,10 @@ class VCycle(ngs.BaseMatrix):
 
     def Mult(self, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
         """``y = M x`` (see the class docstring)."""
-        if self._smoother is None:
+        r, z = self._r, self._z
+        if self._smoother is None or r is None or z is None:
             y.data = self._factors.inverse * x
             return
-        r, z = self._r, self._z
         y[:] = 0
         self._smoother.Smooth(y, x)
         r.data = x - self._matrix * y
