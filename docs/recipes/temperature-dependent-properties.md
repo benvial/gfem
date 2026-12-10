@@ -120,6 +120,31 @@ mean rise: core 28.558 K
 mean rise: heater 74.525 K
 ```
 
+:::{recipe-figure} temperature-dependent-properties
+```python
+import numpy as np
+
+drive_ma = np.linspace(2.0, 10.0, 5)  # mA
+rise_law, rise_constant = [], []
+for milliamp in drive_ma:
+    for solved, out in ((model, rise_law), (cold, rise_constant)):
+        step = gfem.ElectroThermal({"heater": "front"}, "back", current=1e-3 * milliamp)
+        out.append(float(gfem.region_mean(gfem.solve(solved, step).rise, "heater")))
+```
+
+```python
+import matplotlib.pyplot as plt
+
+plt.style.use("gfem.plot.light")
+fig, ax = plt.subplots(layout="constrained")
+ax.plot(drive_ma, rise_constant, "o-", markersize=4, label="constant $\\sigma$")
+ax.plot(drive_ma, rise_law, "o-", markersize=4, label="TiN law $\\sigma(T)$")
+ax.set(xlabel="heater current (mA)", ylabel="heater mean rise (K)")
+ax.legend(loc="upper left")
+plt.show()
+```
+:::
+
 
 - The result is a {py:obj}`gfem.ElectroThermalResult`, a steady result with the potential, `voltage` and `current` (one entry per terminal) added. Read it as in {doc}`heater-temperature`.
 - On a cross-section, the voltage is the drop across the slab, `mesh.section_thickness` thick; $V/I$ divided by that thickness is the resistance per length.
