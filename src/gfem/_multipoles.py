@@ -41,6 +41,7 @@ from gfem._boundaries import PMC, WavePort, surfaces_of
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import refuse_entry
 from gfem._far_field import _measure
+from gfem._field import unsplit
 from gfem._field_kernels import engine
 from gfem._power_flow import concrete_field
 from gfem._pytree import readonly, register_fields
@@ -726,7 +727,7 @@ def _column_coefficients(
     frequencies = [f for f, c in result.kept if c == name]
     incident = name in result.sources and isinstance(result.sources[name], INCIDENT)
     part = "scattered" if incident else "total"
-    fields = [result.e_field(f, name, part=part) for f in frequencies]
+    fields = [unsplit(result.e_field(f, name, part=part)) for f in frequencies]
     if layer is None:
         layer = _build_layer(fields, model, incident)
     if lmax is None:
@@ -923,7 +924,7 @@ def multipoles(
     wave, frequencies, background = _check_column(result, source, model)
     i0 = _intensity(wave, intensity, frequencies, background, "multipoles")
     eta = _incident.impedance(background)
-    totals = [result.e_field(f, source) for f in frequencies]
+    totals = [unsplit(result.e_field(f, source)) for f in frequencies]
     if any(field._incident is None for field in totals):  # noqa: SLF001
         raise ValueError(
             f"The kept field of {source!r} carries no incident part: solve "
@@ -938,7 +939,7 @@ def multipoles(
             "multipoles",
             remedy="Keep the port outside the side, at least one element away.",
         )
-    fields = [result.e_field(f, source, part="scattered") for f in frequencies]
+    fields = [unsplit(result.e_field(f, source, part="scattered")) for f in frequencies]
     layer = _build_layer(fields, model, True)
     k = np.array([_incident.wavenumber(background, f) for f in frequencies])
     top = float(max(frequencies))
@@ -1130,7 +1131,7 @@ def current_moments(
     check_fixed(origin, "current_moments' origin must be fixed numbers")
     origin_a = _origin(origin, "current_moments")
     _, frequencies, background = _check_column(result, source, model, "current_moments")
-    fields = [result.e_field(f, source) for f in frequencies]
+    fields = [unsplit(result.e_field(f, source)) for f in frequencies]
     # before the side is built: a port beside it is refused there with no region
     _check_wave_ports(model, background)
     _truncation_side(model, background, fields[0], "current_moments")
@@ -1259,7 +1260,7 @@ def _volume_coefficients(
     origin_a = np.asarray(origin, float)
     frequencies = [f for f, c in result.kept if c == name]
     background = _background(model)
-    fields = [result.e_field(f, name) for f in frequencies]
+    fields = [unsplit(result.e_field(f, name)) for f in frequencies]
     if lmax is None:
         lmax = _default_lmax(model, origin_a, max(frequencies))
     engine_ = importlib.import_module("gfem._engine.multipoles")

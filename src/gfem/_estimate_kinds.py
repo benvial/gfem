@@ -27,6 +27,7 @@ from gfem._estimate_admission import (
     _undefined_rows,
     _unsupported_result,
 )
+from gfem._field import unsplit
 from gfem._pytree import readonly
 from gfem.errors import DegenerateModeError, MeshRefinementUnsupportedError
 from gfem.model import PEC, PMC, Impedance, LumpedPort, Model
@@ -219,7 +220,10 @@ def _dual_fields(
     mesh's), so the estimates reading it share its recovered errors.
     """
     fields = {
-        f: field for (f, _), field in zip(result.kept, result.e_fields, strict=True)
+        f: field
+        for (f, _), field in zip(
+            result.kept, map(unsplit, result.e_fields), strict=True
+        )
     }
     return {
         (f, key): cache.dual_field(fields[f], z) for (f, key), z in adjoints.items()

@@ -139,6 +139,7 @@ from gfem.results import (
     PortModeField,
     PortModeResult,
     ReducedFields,
+    SplitField,
     SteadyThermalResult,
     SweepInfo,
     TransientThermalResult,
@@ -1129,6 +1130,22 @@ _codec.register(
         "_symmetry_planes": (),
     },
 )
+
+
+def _split_field_from_args(args: dict[str, Any], _: _codec.Context) -> SplitField:
+    """A split field whose parts share the first part's mesh.
+
+    Each part is decoded with a mesh of its own; the parts of one split field
+    are on one mesh, which the constructor checks by identity.
+    """
+    parts = tuple(args["parts"])
+    return SplitField(
+        tuple(dataclasses.replace(part, mesh=parts[0].mesh) for part in parts)
+    )
+
+
+_codec.register(SplitField, from_args=_split_field_from_args, names=["parts"])
+
 _codec.register(
     ReducedFields,
     to_args=_reduced_field_args,

@@ -20,7 +20,7 @@ from gfem import _objective, _symmetry
 from gfem._adjoint.result_build import result_build_factor
 from gfem._checks import is_traced, require_fixed_frequency, static_float
 from gfem._circuit_ports import Circuit, check_circuit, circuit_ports, circuit_z0
-from gfem._field import Field, FieldMap, ReducedFields
+from gfem._field import Field, FieldMap, ReducedFields, SplitField, unsplit
 from gfem._pytree import NamedValues, float_view, readonly, register_fields
 from gfem._recovery import RecoveredField
 from gfem._sources import CURRENTS, DIPOLES, INCIDENT, Source
@@ -55,6 +55,7 @@ __all__ = [
     "PortModeResult",
     "RecoveredField",
     "ReducedFields",
+    "SplitField",
     "SteadyThermalResult",
     "SweepInfo",
     "TransientThermalResult",
@@ -3043,12 +3044,15 @@ class DrivenResult:
             An adaptive sweep's fields are basis-backed (`ReducedFields`):
             the result holds the reduced basis and one short coordinate
             vector per field, and a field's coefficients are formed when it
-            is read. Their accuracy is the sweep's field error, about
+            is read (built in full on a split model). Their accuracy is the
+            sweep's field error, about
             ``SolverOptions.adaptive_tolerance`` or better. Gradients of a
             measurement of these fields are exact at the sample frequencies
             and accurate to the sweep's field error between them; the
             coordinates are not differentiable (see ``Driven.samples``).
-            On a 2D model, the kept Ez fields of an Ez solve (below).
+            On a 2D model, the kept Ez fields of an Ez solve (below). On a
+            model with split symmetry planes each is a `SplitField`, the sum
+            of one field per parity sector.
         kept: ``(frequency in Hz, excited port)`` of each of `e_fields`, or of
             `h_fields`, frequency-major. The ports are static labels; the
             frequencies are those of ``s.frequency`` (floats, or entries of
@@ -3136,7 +3140,7 @@ class DrivenResult:
     """
 
     s: NetworkParameters
-    e_fields: Sequence[Field] = ()
+    e_fields: Sequence[Field | SplitField] = ()
     kept: tuple[tuple[float, str], ...] = ()
     sweep: SweepInfo | None = None
     port_modes: Mapping[str, PortModeResult] = dataclasses.field(default_factory=dict)
@@ -3144,7 +3148,7 @@ class DrivenResult:
     diffraction_orders: Mapping[str, DiffractionOrderResult] = dataclasses.field(
         default_factory=dict
     )
-    h_fields: Sequence[Field] = ()
+    h_fields: Sequence[Field | SplitField] = ()
     polarization: Polarization | None = None
     sources: Mapping[str, Source] = dataclasses.field(default_factory=dict)
     port_waves: jax.Array | None = None
@@ -3259,7 +3263,7 @@ class DrivenResult:
         excite: str | None = None,
         *,
         part: Literal["total", "scattered", "incident"] = "total",
-    ) -> Field:
+    ) -> Field | SplitField:
         """The kept electric field at ``frequency`` of one excitation.
 
         On a 2D model, the kept Ez field of an Ez solve.
@@ -3301,7 +3305,9 @@ class DrivenResult:
             self._kept_field(self.e_fields, frequency, excite), excite, part
         )
 
-    def _part_of(self, field: Field, excite: str | None, part: str) -> Field:
+    def _part_of(
+        self, field: Field | SplitField, excite: str | None, part: str
+    ) -> Field | SplitField:
         """The ``part`` of a kept ``field`` of column ``excite``.
 
         Raises:
@@ -3319,7 +3325,7 @@ class DrivenResult:
                 f"{name!r} is a {kind} column: it has no incident field, so its "
                 f"only part is the total field; got part={part!r}."
             )
-        return _incident_part(field, name, part)
+        return _incident_part(unsplit(field), name, part)
 
     def _refuse_unsolved_source(
         self,
@@ -3367,7 +3373,7 @@ class DrivenResult:
         excite: str | None = None,
         *,
         part: Literal["total", "scattered", "incident"] = "total",
-    ) -> Field:
+    ) -> Field | SplitField:
         """The kept Hz field of a 2D model's Hz solve at ``frequency``.
 
         Args:
@@ -3408,8 +3414,8 @@ class DrivenResult:
         )
 
     def _kept_field(
-        self, fields: Sequence[Field], frequency: float, excite: str | None
-    ) -> Field:
+        self, fields: Sequence[Field | SplitField], frequency: float, excite: str | None
+    ) -> Field | SplitField:
         _require_kept(self.kept, problem="Driven")
         # a dipole read by reciprocity was never solved: it is no column
         kept = {port for _, port in self.kept}

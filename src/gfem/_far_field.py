@@ -31,10 +31,11 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _curved as curved
-from gfem import _incident, _pml
+from gfem import _incident, _pml, _split, _symmetry
 from gfem._adjoint.measure import measure
 from gfem._checks import check_fixed, require_fixed_frequency
 from gfem._dim2 import refuse_entry
+from gfem._field import unsplit
 from gfem._field_kernels import (
     Role,
     RoleKernel,
@@ -385,6 +386,12 @@ def far_field(
         raise TypeError(
             f"far_field needs model= a gfem.Model, got {type(model).__name__}."
         )
+    if _split.is_split_model(model):
+        _symmetry.refuse_split(
+            model,
+            "far_field",
+            "the far field of a split result comes in a later change",
+        )
     require_fixed_frequency(result.s.frequency, "far_field")
     theta_b, phi_b = _angles(theta, phi)
     names = side_names(side, "far_field", default="the layer touching the truncation")
@@ -419,7 +426,7 @@ def far_field(
         )
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
-    fields = [result.e_field(f, name, part=part) for f in frequencies]
+    fields = [unsplit(result.e_field(f, name, part=part)) for f in frequencies]
     concrete = concrete_field(fields[0])
     # the kernel rebuilds field and model from one node input: compare them here
     importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(

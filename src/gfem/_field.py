@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from gfem._incident import IncidentPart
     from gfem._recovery import RecoveredField
 
-__all__ = ["SPACES", "Field", "FieldMap", "ReducedFields"]
+__all__ = ["SPACES", "Field", "FieldMap", "ReducedFields", "SplitField"]
 
 #: Finite-element spaces a `Field` can live on, by name: H1 (continuous
 #: scalar), H(curl) (tangentially continuous vector), H(div) (normally
@@ -541,6 +541,326 @@ class Field:
 
 
 register_fields(Field, ("coefficients", "mesh", "omega", "_wave_vector", "_incident"))
+
+
+#: What the parts of a `SplitField` share besides the mesh: read from the first
+#: part, checked equal across all of them.
+_SHARED = (
+    "quantity",
+    "unit",
+    "space",
+    "order",
+    "support",
+    "omega",
+    "is_complex",
+    "_excluded",
+    "_comm",
+)
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Whether two descriptor values agree (arrays by value, ``None`` by identity)."""
+    if a is None or b is None:
+        return a is b
+    if is_traced(a) or is_traced(b):
+        return True  # a traced value cannot be compared; one solve made both
+    if isinstance(a, (jax.Array, np.ndarray)) or isinstance(b, (jax.Array, np.ndarray)):
+        return bool(np.array_equal(np.asarray(a), np.asarray(b)))
+    return bool(a == b)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class SplitField:
+    r"""A kept field of a model with split symmetry planes, as a sum of parts.
+
+    A split plane (`gfem.SymmetryPlane` with ``wall="both"``) is solved as one
+    problem per parity sector: the field on the meshed half is the sum
+    :math:`E = \sum_s E_s` of one `Field` per sector :math:`s`, each with the
+    concrete wall (PMC or PEC) of its sector on every split plane. No sector
+    field is the device's field alone: a reading of the device's field is the
+    sum of the readings of the parts, each unfolded across the planes with its
+    own signs. A `SplitField` holds the parts and does that sum, so that `at`
+    and the exports give the full device's field as they do for any `Field`.
+    The parts are in sector order: split planes by axis, PMC before PEC,
+    :math:`x` the most significant.
+
+    It is what `gfem.DrivenResult.e_field` and `h_field` return on such a
+    model. It holds no coefficients of its own: a part's are
+    ``parts[k].coefficients``, and their sum is not a field of the mesh.
+
+    Attributes:
+        parts: The sector fields, in sector order. They share the mesh (the
+            same object), quantity, unit, space, order, support, angular
+            frequency and excluded volumes.
+
+    Raises:
+        ValueError: No part, or a part whose ``mesh``, ``quantity``, ``unit``,
+            ``space``, ``order``, ``support``, ``omega`` or excluded volumes
+            differ from the first part's, or that belongs to another process
+            group; the message names the attribute.
+
+    Examples:
+        Read a split solve's field at a point of either half::
+
+            field = result.e_field(frequency, "p1")  # a SplitField
+            value = field.at([x, y, z])  # the full device's field, V/m
+            field.to_vtu("field.vtu")  # both halves, every part signed
+    """
+
+    parts: tuple[Field, ...]
+
+    def __post_init__(self) -> None:
+        """Check that the parts describe one field of one mesh."""
+        parts = tuple(self.parts)
+        if not parts:
+            raise ValueError("A SplitField needs at least one part.")
+        for part in parts:
+            if not isinstance(part, Field):
+                raise TypeError(f"SplitField parts are gfem.Field, got {type(part)}.")
+        first = parts[0]
+        for part in parts[1:]:
+            if part.mesh is not first.mesh:
+                raise ValueError(
+                    "SplitField parts must share one mesh: the attribute 'mesh' "
+                    "differs between parts."
+                )
+            for name in _SHARED:
+                if not _same_value(getattr(part, name), getattr(first, name)):
+                    raise ValueError(
+                        f"SplitField parts must agree on {name!r}: "
+                        f"{getattr(first, name)!r} differs from "
+                        f"{getattr(part, name)!r}."
+                    )
+        object.__setattr__(self, "parts", parts)
+
+    @property
+    def mesh(self) -> Mesh:
+        """The mesh the parts live on (shared)."""
+        return self.parts[0].mesh
+
+    @property
+    def quantity(self) -> str:
+        """What the field is (`Field.quantity`)."""
+        return self.parts[0].quantity
+
+    @property
+    def unit(self) -> str:
+        """The SI unit of the field's values."""
+        return self.parts[0].unit
+
+    @property
+    def space(self) -> str:
+        """The finite-element space of the parts."""
+        return self.parts[0].space
+
+    @property
+    def order(self) -> int:
+        """The polynomial order of the parts' space."""
+        return self.parts[0].order
+
+    @property
+    def support(self) -> tuple[str, ...]:
+        """The volume regions the parts are defined on."""
+        return self.parts[0].support
+
+    @property
+    def omega(self) -> jax.Array | None:
+        """The angular frequency in rad/s, ``None`` for a static field."""
+        return self.parts[0].omega
+
+    @property
+    def is_complex(self) -> bool:
+        """Whether the parts are complex (phasors)."""
+        return self.parts[0].is_complex
+
+    @property
+    def _communicator(self) -> Any:
+        """The communicator of the parts' pieces; ``None`` on one process."""
+        return self.parts[0]._communicator  # noqa: SLF001
+
+    def b(self) -> SplitField:
+        r"""The magnetic flux density of an electric field, part by part.
+
+        :math:`B = \nabla \times E / (-i\omega)` is linear, so the sum of the
+        parts' flux densities is the device's (see `Field.b`).
+
+        Returns:
+            A `SplitField` of quantity ``"B"`` in tesla.
+
+        Raises:
+            ValueError: The field is not an electric field, or has no angular
+                frequency.
+        """
+        return SplitField(tuple(part.b() for part in self.parts))
+
+    def at(self, points: Any) -> jax.Array:
+        r"""The field's values at points, in SI units: the sum of the parts' values.
+
+        :math:`E(x) = \sum_s E_s(x)`, each part read as `Field.at` reads it, with
+        the reflection of a point of the far side of a split plane and the sign
+        of the part's wall.
+
+        Args:
+            points: One point ``(3,)`` or ``(n, 3)`` points, in metres; on a 2D
+                mesh ``(2,)`` or ``(n, 2)``.
+
+        Returns:
+            As `Field.at`.
+
+        Raises:
+            ValueError: As `Field.at`.
+        """
+        values = [part.at(points) for part in self.parts]
+        total = values[0]
+        for value in values[1:]:
+            total = total + value
+        return total
+
+    def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
+        r"""The field sampled for visualization, as a `meshio.Mesh`.
+
+        As `Field.to_meshio`, with the point data summed over the parts.
+
+        Args:
+            unfold: ``True`` appends the images across the symmetry planes,
+                each part unfolded with its own signs, so that the file shows
+                the full device's field. ``False`` keeps the solved part alone:
+                the sum of the parts' samples there.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+        """
+        self._refuse_export()
+        self._check_concrete("to_meshio")
+        return _meshio_mesh(self._sampled(unfold))
+
+    def to_vtu(self, path: str | Path, *, unfold: bool = True) -> None:
+        """Write the field to a VTU file for ParaView (see `to_meshio`).
+
+        Across ranks this is collective: rank 0 gathers the samples and writes the
+        one file.
+
+        Args:
+            path: The file to write.
+            unfold: As for `to_meshio`.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            OSError: Rank 0 cannot write the file; on every rank.
+        """
+        comm = self._communicator
+        if comm is None:
+            self.to_meshio(unfold=unfold).write(Path(path), file_format="vtu")
+            return
+        self._check_concrete("to_vtu")
+        with _mpi.section(comm):
+            shape = np.asarray(self.parts[0].coefficients.shape)
+            _mpi.check_call(
+                comm,
+                "SplitField.to_vtu",
+                {"the shape of a piece": shape, "the path": str(path)},
+            )
+            sampled = self._sampled(unfold)
+
+            def write() -> dict[str, np.ndarray]:
+                _meshio_mesh(sampled).write(Path(path), file_format="vtu")
+                return {}
+
+            _mpi.on_root(comm, write, results=(OSError, ValueError))
+
+    def to_pyvista(self, *, unfold: bool = True) -> Any:
+        """The field as a ``pyvista.UnstructuredGrid`` (see `to_meshio`).
+
+        Needs the optional ``plot`` extra: ``pip install "gfem[plot]"``.
+
+        Args:
+            unfold: As for `to_meshio`.
+
+        Raises:
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+        """
+        self._refuse_export()
+        try:
+            pyvista = importlib.import_module("pyvista")
+        except ImportError:
+            raise ImportError(
+                'to_pyvista needs pyvista: pip install "gfem[plot]".'
+            ) from None
+        return pyvista.from_meshio(self.to_meshio(unfold=unfold))
+
+    def _sampled(self, unfold: bool, subdivisions: int | None = None) -> Any:
+        """The parts' samples added: points and cells shared, point data summed.
+
+        Each part is unfolded with its own signs when ``unfold``; the sampled
+        points and cells are the mesh's, the same for every part. ``None`` on a
+        rank that holds none.
+        """
+        samples = [part._sampled(unfold, subdivisions) for part in self.parts]  # noqa: SLF001
+        first = samples[0]
+        if first is None:
+            return None
+        points, cells, data, cell_data = first
+        data = dict(data)
+        for sample in samples[1:]:
+            for key, values in sample[2].items():
+                data[key] = data[key] + values
+        return points, cells, data, cell_data
+
+    def _gathered(self) -> SplitField:
+        """The parts as one-process fields. Collective."""
+        return SplitField(tuple(part._gathered() for part in self.parts))  # noqa: SLF001
+
+    def _refuse_export(self) -> None:
+        self.parts[0]._refuse_export()  # noqa: SLF001
+
+    def _check_concrete(self, method: str) -> None:
+        if any(is_traced(part) for part in self.parts):
+            raise TypeError(
+                f"SplitField.{method} needs concrete values and cannot run under "
+                "jax.jit, jax.grad or jax.vmap; export the field outside the "
+                "transformed function."
+            )
+
+    def __repr__(self) -> str:
+        def walls(part: Field) -> str:
+            return (
+                ", ".join(
+                    f"{plane.wall} {plane.axis}={plane.position:g} m"
+                    for plane, _ in part._symmetry_planes  # noqa: SLF001
+                )
+                or "no plane"
+            )
+
+        kind = "complex" if self.is_complex else "real"
+        listed = "; ".join(walls(part) for part in self.parts)
+        return (
+            f"SplitField({self.quantity} in {self.unit}, {self.space} order "
+            f"{self.order}, {kind}, {len(self.parts)} parts: {listed})"
+        )
+
+
+register_fields(SplitField, ("parts",))
+
+
+def unsplit(field: Field | SplitField) -> Field:
+    """``field`` itself; a `SplitField` is refused.
+
+    For a reader of a plain field that reaches a kept field typed as either.
+
+    Raises:
+        NotImplementedError: ``field`` is a `SplitField`: the reader has no
+            per-part path.
+    """
+    if isinstance(field, SplitField):
+        raise NotImplementedError(
+            "This reader has no path for a SplitField, the kept field of a model "
+            "with split symmetry planes. Declare the planes' walls, PEC or PMC, "
+            "to solve one sector, or solve without the planes."
+        )
+    return field
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

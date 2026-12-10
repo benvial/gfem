@@ -47,6 +47,7 @@ from gfem._checks import (
     same_lattice,
     static_float,
 )
+from gfem._field import unsplit
 from gfem._materials import Material
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
@@ -511,7 +512,7 @@ def _process(pumps: tuple[Pump, ...], process: str | None) -> str:
 
 
 def _check_pump(pump: Pump, mesh: Any) -> None:
-    field = pump.result.e_field(pump.frequency, pump.columns[0])
+    field = unsplit(pump.result.e_field(pump.frequency, pump.columns[0]))
     if field._comm is not None:  # noqa: SLF001
         raise NotImplementedError(
             "A pump solved across MPI ranks: the second-order source is built "

@@ -38,6 +38,7 @@ import numpy as np
 from gfem import _symmetry
 from gfem._boundaries import LumpedPort, WavePort
 from gfem._checks import is_traced
+from gfem._field import SplitField
 from gfem._symmetry import is_split
 from gfem.errors import LinearSolverConvergenceError
 
@@ -816,8 +817,8 @@ def solve_split(
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
-            ``keep_fields``, an image of a ``WavePort.kept_modes`` port, an
-            incident field or a surface current in a split plane.
+            an image of a ``WavePort.kept_modes`` port, an incident field or a
+            surface current in a split plane.
         ValueError: A source lies beyond a split plane, or ``excite`` names a
             port the model lacks.
         PortModeError: As `plan_ports`.
@@ -828,13 +829,6 @@ def solve_split(
     _check_symmetry_planes(problem, model)
     if adjoint_loads is not None:
         _symmetry.refuse_split(model, "solve(adjoint_loads=...)", "a follow-up")
-    if problem.keep_fields is not False and problem.keep_fields != ():
-        raise NotImplementedError(
-            "keep_fields on a model with a split symmetry plane: the kept fields "
-            "of a split model come with the split field type in a later gfem "
-            "version. Use keep_fields=False, or declare the plane's wall to solve "
-            "one sector."
-        )
     check_sources(model, problem.sources)
     if is_traced(model) and any(
         any(_symmetry.port_cuts(model, p))
@@ -853,6 +847,9 @@ def solve_split(
     solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
     results = {}
+    wanted = (
+        set() if plan is None else {c.port for c in plan.copies if c.name in excited}
+    )
     for chi, sources, mine in solved:
         if plan is None:
             sector = _sector(model, chi)
@@ -861,7 +858,15 @@ def solve_split(
             sector = _sector(
                 model, chi, robin_leads=plan.leads[chi], ports=plan.ports[chi]
             )
-            part = dataclasses.replace(problem, sources=sources, excite=mine)
+            # a sector solved only for its ports' reference impedance feeds no
+            # column of the device: its field would be kept for nothing
+            stand_in = not sources and not wanted.intersection(mine or ())
+            part = dataclasses.replace(
+                problem,
+                sources=sources,
+                excite=mine,
+                **({"keep_fields": False} if stand_in else {}),
+            )
         child = None if cache is None else cache.sector(model, chi)
         try:
             results[chi] = _solve(
@@ -949,6 +954,101 @@ def _sweep_union(sweeps: Sequence[Any]) -> Any:
     )
 
 
+def _column_weight(
+    plan: PortPlan | None, chi: Chi, result: Any, copy_: Copy | None, name: str
+) -> float | None:
+    r"""The weight of sector ``chi``'s field in a device column, or ``None``.
+
+    A port copy takes :math:`\chi_s(h)/|G/H_l|` from each sector that holds
+    its port; a source takes 1 from each sector that carries it.
+    """
+    if copy_ is None:
+        return 1.0 if name in result.sources else None
+    if plan is None or not plan.compatible(copy_.port, chi):
+        return None
+    return parity(chi, copy_.planes) / plan.orbit(copy_.port)
+
+
+def _kept_fields(
+    problem: Any,
+    plan: PortPlan | None,
+    results: dict[Chi, Any],
+    excited: tuple[str, ...],
+) -> tuple[tuple[Any, ...], tuple[Any, ...], Any]:
+    r"""The kept fields of the full device: one `SplitField` per kept column.
+
+    The columns follow the full device's order: each kept frequency, then the
+    excited ports (the meshed ports and their images), then the sources. A
+    sector's field is found by the sector result's static ``(row, label)``
+    (never by frequency value, which may be traced). Port copy :math:`(l,h)`
+    is the sum over the sectors :math:`s` that hold port :math:`l` of
+
+    .. math::
+
+        \frac{\chi_s(h)}{|G/H_l|}\, E^{(s)}_l ,
+
+    the weight of the scattering matrix's column (`_combined`); a source column
+    is the sum over the sectors that carry the source, with weight 1. The parts
+    are in sector order. An adaptive sweep's fields are indexed eagerly, so the
+    weights multiply the formed coefficients.
+
+    Returns:
+        ``(e_fields, h_fields, kept)`` for `DrivenResult`; the fields are in
+        ``h_fields`` for the Hz polarization of a 2D model.
+
+    Raises:
+        RuntimeError: A kept column has no part in any sector (a bug).
+    """
+    from gfem.results import KeptRows
+
+    hz = next(iter(results.values())).polarization == "Hz"
+    held = {
+        chi: {row: k for k, row in enumerate(result._kept)}  # noqa: SLF001
+        for chi, result in results.items()
+    }
+    rows: list[int] = []
+    for result in results.values():
+        for row, _ in result._kept:  # noqa: SLF001
+            if row not in rows:
+                rows.append(row)
+    if not rows:
+        return (), (), KeptRows.of([])
+    copies_ = () if plan is None else tuple(c for c in plan.copies if c.name in excited)
+    # a column kept by no sector is a source solved without its field
+    labelled = {label for index in held.values() for _, label in index}
+    sources = tuple(s.name for s in problem.sources if s.name in labelled)
+    fields: list[Any] = []
+    labels: list[tuple[int, str]] = []
+    columns = [(c.name, c.port, c) for c in copies_] + [
+        (name, name, None) for name in sources
+    ]
+    for row in rows:
+        for name, label, copy_ in columns:
+            parts = []
+            for chi, result in results.items():
+                k = held[chi].get((row, label))
+                weight = _column_weight(plan, chi, result, copy_, name)
+                if k is None or weight is None:
+                    continue
+                field = (result.h_fields if hz else result.e_fields)[k]
+                if weight != 1.0:
+                    field = dataclasses.replace(
+                        field,
+                        coefficients=jnp.asarray(weight, field.coefficients.dtype)
+                        * field.coefficients,
+                    )
+                parts.append(field)
+            if not parts:
+                raise RuntimeError(
+                    f"Column {name!r} has no kept field in any sector of the split "
+                    "model; this is a bug in gfem."
+                )
+            fields.append(SplitField(tuple(parts)))
+            labels.append((row, name))
+    kept = KeptRows.of(labels)
+    return (() if hz else tuple(fields)), (tuple(fields) if hz else ()), kept
+
+
 def _combined(
     model: Model,
     problem: Any,
@@ -966,6 +1066,8 @@ def _combined(
     differentiate.
     """
     out = _added(list(results.values()), problem)
+    e_fields, h_fields, kept = _kept_fields(problem, plan, results, excited)
+    out = dataclasses.replace(out, e_fields=e_fields, h_fields=h_fields, kept=kept)
     if plan is None:
         return out
     names = tuple(c.name for c in plan.copies)

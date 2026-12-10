@@ -81,6 +81,7 @@ from gfem._beam_coupling import beam_coupling
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
+from gfem._field import unsplit
 from gfem._materials import (
     Material,
     PermeabilityLaw,
@@ -2063,7 +2064,7 @@ def cross_sections(
     i0 = _intensity(wave, intensity, frequencies, background, plane=model.mesh.dim == 2)
     absorbed, scattered = [], []
     for f in frequencies:
-        field = (
+        field = unsplit(
             result.h_field(f, source)
             if result.polarization == "Hz"
             else result.e_field(f, source)

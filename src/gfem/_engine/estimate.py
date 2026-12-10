@@ -68,7 +68,7 @@ from gfem._engine.fields import fe_space
 from gfem._engine.mesh import EngineMesh, cell_domains
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
-from gfem._field import Field
+from gfem._field import Field, unsplit
 from gfem._pml import Stretch, field_stretch, layer_tetrahedra
 from gfem._sources import INCIDENT
 from gfem.model import PEC, PMC, Conductor, Model
@@ -901,14 +901,16 @@ def driven(
     balls = {**source_balls(model.mesh, unfixed), **cache.source_balls}
     check_source_balls(model, balls)
     with task_manager(threads):
-        for (frequency, label), field in zip(result.kept, result.e_fields, strict=True):
+        for (frequency, label), field in zip(
+            result.kept, map(unsplit, result.e_fields), strict=True
+        ):
             stretch = field_stretch(model, field) if model.pml is not None else None
             # an incident field with a layer: the layer's equations hold the
             # scattered field, the others the total one, and the two differ
             # across the layer's inner face
             scattered = None
             if stretch is not None and isinstance(result.sources.get(label), INCIDENT):
-                scattered = result.e_field(frequency, label, part="scattered")
+                scattered = unsplit(result.e_field(frequency, label, part="scattered"))
             recovery = cache.recovery(
                 model,
                 field.order,
@@ -1281,7 +1283,7 @@ def _s_pair(
 ) -> _SPair:
     """`_SPair` of ``s[to, source]`` at frequency ``f`` (see `s_entry`)."""
     to, source = entry
-    fields = dict(zip(result.kept, result.e_fields, strict=True))
+    fields = dict(zip(result.kept, map(unsplit, result.e_fields), strict=True))
     n = list(result.s.frequency).index(f)
     d = _deembedding(result)
     eta0 = scipy.constants.mu_0 * scipy.constants.c
@@ -1517,7 +1519,7 @@ def objective_of_fields(
     """
     cache = cache or RecoveryCache()
     n_tet = len(model.mesh.tetrahedra)
-    fields = dict(zip(result.kept, result.e_fields, strict=True))
+    fields = dict(zip(result.kept, map(unsplit, result.e_fields), strict=True))
     groups: dict[tuple[float, str], list[int]] = {}
     for a, (key, _) in enumerate(reads):
         groups.setdefault((key[1], key[2]), []).append(a)
