@@ -78,7 +78,7 @@ def test_refine_mesh_refuses_a_source_before_any_solve(model, monkeypatch, featu
     def no_solve(*_, **__):
         raise AssertionError("solved")
 
-    monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
+    monkeypatch.setattr(refinement, "_solve", no_solve)
     source = SOURCES[feature]
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
@@ -129,7 +129,7 @@ def test_refine_mesh_refuses_a_quantity_of_an_incident_field_before_any_solve(
     def no_solve(*_, **__):
         raise AssertionError("solved")
 
-    monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
+    monkeypatch.setattr(refinement, "_solve", no_solve)
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,
         match=r"^gfem.refine_mesh has no verified quantity estimate for the "

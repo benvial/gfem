@@ -94,9 +94,19 @@ POSITION = (0.13e-6, 0.41e-6, 0.87e-6)
 DIPOLE = gfem.ElectricDipole("d", position=POSITION, moment=(0.3e-30, 0.5e-30, 1e-30))
 UM = 1e-6
 
-#: Asserted effectivity at order 2 and 3 (measured above, with margin; the
-#: order-3 band is that of the repository's other order-3 cases).
-EFFECTIVITY = {2: (0.9, 1.8), 3: (0.9, 2.0)}
+#: Asserted effectivity at order 2 (measured above, with margin), per estimate
+#: kind then per case.
+EFFECTIVITY_BY_KIND = {"field": {"point dipole": (0.9, 1.8)}}
+#: At order 3, claimed with order 2 as "<case>, order 3": the band of the
+#: repository's other order-3 cases.
+ORDER_3_EFFECTIVITY_BY_KIND = {"field": {"point dipole": (0.9, 2.0)}}
+#: No case here is an overestimate or unclaimed.
+OVERESTIMATES: dict[str, tuple[str, tuple[float, float]]] = {}
+WITNESSES: dict[str, tuple[str, tuple[float, float]]] = {}
+EFFECTIVITY = {
+    2: EFFECTIVITY_BY_KIND["field"]["point dipole"],
+    3: ORDER_3_EFFECTIVITY_BY_KIND["field"]["point dipole"],
+}
 #: The observed rate of the estimate outside the coarsest mesh's ball, from 3
 #: to 6 and 6 to 12 cells per um: measured 1.61 and 1.52, order 2 (see the
 #: docstring).

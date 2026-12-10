@@ -843,11 +843,16 @@ def test_the_driven_field_estimate_admits_the_layer(tmp_path):
 )
 def test_eigenmode_error_estimates_refuse_the_layer(tmp_path, estimator, subject):
     model = _split_box(tmp_path)
+    # the remedy is the mesher or closed faces, never FieldEstimator: it is
+    # refused on the same problem
     with pytest.raises(
-        gfem.MeshRefinementUnsupportedError, match=rf"^{subject} has no "
+        gfem.MeshRefinementUnsupportedError,
+        match=rf"^{subject} has no path for an eigenmode problem on a model "
+        r"with a perfectly matched layer .*Refine the mesh in your mesher",
     ) as caught:
         gfem.error_estimate(_modes(model), estimator, model=model)
     assert caught.value.feature == "perfectly matched layer"
+    assert "use gfem.FieldEstimator" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -880,7 +885,7 @@ def test_refine_mesh_refuses_the_layer_before_any_solve(
     def no_solve(*_, **__):
         raise AssertionError("solved")
 
-    monkeypatch.setattr(refinement, "solve", no_solve, raising=False)
+    monkeypatch.setattr(refinement, "_solve", no_solve)
     model = _line(tmp_path, gfem.PML("pml"))
     with pytest.raises(
         gfem.MeshRefinementUnsupportedError,

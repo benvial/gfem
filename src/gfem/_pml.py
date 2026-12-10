@@ -747,23 +747,24 @@ def physical_regions(regions: Iterable[str], pml: PML | None) -> tuple[str, ...]
 
 
 def refuse_estimate(
-    subject: str, pml: PML, problem: str | None = None, *, field: bool = False
+    subject: str, pml: PML, problem: str | None = None, *, eigenmode: bool = False
 ) -> MeshRefinementUnsupportedError:
     """The refusal of a wave estimator or refinement on a model with a layer.
 
     The field estimate of a driven problem is the one admitted; this is the
-    refusal of a quantity estimate (``field`` false) and of an eigenmode
-    problem's field estimate (``field`` true).
+    refusal of a driven quantity estimate (``eigenmode`` false, whose remedy is
+    the field estimate) and of any estimate of an eigenmode problem
+    (``eigenmode`` true, which the field estimate does not rescue).
 
     Args:
         subject: What refuses, e.g. ``"gfem.QuantityEstimator"``.
         pml: The model's layer.
         problem: The problem type refined, e.g. ``"Driven"``, or ``None``.
-        field: Whether the estimator is the field estimator.
+        eigenmode: Whether the problem is an eigenmode problem.
     """
     what = "a model" if problem is None else f"a gfem.{problem} problem on a model"
     regions = ", ".join(map(repr, pml.regions))
-    if field:
+    if eigenmode:
         return MeshRefinementUnsupportedError(
             "perfectly matched layer",
             f"{subject} has no path for an eigenmode problem on a model with a "

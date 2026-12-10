@@ -29,7 +29,7 @@ air box closed by `gfem.Absorbing` faces with no layer (the total field is
 source-free; only admission changes).
 
 Each case's effectivity (estimate over true error) must lie in its range of
-`EFFECTIVITY`. The block's edges and corners are singular, and the estimate
+`EFFECTIVITY_BY_KIND`. The block's edges and corners are singular, and the estimate
 falls under uniform refinement at a rate below p, recorded as measured in
 `RATE_BAND`.
 
@@ -47,8 +47,8 @@ Measured (order 3, direct, ostau, 1 thread; order 5 on the same mesh):
     plane wave, Absorbing faces, 384 tets  1.23
 
 Order 3 reads higher than order 2 here as in the layer-free cases of
-`test_field_estimate` (up to 1.84 on its smooth lines): the order-3 band is
-the measured one, with margin.
+`test_field_estimate` (up to 1.84 on its smooth lines): the layer's order-3
+band is the measured one, with margin.
 
     rate of the plane-wave estimate, 1296 to 10368 tets   0.90 (h^p would be 2)
     refine_mesh, tolerance 0.2           converges at 6140 tets, estimate 0.195
@@ -90,20 +90,30 @@ FREQUENCY = fs.F0 / 2
 THICKNESS = 0.25
 WAVE = gfem.PlaneWave("w", theta=0.4, phi=0.3, polarization="TM")
 
-#: Asserted effectivity at order 2 (the target band is (0.9, 1.8); measured
-#: values in the module docstring, with margin).
-EFFECTIVITY = {
-    "plane wave in a layer": (0.9, 1.8),
-    "lumped port in a layer": (0.9, 1.8),
-    "plane wave on absorbing faces": (0.9, 1.8),
-    "dipole in a layer": (0.9, 1.8),
+#: Asserted effectivity at order 2, per estimate kind then per case (the
+#: target band is (0.9, 1.8); measured values in the module docstring). The
+#: layer cases measured 1.75 and 1.72 against the 1.8 ceiling: the
+#: effectivity of a case is deterministic (the same mesh, a direct solve,
+#: round-off near 1e-12 relative across platforms), so the margin that matters
+#: is that round-off, not a statistical spread, and the band is kept.
+EFFECTIVITY_BY_KIND = {
+    "field": {
+        "plane wave in a layer": (0.9, 1.8),
+        "lumped port in a layer": (0.9, 1.8),
+        "plane wave on absorbing faces": (0.9, 1.8),
+        "dipole in a layer": (0.9, 1.8),
+    },
 }
-#: Asserted effectivity at order 3 (measured 1.98 and 1.23, with margin); the
-#: layer case is above the (0.9, 1.8) target, as the order-3 lines are.
-ORDER_3_EFFECTIVITY = {
-    "plane wave in a layer": (0.9, 2.1),
-    "plane wave on absorbing faces": (0.9, 1.8),
+#: Asserted effectivity at order 3 (measured 1.23 on absorbing faces), claimed
+#: with order 2 as "<case>, order 3".
+ORDER_3_EFFECTIVITY_BY_KIND = {
+    "field": {"plane wave on absorbing faces": (0.9, 1.8)},
 }
+#: The order-3 layer case measured 1.98, above the (0.9, 2.0) the order-3 lines
+#: of `test_field_estimate` reach: asserted to 2.1 and quoted on its own.
+OVERESTIMATES = {"plane wave in a layer at order 3": ("field", (0.9, 2.1))}
+#: No configuration here is unclaimed.
+WITNESSES: dict[str, tuple[str, tuple[float, float]]] = {}
 #: The measured band of the estimate's rate under a uniform split (1296 to
 #: 10368 tetrahedra, the block's singular edges): measured 0.90, below p = 2.
 RATE_BAND = (0.6, 1.3)
@@ -225,7 +235,7 @@ def test_the_field_effectivity_in_a_layer(layered):
         model, result, ref, _column(kind), incident=kind == "plane wave in a layer"
     )
     assert estimate.kind == "field"
-    low, high = EFFECTIVITY[kind]
+    low, high = EFFECTIVITY_BY_KIND["field"][kind]
     assert low <= estimate.value / error <= high, (kind, estimate.value / error)
 
 
@@ -233,7 +243,7 @@ def test_the_field_effectivity_in_a_layer_at_order_3(tmp_path):
     kind = "plane wave in a layer"
     model, result, ref, estimate = _case(tmp_path, kind, order=3, reference=5)
     error = _true_error(model, result, ref, "w", incident=True)
-    low, high = ORDER_3_EFFECTIVITY[kind]
+    low, high = OVERESTIMATES[f"{kind} at order 3"][1]
     assert low <= estimate.value / error <= high, estimate.value / error
 
 
@@ -291,7 +301,7 @@ def test_the_field_effectivity_under_an_incident_field_on_absorbing_faces(tmp_pa
     ref = gfem.solve(model, problem, options=ORDER(4))
     estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
     error = _true_error(model, result, ref, "w", incident=True)
-    low, high = EFFECTIVITY["plane wave on absorbing faces"]
+    low, high = EFFECTIVITY_BY_KIND["field"]["plane wave on absorbing faces"]
     assert low <= estimate.value / error <= high, estimate.value / error
 
 
@@ -302,7 +312,7 @@ def test_the_field_effectivity_on_absorbing_faces_at_order_3(tmp_path):
     ref = gfem.solve(model, problem, options=ORDER(5))
     estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
     error = _true_error(model, result, ref, "w", incident=True)
-    low, high = ORDER_3_EFFECTIVITY["plane wave on absorbing faces"]
+    low, high = ORDER_3_EFFECTIVITY_BY_KIND["field"]["plane wave on absorbing faces"]
     assert low <= estimate.value / error <= high, estimate.value / error
 
 
@@ -344,7 +354,7 @@ def test_the_field_effectivity_of_a_dipole_in_a_layer(tmp_path):
     estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
     ball = kernels.source_balls(model.mesh, result.sources)["d"]
     error = _true_error(model, result, ref, "d", incident=False, excluded=ball)
-    low, high = EFFECTIVITY["dipole in a layer"]
+    low, high = EFFECTIVITY_BY_KIND["field"]["dipole in a layer"]
     assert low <= estimate.value / error <= high, estimate.value / error
 
 

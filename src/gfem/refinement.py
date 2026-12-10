@@ -128,6 +128,16 @@ class FieldEstimator:
     `refine_mesh` marks a ball whole when the largest indicator of its
     tetrahedra and of those around it would be marked.
 
+    A perfectly matched layer (`gfem.PML`) on a driven result counts in the
+    estimate with its stretched material: the fluxes are recovered from the
+    stretched curl, and the norm weighs the layer by the moduli
+    :math:`|\Lambda_i|\,\varepsilon_r` of the permittivity and
+    :math:`|\Lambda_i|^{-1}\mu_r^{-1}` of the inverse permeability, with
+    :math:`\Lambda` the stretch tensor at the solve frequency. Under an
+    incident field the tetrahedra of the layer read the scattered field (the
+    one the layer's equations hold) and the others the total field. An
+    eigenmode result on a model with a layer has no field estimate.
+
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
     """
@@ -621,18 +631,19 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             the dipole).
         MeshRefinementUnsupportedError: The estimator or the result has no
             estimate in this version of gfem (``feature`` names what): an
-            adaptive sweep, a periodic model, a driven result with an incident
-            field, a current or a polarization source, or with a point dipole
-            under a `QuantityEstimator`, a driven
-            or eigenmode result on a model with a `gfem.PML`, another result
-            type, a result
-            solved at order 1, a quantity entry with no verified estimate (an S
-            entry read at a lumped port with no resistance, whose row is
-            undefined; an S entry or a driven objective beside an impedance or
-            absorbing surface, a lumped port across a permeability contrast or
-            a permittivity law at :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a
-            plasmon-bound mode; see `QuantityEstimator`), or an objective
-            reading what it may not.
+            adaptive sweep, a periodic model, a driven result with a line or
+            surface current or a polarization source, or with an incident
+            field or a point dipole under a `QuantityEstimator`, a driven
+            result on a model with a `gfem.PML` under a `QuantityEstimator`,
+            an eigenmode result on a model with a `gfem.PML`, another result
+            type, a result solved at order 1, a quantity entry with no
+            verified estimate (an S entry read at a lumped port with no
+            resistance, whose row is undefined; an S entry or a driven
+            objective beside an impedance or absorbing surface, a lumped port
+            across a permeability contrast or a permittivity law at
+            :math:`-20 < \mathrm{Re}\,\varepsilon < 0`; a plasmon-bound
+            mode; see `QuantityEstimator`), or an objective reading what it
+            may not.
         DegenerateModeError: A `QuantityEstimator` names a mode of a
             degenerate cluster, or one within the default
             `SolverOptions.cluster_rtol` of another mode (the message names
@@ -793,9 +804,11 @@ def refine_mesh(
         MeshRefinementUnsupportedError: The problem or the estimator has no
             mesh refinement (``feature`` names what): an adaptive sweep, a port
             mode problem, a periodic model or a Bloch wave vector, a driven
-            problem with an incident field, a current or a polarization source, or
-            with a point dipole under a `QuantityEstimator`, a driven or
-            eigenmode problem on a model with a `gfem.PML` (before any solve),
+            problem with a line or surface current or a polarization source,
+            or with an incident field or a point dipole under a
+            `QuantityEstimator`, a driven problem on a model with a `gfem.PML`
+            under a `QuantityEstimator`, an eigenmode problem on a model with
+            a `gfem.PML` (all before any solve),
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven

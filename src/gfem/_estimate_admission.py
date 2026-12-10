@@ -437,15 +437,12 @@ def _check_layer(
 
     The field estimate of a driven result admits the layer (its stretched
     fluxes and moduli); a quantity estimate and any eigenmode estimate do not.
+    The eigenmode refusal is chosen by the problem, whatever the estimator: its
+    remedy is not the field estimate.
     """
     if field and driven:
         return
-    raise _pml.refuse_estimate(
-        subject,
-        pml,
-        problem,
-        field=field,
-    )
+    raise _pml.refuse_estimate(subject, pml, problem, eigenmode=not driven)
 
 
 def _refuse_dipole_quantity(

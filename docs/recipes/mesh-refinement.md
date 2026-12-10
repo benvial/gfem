@@ -238,8 +238,10 @@ How gfem checks the estimates against known answers:
 a plane wave or other incident field, and a point dipole.
 
 - **Layer.** The layer counts in the estimate with the weight of its
-  stretched material: the modulus of the stretch, $|\Lambda|$, in place of the
-  background tensor.
+  stretched material: the modulus of the stretch, $|\Lambda|$, times the
+  background's, $|\Lambda|\,\varepsilon_r$ for the permittivity and
+  $|\Lambda|^{-1}\mu_r^{-1}$ for the inverse permeability. Under an incident
+  field the layer's tetrahedra read the scattered field.
 - **Point dipole.** The field is singular at the source, so the dipole's
   field is measured outside a ball around it, and the ball's own tetrahedra
   stay out of its estimate and of the energy it is relative to; the ports and
@@ -260,12 +262,11 @@ a plane wave or other incident field, and a point dipole.
   every kept column per frequency. To estimate the source alone, solve it with
   `Driven(..., excite=())`.
 
-Measured effectivity of the field estimate (estimate over true error):
-
-| | `order=2` | `order=3` |
-|---|---|---|
-| Layer or incident field | 1.30 to 1.75 | 1.23 to 1.98 |
-| Point dipole | 1.03 to 1.26 | 1.17 to 1.79 |
+The layer, incident-field and dipole cases measured between
+{gfem-effectivity}`field low` and {gfem-effectivity}`field high` times the true
+error at `order=2` and `order=3`, as the other field cases do; a layer under a
+plane wave at `order=3` measured up to
+{gfem-effectivity}`plane wave in a layer at order 3 high`.
 
 Along a `refine_mesh` run on a dipole at `order=2` it stayed between 0.93 and
 1.18, and the true error between 0.92 and 1.25 times that of a uniform mesh
@@ -291,7 +292,9 @@ bounds: the Limits below hold.
   adaptive sweep, a port mode, a periodic or thermal problem, an eigenmode
   problem on a model with a {term}`perfectly matched layer`, and `order=1`. A quantity estimate of a
   model with a layer, an incident field or a point dipole raises too: use
-  `FieldEstimator` ({ref}`mesh-refinement-open`). It runs on one
+  `FieldEstimator` ({ref}`mesh-refinement-open`). Both estimators refuse a
+  polarization source, a line current and a surface current, each under its
+  own name. It runs on one
   process: refine, then solve `ref.model` on ranks
   ({doc}`distributed-solve`).
 

@@ -65,7 +65,7 @@ from gfem._engine.dispersion import (
 )
 from gfem._engine.domain import em_region, pec_surfaces
 from gfem._engine.fields import fe_space
-from gfem._engine.mesh import EngineMesh
+from gfem._engine.mesh import EngineMesh, cell_domains
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
 from gfem._field import Field
@@ -297,7 +297,9 @@ class FluxRecovery:
             in_layer = np.asarray(layer_tetrahedra(model.mesh, model.pml), bool)
             self.layer = coefficient(self.built, in_layer.astype(float))
             if layer_cut:
-                self._cracks |= _layer_faces(self.built, self.region, in_layer)
+                self._cracks |= _layer_faces(
+                    model.mesh, self.built, self.region, in_layer
+                )
         self.natural = _natural_surfaces(model, cracks=cracks, sheets=sheets)
         self._constrained = _exterior_elements(
             self.built, self.region, set(self.natural)
@@ -563,24 +565,37 @@ def _congruence(
 
 
 def _layer_faces(
-    built: EngineMesh, region: ngs.Region, in_layer: np.ndarray
+    mesh: Mesh, built: EngineMesh, region: ngs.Region, in_layer: np.ndarray
 ) -> frozenset[int]:
-    """NGSolve face numbers between a layer tetrahedron and a physical one."""
-    mesh = built.mesh
-    inside = region.Mask()
+    """NGSolve face numbers between a layer tetrahedron and a physical one.
+
+    Found in array form from the tetrahedra's face triples; only the faces of
+    the cut (the layer's inner surface) are then looked up in NGSolve, among
+    the faces of one of their tetrahedra.
+    """
+    tets = np.sort(np.asarray(mesh.tetrahedra), axis=1)
+    _, domain = cell_domains(mesh)
+    inside = np.asarray(region.Mask(), bool)[domain - 1]
+    layer = np.asarray(in_layer, bool)
+    # the four faces of every tetrahedron as sorted node triples; a face of two
+    # tetrahedra is two equal rows, adjacent once the rows are sorted
+    triples = tets[:, [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]].reshape(-1, 3)
+    owner = np.repeat(np.arange(len(tets)), 4)
+    order = np.lexsort(triples.T[::-1])
+    triples, owner = triples[order], owner[order]
+    shared = (triples[1:] == triples[:-1]).all(axis=1)
+    first, second = owner[:-1][shared], owner[1:][shared]
+    cut = inside[first] & inside[second] & (layer[first] != layer[second])
+    cells = np.empty(len(built.cell_order), dtype=np.int64)
+    cells[built.cell_order] = np.arange(len(built.cell_order))  # gfem cell -> NGSolve
+    triangles = triples[:-1][shared][cut]
     faces = set()
-    for f in range(mesh.nface):
-        owners = [
-            e.nr
-            for e in mesh[ngs.NodeId(ngs.FACE, f)].elements
-            if inside[mesh[e].index]
-        ]
-        if (
-            len(owners) == 2
-            and in_layer[built.cell_order[owners[0]]]
-            != in_layer[built.cell_order[owners[1]]]
-        ):
-            faces.add(f)
+    for tet, triangle in zip(first[cut], triangles, strict=True):
+        for face in built.mesh[ngs.ElementId(ngs.VOL, int(cells[tet]))].faces:
+            nodes = sorted(built.node_order[v.nr] for v in built.mesh[face].vertices)
+            if nodes == triangle.tolist():
+                faces.add(face.nr)
+                break
     return frozenset(faces)
 
 
