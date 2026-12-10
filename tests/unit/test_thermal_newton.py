@@ -4,6 +4,7 @@ The bars are structured tetrahedral meshes along z (1 um square cross-section,
 lengths in um); the Kirchhoff transform of a power law gives their closed form.
 """
 
+import functools
 import logging
 import re
 
@@ -12,7 +13,7 @@ import pytest
 import structured_meshes as sm
 
 import gfem
-from gfem._engine import points, quadrature
+from gfem._engine import newton, points, quadrature
 from gfem._engine.thermal import SteadyThermalRule, _Conduction
 from gfem._linalg.base import free_mask
 
@@ -230,6 +231,14 @@ def test_a_steep_table_is_damped(bar, records):
     assert float(np.asarray(result.temperature.coefficients).max()) > 1e4
 
 
+# This table's end layer (310 to 320 K within ~30 nm, where k falls to 1) is
+# far below the element size, and the discrete system has more than one
+# branch: followed from zero load in steps of 1/50, its Jacobian turns
+# singular (smallest over largest singular value from 9e-4 to 1e-6) at 0.44
+# of the load at order 1 and 0.43 at order 2, on this bar. At order 1 the
+# ramp's steps of 1/2 land past the fold on a branch that reaches the full
+# load; at order 2 none does, so the order-2 continuation check is the
+# smooth law below.
 def test_a_large_source_is_reached_by_continuation(bar, records):
     steep = TL.table([300.0, 310.0, 320.0], [148.0, 10.0, 1.0])
     model = _model(bar, _law_material(steep))
@@ -239,6 +248,74 @@ def test_a_large_source_is_reached_by_continuation(bar, records):
     assert solve.converged
     assert solve.continuation_steps >= 1
     assert solve.smallest_step is not None
+
+
+# k = k0 (T/T0)^20 rises steeply with T. The first linear solve, k frozen at
+# k(T0), puts the bar's middle at T0 + q L^2 / (8 k0) = 1.4e4 K against 416 K
+# exact; from there Newton on this convex law closes about 1/21 of the gap
+# per step while far (T_{n+1} - T ~ a / (a + 1) (T_n - T)), so the full load
+# needs 78 iterations by plain Newton (measured at both orders with the cap
+# lifted) against the cap of 50: plain Newton fails, the ramp's steps 1/2
+# and 1 then converge (63 iterations in all, measured).
+STEEP_RISE = TL.power(K0, 20.0, reference_temperature=T0)
+STEEP_RISE_SOURCE = 1e18  # W/m^3
+
+
+def _kirchhoff_middle(q, exponent):
+    r"""The exact temperature in the middle of a bar with both ends at $T_0$.
+
+    $U(T) - U(T_0) = q L^2 / 8$ there, $U = k_0 T_0 (T/T_0)^{a+1} / (a + 1)$.
+    """
+    w = q * (LENGTH * UM) ** 2 / 8
+    return T0 * (1 + (exponent + 1) * w / (K0 * T0)) ** (1 / (exponent + 1))
+
+
+# Tolerances. Against the closed form: the ends hold a layer of width
+# 2 k0 T0 / ((a + 1) q L) ~ 1 nm that no mesh here resolves, so the middle's
+# error is the discretization's, measured 0.48 K (order 1) and 0.015 K
+# (order 2) on this 8-layer bar, 0.27 K and 0.023 K on 16 layers; the bounds
+# are 1.5 times the larger. The ramp's half-load state sits 13 K below, the
+# first linear solve 1.4e4 K above, so the check tells them apart.
+# Against plain Newton on the same discrete system: both states have
+# |R_i| <= 64 eps s_i on every row, so they differ by at most
+# 2 * 64 eps ||A^{-1}||_inf max T, A the Jacobian with rows divided by s and
+# columns times max T: ||A^{-1}||_inf measured 39 (order 1) and 251
+# (order 2), taken as 50 and 300; the difference measured 8.6 and 51
+# eps max T.
+@pytest.mark.parametrize(
+    "case", [(1, 0.75, 50.0), (2, 0.035, 300.0)], ids=["order 1", "order 2"]
+)
+def test_a_load_plain_newton_misses_is_reached_by_continuation(
+    bar, records, monkeypatch, case
+):
+    order, discretization, inverse_norm = case
+    model = _model(bar, _law_material(STEEP_RISE))
+    problem = gfem.SteadyThermal(_heat(STEEP_RISE_SOURCE))
+    ramped = gfem.solve(model, problem, options=_direct(order))
+    (solve,) = _solves(records)
+    assert solve.converged
+    assert solve.continuation_steps >= 1
+    assert solve.smallest_step is not None
+    middle = np.array([0.5, 0.5, LENGTH / 2]) * UM
+    got = float(np.asarray(ramped.temperature.at(middle)))
+    assert abs(got - _kirchhoff_middle(STEEP_RISE_SOURCE, 20.0)) < discretization
+
+    # the same discrete system by plain Newton, its iteration cap lifted
+    monkeypatch.setattr(
+        newton, "newton", functools.partial(newton.newton, max_iterations=500)
+    )
+    plain = gfem.solve(model, problem, options=_direct(order))
+    _, plain_solve = _solves(records)
+    assert plain_solve.converged
+    assert plain_solve.continuation_steps == 0
+    assert 60 <= plain_solve.iterations <= 100  # 78 measured: beyond the cap
+    want = np.asarray(plain.temperature.coefficients)
+    np.testing.assert_allclose(
+        np.asarray(ramped.temperature.coefficients),
+        want,
+        rtol=0,
+        atol=2 * newton.FLOOR_ULPS * EPS * inverse_norm * float(want.max()),
+    )
 
 
 def test_a_non_uniform_bar_matches_the_kirchhoff_value_on_a_coarse_mesh(bar):
