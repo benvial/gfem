@@ -24,7 +24,7 @@ from gfem._checks import is_staging, is_traced
 from gfem._domain import physics_of
 from gfem._dual_supply import _adjoint_ports, _excited
 from gfem._floquet import floquet_ports_in
-from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION, LineCurrent, SurfaceCurrent
 from gfem._text import hertz
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
 from gfem.mesh import _is_model_mesh
@@ -472,6 +472,10 @@ def _refuse_source(subject: str, source: Any) -> MeshRefinementUnsupportedError:
         feature = "incident field"
     elif isinstance(source, POLARIZATION):
         feature = "polarization source"
+    elif isinstance(source, LineCurrent):
+        feature = "line current"
+    elif isinstance(source, SurfaceCurrent):
+        feature = "surface current"
     else:
         feature = "point dipole"
     return MeshRefinementUnsupportedError(

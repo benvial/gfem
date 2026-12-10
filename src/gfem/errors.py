@@ -482,7 +482,8 @@ class MeshRefinementUnsupportedError(NotImplementedError):
         feature: What has no path: ``"adaptive sweep"``, ``"port mode"``,
             ``"periodic"``, ``"bloch"``, ``"floquet port"``,
             ``"perfectly matched layer"``, ``"incident field"``,
-            ``"point dipole"``, or an estimator
+            ``"point dipole"``, ``"line current"``, ``"surface current"``,
+            or an estimator
             or problem type that this version of gfem cannot estimate yet.
     """
 
