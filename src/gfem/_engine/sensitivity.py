@@ -48,12 +48,17 @@ curl term), on the pinned rule like its forward form:
 - curl, ``int (C curl u) . curl v``: ``T = C^T cv (x) cu + C cu (x) cv -
   (C cu . cv) I``;
 - gradient (H1), ``int (C grad u) . grad v``: the value tensor of the
-  gradients.
+  gradients;
+- value of an H1 scalar on a 2D mesh, ``int c u v``: ``T = c u v I`` (a
+  scalar is transported unchanged, only the measure moves), and the gradient
+  tensor above with ``I`` of the mesh's dimension.
 
 Surface terms of the two shapes the operators have, tangential traces
 ``int c u_t . v_t`` and normal curls ``int c (n . curl u)(n . curl v)``,
 use the same kind of hand-written transport on their faces (see
-`_trace_shape`): on gsim meshes the metal shells carry as many faces as the
+`_trace_shape`; on a 2D mesh the line terms ``int c u v`` and ``int c
+grad_t u . grad_t v`` change by ``int c u v tr Gs`` and ``-int c grad_t u .
+grad_t v tr Gs``): on gsim meshes the metal shells carry as many faces as the
 volume has elements, so they are not cheap. Any other surface form is
 differentiated by NGSolve's ``DiffShape``, on the real Lagrangian
 ``Re(theta a(l, r))`` written with real fields only (``DiffShape``
@@ -217,6 +222,7 @@ __all__ = [
     "is_thermal_value",
     "law_key",
     "sensitivity",
+    "shape_cotangent",
     "unsupported",
     "velocity_space",
 ]
@@ -279,11 +285,11 @@ class Term:
     Attributes:
         name: The term's key in the pairs' `FieldPair.weights`.
         kind: ``"gradient"`` (``int (C grad u) . grad v``, H1), ``"value"``
-            (``int (C u) . v``, H(curl)), ``"curl"`` (``int (C curl u) .
+            (``int (C u) . v``, H(curl) or an H1 scalar), ``"curl"`` (``int (C curl u) .
             curl v``), ``"trace"`` (``int c u_t . v_t`` on a surface),
             ``"curl trace"`` (``int c (n . curl u)(n . curl v)``),
             ``"tangential gradient"`` (``int c grad_t u . grad_t v`` on a
-            line of a 2D mesh, H1; no node pass), or
+            line of a 2D mesh, H1; node-differentiable like the traces), or
             ``"surface"`` (any other surface form, differentiated by
             ``DiffShape``). The material pass integrates the kind's bare
             integrand (`INTEGRANDS`).
@@ -1419,11 +1425,15 @@ def _law_integral(
     return complex(read(form)[0].sum())
 
 
-def _transport(term: Term, u: Any, v: Any) -> Any:
-    """The transport tensor of ``term`` for fields ``u``, ``v`` (module doc)."""
+def _transport(term: Term, u: Any, v: Any, dim: int) -> Any:
+    """The transport tensor of ``term`` for fields ``u``, ``v`` (module doc).
+
+    ``dim`` is the mesh dimension: the identity is ``Id(dim)``, and the value
+    term of an H1 scalar (``u.dim == 1``) moves only its measure, ``c u v I``.
+    """
     c = term.coefficient
     tensor = len(c.dims) == 2
-    identity = ngs.Id(3)
+    identity = ngs.Id(dim)
     if term.kind == "curl":
         cu, cv = ngs.curl(u), ngs.curl(v)
         if tensor:
@@ -1438,6 +1448,8 @@ def _transport(term: Term, u: Any, v: Any) -> Any:
         )
     if term.kind == "gradient":
         u, v = ngs.grad(u), ngs.grad(v)
+    elif u.dim == 1:
+        return (c * u * v) * identity
     if tensor:
         cu, ctv = c * u, c.trans * v
         return (cu * v) * identity - ngs.OuterProduct(u, ctv) - ngs.OuterProduct(v, cu)
@@ -1483,7 +1495,8 @@ def _volume_shape(
     """
     gw = ngs.grad(w)
     totals: dict[bool, Any] = {}
-    moved: list[Any] = [None, None, None]
+    dim = pair.space.mesh.dim
+    moved: list[Any] = [None] * dim
     slopes: dict[int, list] = {}
     for a, lefts in _parts(pair.space, pair.left):
         for b, rights in _parts(pair.space, pair.right):
@@ -1492,9 +1505,11 @@ def _volume_shape(
                 factor: complex | float = weight.real if weight.imag == 0 else weight
                 derivatives = term.kind != "value" and not term.position
                 if term.position and id(term) not in slopes:
-                    slopes[id(term)] = [term.coefficient.Diff(c) for c in _COORDINATES]
+                    slopes[id(term)] = [
+                        term.coefficient.Diff(c) for c in _COORDINATES[:dim]
+                    ]
                 for u, v in zip(lefts, rights, strict=True):
-                    part = factor * _transport(term, u, v)
+                    part = factor * _transport(term, u, v, dim)
                     total = totals.get(derivatives)
                     totals[derivatives] = part if total is None else total + part
                     if not term.position:
@@ -1544,6 +1559,7 @@ def _field_shape(
         The complex vector of the real and imaginary parts assembled apart.
     """
     gw = ngs.grad(w)
+    dim = pair.space.mesh.dim
     v = pair.space.TestFunction()
     out = np.zeros(pair.space.ndof, complex)
     for factor, fields in _parts(pair.space, pair.right):
@@ -1554,7 +1570,9 @@ def _field_shape(
             dx = rule(pair.order, definedon=pair.domain, definedonelements=elements)
             # InnerProduct conjugates its second argument: the real grad W goes there
             form += (
-                theta.real * ngs.InnerProduct(_transport(term, v, fields[0]), gw) * dx
+                theta.real
+                * ngs.InnerProduct(_transport(term, v, fields[0], dim), gw)
+                * dx
             )
         form.Assemble()
         out += factor * form.vec.FV().NumPy()
@@ -1572,6 +1590,11 @@ def _trace_shape(terms: Sequence[tuple[Term, complex]], pair: FieldPair, w: Any)
       Gs v_t - v_t . Gs u_t)``;
     - ``int c (n . curl u)(n . curl v)`` (a surface density) by
       ``-int c (n . curl u)(n . curl v) tr Gs``.
+
+    On a 2D mesh the lines carry H1 scalars, which are transported unchanged:
+    ``int c u v`` changes by ``int c u v tr Gs``, and the tangential gradient
+    ``int c d_t u d_t v`` (``d_t`` the derivative along the segment) by
+    ``-int c d_t u d_t v tr Gs``.
 
     Raises:
         NonDifferentiableError: A trace term has a tensor coefficient (an
@@ -1596,9 +1619,17 @@ def _trace_shape(terms: Sequence[tuple[Term, complex]], pair: FieldPair, w: Any)
                 factor: complex | float = weight.real if weight.imag == 0 else weight
                 total = None
                 for u, v in zip(lefts, rights, strict=True):
-                    if term.kind == "trace":
+                    if term.kind == "trace" and u.dim == 1:
+                        # a scalar's trace is itself: only the length moves
+                        part = (u * v) * divergence
+                    elif term.kind == "trace":
                         ut, vt = u.Trace(), v.Trace()
                         part = (ut * vt) * divergence - ut * (gs * vt) - vt * (gs * ut)
+                    elif term.kind == "tangential gradient":
+                        # on a segment an H1 field's grad is its tangential
+                        # derivative; its density scales by 1 / (1 + tr Gs)^2
+                        # against ds by (1 + tr Gs)
+                        part = -(ngs.grad(u) * ngs.grad(v)) * divergence
                     else:
                         part = -(ngs.curl(u).Trace() * ngs.curl(v).Trace()) * divergence
                     total = part if total is None else total + part
@@ -1684,18 +1715,38 @@ def _nodal(out: np.ndarray, values: np.ndarray, built: Any) -> None:
 def _node_pass(
     model: Model, pairs: list[FieldPair], terms: Sequence[Term], comm: Any = None
 ) -> np.ndarray:
+    """`shape_cotangent` on the model's mesh and periodic pairs."""
+    return shape_cotangent(
+        model.mesh,
+        model._periodic,  # noqa: SLF001
+        pairs,
+        terms,
+        comm,
+    )
+
+
+def shape_cotangent(
+    mesh: Any,
+    periodic: Any,
+    pairs: list[FieldPair],
+    terms: Sequence[Term],
+    comm: Any = None,
+) -> np.ndarray:
     """``sum_pairs sum_t theta_t d a_t(left, right) / dX``, (n_nodes, dim), per m.
 
-    A 2D mesh gives only ``"surface"`` terms, whose ``DiffShape`` carries the
-    whole transport. The form holds a load: a rank's part at each of its
-    vertices, shared ones too.
+    The mesh-level core of the node pass: it reads the mesh and its periodic
+    pairs only, through the discretization the forward's spaces live on
+    (`discretization` under the same key). Volume, trace and tangential
+    gradient terms carry hand-written transport, the others ``DiffShape``.
+    The form holds a load: a rank's part at each of its vertices, shared ones
+    too.
 
     On a curved mesh the velocity is ``VectorH1`` of order 2, so that it moves
     corners and mid-edge nodes alike, every shape term is integrated on the
     forward's rule, and the hierarchical edge values map to nodal cotangents
     (`_nodal`).
     """
-    built = discretization(model.mesh, model._periodic, comm).built  # noqa: SLF001
+    built = discretization(mesh, periodic, comm).built
     curved = built.edge_nodes is not None
     space = velocity_space(built)
     w = space.TestFunction()
@@ -1709,13 +1760,9 @@ def _node_pass(
             if theta is None or theta == 0:
                 continue
             weighted = (term, theta * built.scale**term.length_power)
-            if term.kind == "tangential gradient":  # pragma: no cover
-                # a 2D model's rule refuses the node coordinates first
-                msg = f"The term {term.name!r} has no shape derivative."
-                raise NonDifferentiableError(msg)
             if term.kind == "surface":
                 surface.append(weighted)
-            elif term.kind in ("trace", "curl trace"):
+            elif term.kind in ("trace", "curl trace", "tangential gradient"):
                 traces.append(weighted)
             else:
                 volume.setdefault(id(term.elements), []).append(weighted)
@@ -1731,8 +1778,8 @@ def _node_pass(
                 form += part
                 empty = False
     if empty:
-        return np.zeros((len(model.mesh.imported_nodes), model.mesh.dim))
-    return assembled_nodes(model, built, space, form)
+        return np.zeros((len(mesh.imported_nodes), mesh.dim))
+    return assembled_nodes(mesh, built, space, form)
 
 
 def velocity_space(built: Any) -> ngs.FESpace:
@@ -1745,7 +1792,7 @@ def velocity_space(built: Any) -> ngs.FESpace:
 
 
 def assembled_nodes(
-    model: Model, built: Any, space: ngs.FESpace, form: ngs.LinearForm
+    mesh: Any, built: Any, space: ngs.FESpace, form: ngs.LinearForm
 ) -> np.ndarray:
     """The nodal cotangent ``(n_nodes, dim)``, per m, of a shape form on ``space``.
 
@@ -1753,8 +1800,8 @@ def assembled_nodes(
     here, its values on a curved mesh's hierarchical basis map to the nodal
     cotangents (`_nodal`), on a straight one they sit at the vertices.
     """
-    dim = model.mesh.dim
-    out = np.zeros((len(model.mesh.imported_nodes), dim))
+    dim = mesh.dim
+    out = np.zeros((len(mesh.imported_nodes), dim))
     form.Assemble()
     # a rank with no elements has no vertices: its count is not to be inferred
     values = form.vec.FV().NumPy().reshape(dim, space.ndof // dim).T

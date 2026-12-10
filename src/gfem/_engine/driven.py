@@ -5317,7 +5317,7 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
         if wave and waves is None:
             continue
         for surface in surfaces_of(port):
-            on = mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag]
+            on = mesh.surface_elements[mesh.elements(surface)]
             off = np.unique(on)[moved[np.unique(on)]]
             if len(off):
                 distance = np.linalg.norm(
