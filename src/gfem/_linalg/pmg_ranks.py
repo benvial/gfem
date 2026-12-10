@@ -216,10 +216,16 @@ def set_up(
     is_complex = bool(space.is_complex)
     free = free_mask(handle._freedofs, ndof)  # noqa: SLF001
     cells = pmg.mesh_cells(space.mesh) if handle._cells is None else handle._cells()  # noqa: SLF001
-    base = pmg.direct_set(space, *cells[:4])
-    rule = layout.held_by_any(free_mask(base.dofs, ndof)) & free
+    # a rank without cells (rank 0 of NGSolve's distributed mesh) has no DOFs and an
+    # empty direct set; it still takes part in every exchange below
+    if len(cells.tets):
+        base = pmg.direct_set(space, *cells[:4])
+        local, poor_cells = free_mask(base.dofs, ndof), base.poor_cells
+    else:
+        local, poor_cells = np.zeros(ndof, dtype=bool), 0
+    rule = layout.held_by_any(local) & free
     # cells belong to one rank each, so the poor cells add up
-    poor = int(_mpi.reduce_bcast(comm, np.array([float(base.poor_cells)]))[0])
+    poor = int(_mpi.reduce_bcast(comm, np.array([float(poor_cells)]))[0])
     shared = _shared(layout, ndof)
     layer = layout.held_by_any(_interface_layer(space, shared))
     mask = (rule | shared | layer) & free
