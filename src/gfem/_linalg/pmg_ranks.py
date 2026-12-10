@@ -26,12 +26,21 @@ those DOFs are complete in the local matrix, and the non-shared DOFs of two rank
 never couple, so the sweep is an exact block Gauss-Seidel of the global matrix
 (in another block order) and needs no communication. A hybrid or restricted
 additive smoother over the interface would need matrix entries from the
-neighbours and would lose symmetry.
+neighbours and would lose symmetry. A general operator (a Bloch phase) has dense
+block inverses on its own local matrix, as on one process.
 
 **The direct level.** The operator on the direct set is factored as BDDC's coarse
 problem is (`gfem._linalg.coarse`): by MUMPS across ranks with the MPI PETSc
 stack, by NGSolve's master inverse on rank 0 without it. The two routes give the
 same iterations and the same $S$ to round-off, so the route is never an option.
+A general operator is factored by LU on both routes: MUMPS's, and on rank 0
+PARDISO's or UMFPACK's, never sparse Cholesky.
+
+**Periodic pairs.** Each rank's mesh holds its pairs' point identifications
+(`rank_cells`), so the direct set is counted on the rank's identified cells, and
+the stars of the vertices a pair identifies on that rank merge into one block, as
+on one process. A periodic DOF whose identified copies sit on two ranks is shared:
+it joins the direct set with the interface, and its cells join the layer.
 """
 
 from __future__ import annotations
@@ -43,7 +52,9 @@ import numpy as np
 
 from gfem import _mpi, _petsc, _timing
 from gfem._linalg import coarse, pmg, report
-from gfem._linalg.base import free_mask, host_bytes
+from gfem._linalg.base import equals_its_transpose, free_mask, host_bytes
+from gfem._linalg.direct import GENERAL_INVERSE
+from gfem._linalg.pardiso import pardiso_inverse
 
 if TYPE_CHECKING:
     from gfem._linalg.pmg import PmgHandle
@@ -52,7 +63,9 @@ if TYPE_CHECKING:
 LABEL = "the p-multigrid's direct level"
 
 
-def rank_cells(space: ngs.FESpace, pml_names: tuple[str, ...] = ()) -> pmg.Cells:
+def rank_cells(
+    space: ngs.FESpace, pml_names: tuple[str, ...] = (), *, periodic: bool = False
+) -> pmg.Cells:
     """This rank's cells that carry ``space``'s DOFs, as `gfem._linalg.pmg.Cells`.
 
     A rank without cells (rank 0 of NGSolve's distributed mesh) has none, and so
@@ -62,6 +75,9 @@ def rank_cells(space: ngs.FESpace, pml_names: tuple[str, ...] = ()) -> pmg.Cells
         space: The rank's local first-kind Nédélec space.
         pml_names: The names of the perfectly matched layer's regions; the
             local mesh's materials carry them.
+        periodic: Whether ``space`` is the periodic space of its mesh's pairs;
+            the cells then carry the pairs the rank's mesh identifies
+            (`local_pairs`).
     """
     mesh = space.mesh
     ngmesh = mesh.ngmesh
@@ -77,7 +93,25 @@ def rank_cells(space: ngs.FESpace, pml_names: tuple[str, ...] = ()) -> pmg.Cells
     if pml_names:
         names = np.array(mesh.GetMaterials(), dtype=object)
         pml = np.isin(names[np.asarray(everything["index"][elements]) - 1], pml_names)
-    return pmg.Cells(nodes, tets, elements, pml)
+    pairs = local_pairs(ngmesh) if periodic else ()
+    return pmg.Cells(nodes, tets, elements, pml, pairs)
+
+
+def local_pairs(ngmesh: object) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+    """The periodic pairs a rank's netgen mesh identifies (`pmg.Cells.pairs`).
+
+    One ``(first, second)`` per identification number, in the local vertex
+    numbering: the pairs whose two points this rank holds, in the orientation the
+    mesh was distributed with, which is the one NGSolve's periodic space reads.
+    """
+    identified = ngmesh.GetIdentifications()  # ty: ignore[unresolved-attribute]
+    n = len(identified)
+    if n == 0:
+        return ()
+    first = np.fromiter((p[0].nr0 for p in identified), np.int64, n)
+    second = np.fromiter((p[1].nr0 for p in identified), np.int64, n)
+    number = np.fromiter((p[2] for p in identified), np.int64, n)
+    return tuple((first[number == k], second[number == k]) for k in np.unique(number))
 
 
 def uses_mumps(comm: Any, *, is_complex: bool) -> bool:
@@ -89,6 +123,20 @@ def uses_mumps(comm: Any, *, is_complex: bool) -> bool:
     if not is_complex:
         return False
     return _mpi.agree_all(comm, flag=_petsc.mpi_stack_usable())
+
+
+def master_inverse(symmetry: Any, *, is_complex: bool) -> str:
+    """The inverse NGSolve gathers the direct level on rank 0 with.
+
+    Its master inverse where the operator has $A^T = A$. A general operator (a Bloch
+    phase) names its LU instead, PARDISO's with the ``mkl`` extra and UMFPACK's
+    without, as BDDC's coarse problem on rank 0 does: NGSolve gathers the matrix on
+    rank 0 for any inverse but MUMPS, and the master inverse would factor it by
+    sparse Cholesky, which reads one triangle of a matrix that has two.
+    """
+    if equals_its_transpose(symmetry, is_complex=is_complex):
+        return "masterinverse"
+    return pardiso_inverse(symmetry, is_complex=is_complex) or GENERAL_INVERSE
 
 
 class _NoSmoother:
@@ -107,7 +155,9 @@ class RankVCycle(ngs.BaseMatrix):
     As `gfem._linalg.pmg.VCycle`, with the smoother on each rank's local vectors:
     $y = 0$ (cumulated); a forward sweep of the local block Gauss-Seidel; the
     residual $r = x - A y$, the only exchange; the direct correction, cumulated;
-    a backward sweep; $y$ cumulated.
+    a backward sweep; $y$ cumulated. For a general operator (a Bloch phase) the
+    blocks are dense inverses of the local matrix itself and the cycle is not
+    symmetric, which GMRES does not need.
 
     Attributes:
         form: The form the cycle was built on.
@@ -178,7 +228,10 @@ class RankVCycle(ngs.BaseMatrix):
 
     @property
     def nbytes(self) -> int:
-        """This rank's host memory: symmetric matrix, block factors, direct level."""
+        """This rank's host memory: symmetric matrix, block factors, direct level.
+
+        A general operator has no symmetric copy.
+        """
         # the master inverse holds its factors on rank 0 and reports no size
         inverse = int(getattr(self._inverse, "nbytes", 0))
         twin = (
@@ -203,6 +256,32 @@ def _interface_layer(space: ngs.FESpace, shared: np.ndarray) -> np.ndarray:
     return layer
 
 
+def _smoother(
+    form: ngs.BilinearForm, blocks: list, *, general: bool, is_complex: bool
+) -> tuple[ngs.BilinearForm | None, Any, int]:
+    r"""The local block Gauss-Seidel over ``blocks``: its symmetric form, itself, bytes.
+
+    Band $L D L^\mathsf{T}$ blocks on a copy of the operator in symmetric storage
+    where $A^T = A$; dense block inverses on the local matrix itself for a general
+    operator, which has no symmetric copy: the band factors of one would be those
+    of another operator.
+    """
+    if general:
+        local = form.mat.local_mat
+        symmetric = None
+        size = pmg._dense_bytes(blocks, is_complex=is_complex)  # noqa: SLF001
+    else:
+        symmetric = ngs.BilinearForm(form.space, symmetric=True, symmetric_storage=True)
+        for integrator in form.integrators:
+            symmetric += integrator
+        symmetric.Assemble()
+        local = symmetric.mat.local_mat
+        size = pmg._band_bytes(blocks, is_complex=is_complex)  # noqa: SLF001
+    if not blocks:
+        return symmetric, _NoSmoother(), size
+    return symmetric, local.CreateBlockSmoother(blocks, parallel=True), size
+
+
 def set_up(
     handle: PmgHandle, form: ngs.BilinearForm
 ) -> tuple[RankVCycle, coarse.CoarseMumps | None]:
@@ -223,11 +302,12 @@ def set_up(
     ndof = int(space.ndof)
     is_complex = bool(space.is_complex)
     free = free_mask(handle._freedofs, ndof)  # noqa: SLF001
+    general = not equals_its_transpose(handle.symmetry, is_complex=is_complex)
     cells = pmg.mesh_cells(space.mesh) if handle._cells is None else handle._cells()  # noqa: SLF001
     # a rank without cells (rank 0 of NGSolve's distributed mesh) has no DOFs and an
     # empty direct set; it still takes part in every exchange below
     if len(cells.tets):
-        base = pmg.direct_set(space, *cells[:4])
+        base = pmg.direct_set(space, *cells[:4], pairs=cells.pairs)
         local, poor_cells = free_mask(base.dofs, ndof), base.poor_cells
     else:
         local, poor_cells = np.zeros(ndof, dtype=bool), 0
@@ -254,30 +334,27 @@ def set_up(
     )
     # the direct level is then exact on every rank: no smoother, so no copy or stars
     whole = int(counts[1]) == int(counts[0])
-    symmetric = None
-    smoother: Any = None
-    blocks: list = []
+    symmetric, smoother, block_bytes = None, None, 0
     if not whole:
-        symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
-        for integrator in form.integrators:
-            symmetric += integrator
-        symmetric.Assemble()
-        blocks = pmg.vertex_stars(space, free & ~shared)
-        local = symmetric.mat.local_mat
-        smoother = (
-            local.CreateBlockSmoother(blocks, parallel=True)
-            if blocks
-            else _NoSmoother()
+        # the stars of the vertices a pair identifies on this rank merge; a pair
+        # split across ranks is shared, so it is in the direct set, not in a block
+        blocks = pmg.vertex_stars(space, free & ~shared, cells.pairs)
+        symmetric, smoother, block_bytes = _smoother(
+            form, blocks, general=general, is_complex=is_complex
         )
 
     held = None
     if uses_mumps(comm, is_complex=is_complex):
-        held = coarse.CoarseMumps(form.mat, dofs, comm, symmetric=True, label=LABEL)
+        held = coarse.CoarseMumps(
+            form.mat, dofs, comm, symmetric=not general, label=LABEL
+        )
         held.columns = handle._expected_columns  # noqa: SLF001
         held.set_up()
         inverse = held
     else:
-        inverse = form.mat.Inverse(dofs, inverse="masterinverse")
+        inverse = form.mat.Inverse(
+            dofs, inverse=master_inverse(handle.symmetry, is_complex=is_complex)
+        )
 
     report.pmg_build(
         direct=int(counts[1]),
@@ -295,7 +372,7 @@ def set_up(
         symmetric,
         smoother,
         inverse,
-        pmg._band_bytes(blocks, is_complex=is_complex),  # noqa: SLF001
+        block_bytes,
         int(counts[1]),
         is_complex=is_complex,
     )

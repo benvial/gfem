@@ -701,7 +701,7 @@ def driven_operator(
         topology=model.mesh._topology,  # noqa: SLF001
         space_key=solve_key,
         latent=latent,
-        cells=_rank_cells(model, space)
+        cells=_rank_cells(model, space, periodic=bool(periodic) and paired)
         if comm is not None
         else _solve_cells(model, built),
     )
@@ -757,14 +757,17 @@ def _solve_cells(model: Model, built: EngineMesh) -> Callable[[], Cells]:
     return functools.partial(solve_cells, mesh, built, active, tags, pairs)
 
 
-def _rank_cells(model: Model, space: ngs.FESpace) -> Callable[[], Cells]:
+def _rank_cells(
+    model: Model, space: ngs.FESpace, *, periodic: bool
+) -> Callable[[], Cells]:
     """Builds this rank's cells of ``space`` for the distributed p-multigrid.
 
     The rank's local NGSolve mesh holds them (`gfem._linalg.pmg_ranks.rank_cells`);
-    the perfectly matched layer's regions are read by material name.
+    the perfectly matched layer's regions are read by material name, and the
+    pairs of a ``periodic`` space from the mesh's identifications.
     """
     names = () if model.pml is None else tuple(model.pml.regions)
-    return functools.partial(rank_cells, space, names)
+    return functools.partial(rank_cells, space, names, periodic=periodic)
 
 
 def _pairs(model: Model) -> tuple[tuple[np.ndarray, np.ndarray], ...]:

@@ -11,12 +11,18 @@ interface layer still converges to the right S, and only the count shows it.
 The direct level is MUMPS across ranks on the MPI PETSc stack and NGSolve's master
 inverse on rank 0 without it; both routes run here (the second is forced on the
 stack), and neither changes the iterations or S beyond round-off.
+
+The periodic cell is `periodic_cases.c1` (one x pair, lossy, two lumped ports). Its
+parts cut the long x axis, so the pair's two surfaces sit on two ranks: their DOFs
+are shared, and the seam is solved on the direct level with the interface. With
+the MPI PETSc stack its S is also held against the ranked direct solve.
 """
 
 import logging
 from pathlib import Path
 
 import numpy as np
+import periodic_cases
 import pml_cases as pc
 import pytest
 import structured_meshes as sm
@@ -25,7 +31,7 @@ from ranks import on_ranks
 import gfem
 from gfem import _petsc
 from gfem._engine.driven import DrivenRule
-from gfem._linalg import pmg_ranks
+from gfem._linalg import pmg, pmg_ranks
 
 #: GMRES stops at this relative preconditioned residual.
 TOLERANCE = 1e-10
@@ -47,6 +53,8 @@ PMG_GATE = 2 * TOLERANCE
 #: Iterations a ranked solve may add per column: the allowance for a changed but
 #: equivalent preconditioner. Interface DOFs alone, without the layer, add 3 to 9.
 EXTRA_ITERATIONS = 2
+#: The periodic cell's cells along x, y, z: 864 cells, 24 along the pair's axis.
+CELL = (24, 3, 2)
 
 needs_stack = pytest.mark.skipif(not _petsc.has_mpi(), reason="needs the MPI stack")
 
@@ -82,7 +90,32 @@ def _pml(directory):
     return model, gfem.Driven((pc.F0,))
 
 
-CASES = {"line": _line, "pml": _pml}
+def _cell(directory):
+    path = Path(directory) / "cell.msh"
+    if not path.exists():
+        edges = tuple(
+            np.linspace(0.0, size, n + 1)
+            for size, n in zip(
+                (periodic_cases.C1_A, periodic_cases.C1_W, periodic_cases.C1_H),
+                CELL,
+                strict=True,
+            )
+        )
+        sm.write_msh22(
+            path,
+            sm.periodic_cell(
+                edges,
+                sheets=(
+                    ("sheet1", periodic_cases.C1_X1),
+                    ("sheet2", periodic_cases.C1_X2),
+                ),
+            ),
+        )
+    model = periodic_cases.c1(gfem.Mesh.from_gmsh(path, length_unit="mm"))
+    return model, gfem.Driven(periodic_cases.C1_FREQUENCY)
+
+
+CASES = {"line": _line, "pml": _pml, "cell": _cell}
 
 
 class _Records(logging.Handler):
@@ -146,12 +179,21 @@ def _solve(directory, case, solver, *, route="auto", order=2):
     return np.asarray(result.s.values), seen["iterations"], builds, on_mumps
 
 
-def _assert_agrees(directory, case, ranks, *, route="auto"):
+def _assert_agrees(directory, case, ranks, *, route="auto", ranked_direct=False):
+    """Ranked pmg against one-process direct and pmg; ranked direct on the stack."""
     s_direct, *_ = _solve(directory, case, "direct")
     s_one, iterations_one, builds_one, _ = _solve(directory, case, "pmg_gmres")
     (s, iterations, builds, on_mumps), *_ = on_ranks(
         _solve, directory, case, "pmg_gmres", route=route, ranks=ranks, limit=300
     )
+    if ranked_direct and _petsc.has_mpi():
+        (s_ranked, *_), *_ = on_ranks(
+            _solve, directory, case, "direct", ranks=ranks, limit=300
+        )
+        error_ranked = np.abs(s - s_ranked).max()
+        gap = error_ranked / TOLERANCE
+        print(f"{case} ranks={ranks}: |dS| {gap:.2g} tau vs ranked direct")  # noqa: T201
+        assert error_ranked < DIRECT_GATE, f"S off ranked direct by {error_ranked:.3g}"
     error_direct = np.abs(s - s_direct).max()
     error_pmg = np.abs(s - s_one).max()
     gap_direct, gap_pmg = error_direct / TOLERANCE, error_pmg / TOLERANCE
@@ -194,6 +236,50 @@ def test_lumped_line_matches_direct_and_one_process_pmg(tmp_path, ranks):
 
 def test_a_pml_model_matches_direct_and_one_process_pmg(tmp_path):
     _assert_agrees(tmp_path, "pml", 3)
+
+
+@pytest.mark.parametrize("ranks", [3, 4])
+def test_a_periodic_cell_matches_direct_and_one_process_pmg(tmp_path, ranks):
+    _assert_agrees(tmp_path, "cell", ranks, ranked_direct=True)
+
+
+def test_a_periodic_cell_on_the_rank_0_route_gives_the_same_solve(tmp_path):
+    _assert_agrees(tmp_path, "cell", 3, route="rank0")
+
+
+def _pml_cells(directory):
+    """S, and this rank's cells and PML cells as its direct set read them."""
+    seen = []
+    direct_set = pmg.direct_set
+
+    def spy(space, nodes, tets, elements, pml=None, **kwargs):
+        seen.append((len(tets), 0 if pml is None else int(np.sum(pml))))
+        return direct_set(space, nodes, tets, elements, pml, **kwargs)
+
+    pmg.direct_set = spy
+    try:
+        s, *_ = _solve(directory, "pml", "pmg_gmres")
+    finally:
+        pmg.direct_set = direct_set
+    # rank 0 holds no cells and never reads a direct set
+    return s, seen[0] if seen else (0, 0)
+
+
+def test_a_rank_without_pml_cells_builds_its_direct_set_alone(tmp_path):
+    # the closure of the marked cells assembles a form on the ranks that hold
+    # some, alone: a collective in it would hang the ranks without PML cells
+    s_direct, *_ = _solve(tmp_path, "pml", "direct")
+    s_one, *_ = _solve(tmp_path, "pml", "pmg_gmres")
+    values = on_ranks(_pml_cells, tmp_path, ranks=4, limit=300, replicated=False)
+    s = values[0][0]
+    for other, _ in values[1:]:
+        np.testing.assert_array_equal(other, s)
+    counts = [cells for _, cells in values]
+    # the line is cut along its axis: a part away from the layer holds none of it
+    assert any(n > 0 and pml == 0 for n, pml in counts), counts
+    assert any(pml > 0 for _, pml in counts), counts
+    assert np.abs(s - s_direct).max() < DIRECT_GATE
+    assert np.abs(s - s_one).max() < PMG_GATE
 
 
 def test_the_rank_0_route_gives_the_same_solve(tmp_path):
