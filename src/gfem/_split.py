@@ -656,6 +656,61 @@ class PortPlan:
         return 2 ** sum(not c for c in self.cut[name])
 
 
+def _host_copies(model: Model, problem: Any) -> tuple[Model, Any]:
+    """``model`` and ``problem`` with every traced leaf read at its value.
+
+    A leaf computed inside `jax.grad` or `jax.jvp` (eagerly) has a value, read
+    through `jax.lax.stop_gradient`; the port mode problems that rank the
+    modes need values. A leaf of `jax.jit` or `jax.vmap` has none and stays
+    traced, which is an error only when the port sections read it.
+
+    Raises:
+        NotImplementedError: The frequency, the node coordinates or an input a
+            wave port section reads has no value.
+    """
+    import jax
+    from jax.core import Tracer
+
+    from gfem._adjoint.solve_vjp import input_kind
+    from gfem._engine.driven import PortDesign
+    from gfem._engine.sensitivity import FREQUENCY_KIND
+
+    missing: list[tuple] = []
+
+    def host(tree: Any, owner: str) -> Any:
+        paths, treedef = jax.tree_util.tree_flatten_with_path(tree)
+        if not any(isinstance(leaf, Tracer) for _, leaf in paths):
+            return tree
+        leaves = []
+        for path, leaf in paths:
+            value = leaf
+            if isinstance(leaf, Tracer):
+                try:
+                    value = np.asarray(jax.lax.stop_gradient(leaf))
+                except jax.errors.TracerArrayConversionError:
+                    missing.append(input_kind(path, owner))
+            leaves.append(value)
+        return jax.tree_util.tree_unflatten(treedef, leaves)
+
+    hosted = host(model, "model"), host(problem, "problem")
+    if missing:
+        reading = PortDesign.of(model).reading
+        needed = [k for k in missing if k in (FREQUENCY_KIND, ("nodes",)) or reading(k)]
+        if needed:
+            raise NotImplementedError(
+                "wave ports on a model with a split symmetry plane under "
+                "jax.jit or jax.vmap with the frequency, the node coordinates "
+                "or an input a wave port's section reads staged (the "
+                "materials of the regions on a port face, a sheet or "
+                "impedance beside it): the ranks of the ports' modes are read "
+                "from a port mode solve at the lowest frequency, which needs "
+                "their values. Close over the value, wrap it in "
+                "jax.lax.stop_gradient, or declare the plane's wall to solve "
+                "one sector."
+            )
+    return hosted
+
+
 def plan_ports(
     model: Model, problem: Any, *, options: SolverOptions, comm: Any = None
 ) -> PortPlan:
@@ -676,7 +731,8 @@ def plan_ports(
             near tie cannot be broken two ways by two ranks' round-off.
 
     Raises:
-        NotImplementedError: A traced frequency.
+        NotImplementedError: A wave port surface under `jax.jit` or `jax.vmap`
+            with the frequency or an input a port section reads staged.
         PortModeError: As `merge_modes`.
     """
     from gfem import _pml
@@ -685,16 +741,20 @@ def plan_ports(
     from gfem._port_section import port_section
     from gfem._sweep.port_mode import lowest_modes
 
-    if is_traced(problem.frequency):
-        raise NotImplementedError(
-            "wave ports on a model with a split symmetry plane under a "
-            "frequency staged by jax.jit or jax.vmap: the ranks of the ports' "
-            "modes are read from the lowest frequency. Pass concrete "
-            "frequencies, or solve one sector (declare the plane's wall)."
-        )
-    grid = tuple(float(f) for f in np.asarray(problem.frequency, float).ravel())
+    wave = wave_port_surfaces(model.ports)
+    # the ranks are discrete: the port sections are read from the values of the
+    # traced leaves (a constant of the derivative), while the plan's ports and
+    # leads stay the traced model's objects
+    host_model, host_problem = (
+        _host_copies(model, problem) if wave else (model, problem)
+    )
+    grid = (
+        tuple(float(f) for f in np.asarray(host_problem.frequency, float).ravel())
+        if wave
+        else ()
+    )
     order = sectors(model)
-    models = {chi: _sector(model, chi) for chi in order}
+    models = {chi: _sector(host_model, chi) for chi in order}
     cut = {
         p.name: _symmetry.port_cuts(model, p)
         for p in model.ports
@@ -702,7 +762,8 @@ def plan_ports(
     }
     home: dict[str, tuple[Chi, int]] = {}
     lead_of: dict[str, tuple[Chi, Any]] = {}
-    for surface, group in wave_port_surfaces(model.ports).items():
+    host_wave = wave_port_surfaces(host_model.ports)
+    for surface, group in wave.items():
         wanted = max(p.mode for p in group)
         mask = cut[group[0].name]
         # sectors that differ only on planes that do not cut the surface see
@@ -713,7 +774,7 @@ def plan_ports(
             if all(c or sign == 1 for c, sign in zip(mask, chi, strict=True))
         ]
 
-        def lowest(group=group, reps=reps, wanted=wanted):
+        def lowest(group=host_wave[surface], reps=reps, wanted=wanted):
             lists = []
             shifts = []
             for chi in reps:
@@ -916,6 +977,8 @@ def solve_split(
         ValueError: A source lies beyond a split plane, or ``excite`` names a
             port the model lacks.
         PortModeError: As `plan_ports`.
+        NonDifferentiableError: A gradient with respect to an input a borrowed
+            port coefficient reads (raised in the borrowing sector's backward).
     """
     from gfem.problems import _check_symmetry_planes
     from gfem.solve import _solve
@@ -924,19 +987,6 @@ def solve_split(
     if adjoint_loads is not None:
         _symmetry.refuse_split(model, "solve(adjoint_loads=...)", "a follow-up")
     check_sources(model, problem.sources)
-    if is_traced(model) and any(
-        any(_symmetry.port_cuts(model, p))
-        for p in model.ports
-        if isinstance(p, WavePort)
-    ):
-        raise NotImplementedError(
-            "gradients through a borrowed port coefficient: a sector that does "
-            "not hold a port surface's lead mode keeps the surface's Robin term "
-            "at the lead's propagation constant, which a traced material or "
-            "mesh coordinate would change without the gradient following. "
-            "Declare the plane's wall to solve one sector, or place the split "
-            "planes so that no plane cuts a wave port."
-        )
     plan, excited = _planned(model, problem, options, comm)
     solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
