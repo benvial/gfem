@@ -101,6 +101,7 @@ recipes/cross-sections
 recipes/multipoles
 recipes/point-dipoles
 recipes/line-and-surface-currents
+recipes/sources-on-a-periodic-cell
 ```
 
 ```{toctree}
@@ -168,6 +169,7 @@ recipes/mesh-refinement
 recipes/perfectly-matched-layer
 recipes/anisotropic-materials
 recipes/dispersive-materials
+recipes/dispersive-permeability
 recipes/fit-measured-data
 ```
 
@@ -193,6 +195,7 @@ recipes/watch-a-solve
 recipes/frequency-sweep
 recipes/adaptive-sweep-gradient
 recipes/large-driven-model
+recipes/symmetry-split
 recipes/gpu-direct-solver
 recipes/petsc-slepc
 recipes/distributed-solve

@@ -63,8 +63,8 @@ class LineSection:
         cells: ``(n_seg,)`` the area element (a row of
             `gfem.Mesh.volume_elements`) behind each segment, the owner of its
             material values.
-        symmetry_planes: The model's symmetry planes that cut the line (their
-            normals are not along ``normal``), each with the side the mesh
+        symmetry_planes: The model's symmetry planes that cut the line (they
+            meet it at an end of a segment), each with the side the mesh
             keeps; ``()`` without. The line is the meshed part of the full
             line, whose images number ``images``.
     """
@@ -275,7 +275,7 @@ def line_section(
         laws=laws,
         law_index=law_index if laws else None,
         cells=cells,
-        symmetry_planes=_symmetry.cutting(_symmetry.sided(model), normal),
+        symmetry_planes=_symmetry.cutting(model, port.surface),
     )
 
 
@@ -286,6 +286,7 @@ def _region_names(model: Model) -> dict[int, str]:
 
 def _materials(model: Model, port: WavePort, cells: np.ndarray):
     """Per-segment ``(eps, mu, sigma)`` from the area elements behind them."""
+    from gfem._engine.coefficients import refuse_mu_law
     from gfem._port_section import _field, _permittivity
 
     mesh = model.mesh
@@ -299,6 +300,7 @@ def _materials(model: Model, port: WavePort, cells: np.ndarray):
         region = names[int(rtag)]
         rows = np.flatnonzero(region_of == rtag)
         material = model.materials[region]
+        refuse_mu_law(material, f"WavePort {port.name!r}'s line section", region)
         if isinstance(material, Material):
             refuse_temperature_law(
                 material, "conductivity", region, "The line section of a port mode"

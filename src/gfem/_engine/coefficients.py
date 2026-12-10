@@ -33,6 +33,7 @@ from gfem._materials import (
     Blend,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
     field_principal_values,
@@ -63,6 +64,29 @@ __all__ = [
 _DEFAULTS = {p.name: p.default for p in PROPERTIES}
 
 
+def mu_law_message(what: str, region: str) -> str:
+    """The refusal text of ``what``, which reads a region's mu_r as a number."""
+    return (
+        f"{what} does not support a permeability law (region {region!r}); "
+        "the permeability depends on frequency, and only 3D driven and "
+        "eigenmode solves read it. Give mu_r as a number (the permeability at "
+        "the frequency of interest) for this solve."
+    )
+
+
+def refuse_mu_law(material: object, what: str, region: str) -> None:
+    """Raise if ``material`` (the one of ``region``) has a permeability law.
+
+    The per-material form of the model-wide refusal, for a reader that holds one
+    region's material and not the model.
+
+    Raises:
+        NotImplementedError: ``material`` is a `Material` with a `PermeabilityLaw`.
+    """
+    if isinstance(material, Material) and isinstance(material.mu_r, PermeabilityLaw):
+        raise NotImplementedError(mu_law_message(what, region))
+
+
 def element_values(  # noqa: PLR0912
     model: Model,
     name: str,
@@ -70,6 +94,7 @@ def element_values(  # noqa: PLR0912
     per_axis: float | None = None,
     law: float | None = None,
     temperature_law: float | None = None,
+    mu_law: float | None = None,
 ) -> np.ndarray:
     """Property ``name`` per tetrahedron (gfem element order), one value each.
 
@@ -99,8 +124,13 @@ def element_values(  # noqa: PLR0912
         ValueError: A region holds ``name`` as principal values and
             ``per_axis`` is ``None``.
         NotImplementedError: A region holds a temperature law on ``name``
-            and ``temperature_law`` is ``None``; ``name`` is ``"eps_r"``, a
+            and ``temperature_law`` is ``None``; ``name`` is ``"mu_r"``, a
             region holds a
+            permeability law and ``mu_law`` is ``None`` (a reader that takes
+            no frequency would solve with the wrong permeability, so a law
+            is never given a placeholder unasked: the driven pieces ask for
+            ``mu_law``, the mu_inf they replace it by); ``name`` is
+            ``"eps_r"``, a region holds a
             permittivity law and ``law`` is ``None``; a law blend names
             the uniform driven sweep, the only problem that reads it
             (`gfem._engine.dispersion.refuse_blends`).
@@ -134,6 +164,15 @@ def element_values(  # noqa: PLR0912
                 )
             out[mesh.elements(region)] = temperature_law
             continue
+        if isinstance(value, PermeabilityLaw):
+            if mu_law is not None:
+                out[mesh.elements(region)] = mu_law
+                continue
+            # never a placeholder unasked: a mu_r read that takes no frequency
+            # would solve with a wrong permeability
+            raise NotImplementedError(
+                mu_law_message(f"a reader of {name} that takes no frequency", region)
+            )
         if isinstance(value, PermittivityLaw | Blend):
             if law is None and isinstance(value, Blend):
                 # imported here: dispersion imports this module
@@ -197,7 +236,9 @@ def element_axes(model: Model) -> np.ndarray:
     return out
 
 
-def principal_values(model: Model, name: str) -> np.ndarray:
+def principal_values(
+    model: Model, name: str, *, mu_law: float | None = None
+) -> np.ndarray:
     """Property ``name`` per tetrahedron and principal axis, ``(n, 3)``.
 
     The values of the `MaterialField` with `axes` each tetrahedron lies in,
@@ -205,9 +246,11 @@ def principal_values(model: Model, name: str) -> np.ndarray:
     Elsewhere the element's one value three times, and 1 for a `Material`
     with principal values of ``name`` or a permittivity law
     (`element_values`): a placeholder for a reader of the fields'
-    tetrahedra only.
+    tetrahedra only. A region holding a permeability law is refused for
+    ``name="mu_r"``, unless the caller passes ``mu_law``, the placeholder
+    `element_values` gives a permeability law's tetrahedra.
     """
-    scalar = element_values(model, name, per_axis=1.0, law=1.0)
+    scalar = element_values(model, name, per_axis=1.0, law=1.0, mu_law=mu_law)
     fields = _per_axis_fields(model)
     values = {r: np.asarray(field_principal_values(f, name)) for r, f in fields.items()}
     dtype = np.result_type(scalar, *values.values())
@@ -342,14 +385,17 @@ def permittivity(model: Model, built: EngineMesh) -> ngs.CoefficientFunction:
     return ngs.CF(tuple(parts), dims=(3, 3))
 
 
-def element_tensors(model: Model, name: str) -> np.ndarray:
+def element_tensors(
+    model: Model, name: str, *, mu_law: float | None = None
+) -> np.ndarray:
     """Property ``name`` per tetrahedron, ``(n,)`` or ``(n, 3, 3)`` if anisotropic.
 
     The ``(n, 3, 3)`` form appears only when some `Material` gives three
     principal values of ``name``, or some `MaterialField` has `axes`;
-    isotropic elements then hold multiples of the identity.
+    isotropic elements then hold multiples of the identity. ``mu_law`` is
+    `element_values`'s placeholder for a permeability law's tetrahedra.
     """
-    scalar = element_values(model, name, per_axis=0.0)
+    scalar = element_values(model, name, per_axis=0.0, mu_law=mu_law)
     anisotropic = {
         r: _tensor(m, name)
         for r, m in model.materials.items()

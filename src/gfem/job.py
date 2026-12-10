@@ -66,6 +66,7 @@ from gfem._materials import (
     Lorentz,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     PixelGeometry,
 )
@@ -1027,10 +1028,8 @@ for _cls in (Material, MaterialField):
 # a Material's eps_r may hold a law: tags of their own, no Material key; a law
 # without a fitted range is written as an older gfem wrote it, so the file
 # and its solve key are unchanged
-_codec.register(
-    PermittivityLaw,
-    omitted={"frequency_range": None},
-)
+for _cls in (PermittivityLaw, PermeabilityLaw):
+    _codec.register(_cls, omitted={"frequency_range": None})
 
 
 def _temperature_law_args(law: TemperatureLaw, _: _codec.Context) -> dict[str, Any]:
@@ -1092,7 +1091,6 @@ for _cls in (
     LumpedPort,
     NetworkParameters,
     SweepInfo,
-    Eigenmode,
     InterfaceParticipation,
     DCConductionResult,
     SteadyThermalResult,
@@ -1103,7 +1101,12 @@ for _cls in (
     _codec.register(_cls)
 # a layer and a group velocity only when set, so a result without them is
 # written as before
-_codec.register(EigenmodeResult, omitted={"pml": None, "v_g": None})
+_codec.register(
+    EigenmodeResult,
+    omitted={"pml": None, "v_g": None, "h_fields": (), "polarization": None},
+)
+# a polarization only when set, so a 3D eigenmode problem is written as before
+_codec.register(Eigenmode, omitted={"polarization": None})
 # a polarity only when set, so a port without one is written as before
 _codec.register(WavePort, omitted={"polarity": None, "allow_evanescent": False})
 # the flag only when set, so a Floquet port without it is written as before
@@ -1185,6 +1188,7 @@ _codec.register(
         "bend": None,
         "allow_evanescent": False,
         "polarity": None,
+        "walls": {},
     },
 )
 _codec.register(
@@ -1295,9 +1299,9 @@ _codec.register(
     from_args=_incident_field_from_args,
     names=("name", "function", "parameters"),
 )
-# a cross-section's slab thickness only when set, so a 3D result is written as
-# before
-_codec.register(ElectrostaticResult, omitted={"_thickness": None})
+# a cross-section's slab thickness and a 2D mesh's flag only when set, so a 3D
+# result is written as before
+_codec.register(ElectrostaticResult, omitted={"_thickness": None, "_section": False})
 # a bend and the principal axes of a crystal's laws only when set, so a
 # straight section of isotropic laws is written as before
 _codec.register(

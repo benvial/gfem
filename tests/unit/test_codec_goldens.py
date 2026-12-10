@@ -294,6 +294,7 @@ spec(
 spec(
     gfem.ElectricDipole,
     {"name": "ed", "position": (0.0, 0.0, 1.0), "moment": (0.0, 0.0, 1.0)},
+    {"line": {"position": (0.5, 1.0)}},
 )
 spec(
     gfem.MagneticDipole,
@@ -379,6 +380,11 @@ spec(
 spec(
     gfem.PermittivityLaw,
     {"eps_inf": 2.0, "terms": _TERMS[:2]},
+    {"range": {"frequency_range": (1e9, 1e10)}},
+)
+spec(
+    gfem.PermeabilityLaw,
+    {"mu_inf": 2.0, "terms": _TERMS[:2]},
     {"range": {"frequency_range": (1e9, 1e10)}},
 )
 spec(
@@ -712,6 +718,11 @@ extra(
     gfem.Model,
     "symmetry_plane",
     lambda w: w.model(symmetry_planes=gfem.SymmetryPlane("x", "PMC")),
+)
+extra(
+    gfem.Model,
+    "symmetry_plane_both",
+    lambda w: w.model(symmetry_planes=gfem.SymmetryPlane("z", "both")),
 )
 extra(gfem.Model, "background", lambda w: w.model(background=gfem.Material(eps_r=1.5)))
 extra(
@@ -1499,7 +1510,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 97
+    assert len(registered) == 98
 
 
 # Per class, the arguments left out of its encoding at their default.
@@ -1521,6 +1532,7 @@ OMITTED = {
     "Material": (*_MATERIAL_OMITTED, "raman_spectrum", "nonlinear_anisotropy"),
     "MaterialField": _MATERIAL_OMITTED,
     "PermittivityLaw": ("frequency_range",),
+    "PermeabilityLaw": ("frequency_range",),
     "WavePort": ("polarity", "allow_evanescent"),
     "Field": (
         "_reference_frequency",
