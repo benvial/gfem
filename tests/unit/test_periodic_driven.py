@@ -321,7 +321,7 @@ BLOCH_REFUSALS = {
         ValueError,
         (
             r"linear_solver='petsc' factors symmetric operators only: use "
-            r"linear_solver='direct' or 'bddc_gmres'\.$"
+            r"linear_solver='direct' or 'bddc_gmres' or 'pmg_gmres'\.$"
         ),
     ),
     "adaptive": (

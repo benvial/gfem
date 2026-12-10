@@ -86,7 +86,7 @@ def unresolved(monkeypatch):
             gfem.SolverOptions(linear_solver="petsc"),
             (
                 "linear_solver='petsc' has no Floquet port path in this version of "
-                "gfem: use linear_solver='direct' or 'bddc_gmres'."
+                "gfem: use linear_solver='direct', 'bddc_gmres' or 'pmg_gmres'."
             ),
         ),
     ],

@@ -415,19 +415,6 @@ def _two_d(directory):
     return model, gfem.Driven(F)
 
 
-def _bloch(directory):
-    problem = gfem.Driven(pc.C1_FREQUENCY, wave_vector=pc.C1_K)
-    return pc.c1(pc.c1_mesh(directory)), problem
-
-
-def _periodic(directory):
-    return pc.c1(pc.c1_mesh(directory)), gfem.Driven(pc.C1_FREQUENCY)
-
-
-def _floquet(directory):
-    return pc.f1(pc.f1_mesh(directory)), gfem.Driven(pc.F1_FREQUENCY)
-
-
 def _strip_line(directory):
     return mpi_cases.refused("device", directory)[0], gfem.Driven(F)
 
@@ -472,32 +459,6 @@ REFUSALS = {
             r"linear_solver='pmg_gmres' is not available on a 2D mesh\. Use "
             r"linear_solver=\"direct\""
         ),
-    ),
-    "bloch": (
-        _bloch,
-        {},
-        ValueError,
-        (
-            r"Driven\.wave_vector sets a Bloch phase, so the operator is not "
-            r"symmetric, and linear_solver='pmg_gmres' factors symmetric operators "
-            r"only: use linear_solver='direct' or 'bddc_gmres'\.$"
-        ),
-    ),
-    "periodic": (
-        _periodic,
-        {},
-        ValueError,
-        (
-            r"linear_solver='pmg_gmres' does not solve models with periodic pairs or "
-            r"Floquet ports in this version of gfem \(Periodic\(.*\)\)\. Use "
-            r"linear_solver='direct' \(or 'auto', which picks it while it fits\)\.$"
-        ),
-    ),
-    "floquet_port": (
-        _floquet,
-        {},
-        ValueError,
-        r"periodic pairs or Floquet ports in this version of gfem \(.*FloquetPort",
     ),
     "mpi": (
         _strip_line,

@@ -108,7 +108,7 @@ def test_a_floquet_port_beside_a_wave_port_is_refused():
             gfem.SolverOptions(linear_solver="petsc"),
             (
                 "linear_solver='petsc' has no Floquet port path in this version "
-                "of gfem: use linear_solver='direct' or 'bddc_gmres'."
+                "of gfem: use linear_solver='direct', 'bddc_gmres' or 'pmg_gmres'."
             ),
         ),
     ],
