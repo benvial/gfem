@@ -149,12 +149,11 @@ def test_transient_thermal_refuses_a_thermal_conductivity_law(k_only):
     assert "SteadyThermal" in str(err.value)
 
 
-def test_steady_thermal_refuses_a_law_until_its_newton_path_exists(k_only):
+def test_steady_thermal_solves_a_conductivity_law_by_newton(k_only):
     problem = gfem.SteadyThermal(gfem.HeatSource.uniform("bar", power=1e-3))
-    with pytest.raises(
-        NotImplementedError, match=r"region 'bar'.*thermal_conductivity"
-    ):
-        gfem.solve(k_only, problem, options=DIRECT)
+    result = gfem.solve(k_only, problem, options=DIRECT)
+    assert float(result.power) > 0
+    assert float(np.asarray(result.rise.coefficients).max()) > 0
 
 
 def test_steady_thermal_never_reads_a_conductivity_law(sigma_only):
@@ -194,11 +193,12 @@ def test_a_conductivity_law_heater_excluded_from_em_stays_in_an_em_solve(mesh):
     model = _model(mesh, LAWS, excluded={"em": ("bar",)})
     result = gfem.solve(model, gfem.Electrostatic({"floor": "floor"}), options=DIRECT)
     assert result is not None
-    # the thermal side of the same model still refuses its k law (for now)
-    with pytest.raises(NotImplementedError, match="thermal_conductivity"):
-        gfem.solve(
-            model, gfem.SteadyThermal(gfem.HeatSource.uniform("bar", power=1e-3))
-        )
+    # the thermal side of the same model solves its k law by Newton, the
+    # sigma law staying unread
+    thermal = gfem.solve(
+        model, gfem.SteadyThermal(gfem.HeatSource.uniform("bar", power=1e-3))
+    )
+    assert float(np.asarray(thermal.rise.coefficients).max()) > 0
 
 
 def test_a_conductivity_law_region_outside_the_dc_domain_is_not_refused(mesh):
