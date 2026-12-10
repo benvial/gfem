@@ -35,6 +35,8 @@ result reloaded with `gfem.load_result`.
   at points, exact for the solved field.
 - `purcell_factor`: a point dipole's emitted power over its power in the
   unbounded material at its position.
+- `bulk_power`: the power of a point dipole in the unbounded lossless
+  material, the divisor of a dipole array's per-cell emitted power.
 - `far_field`: the far-field amplitude of a port, dipole or incident-field
   column on a grid of directions, with the IEEE 145 radiation outputs
   (`FarField`).
@@ -79,15 +81,21 @@ from gfem._beam_coupling import beam_coupling
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
-from gfem._materials import Material, _is_law, field_principal_values
+from gfem._materials import (
+    Material,
+    PermeabilityLaw,
+    _is_law,
+    field_principal_values,
+)
 from gfem._multipoles import (
     CurrentMoments,
     Multipoles,
     current_moments,
     multipoles,
 )
-from gfem._purcell import purcell_factor
+from gfem._purcell import bulk_power, purcell_factor
 from gfem._pytree import register_fields
+from gfem._sources import GaussianBeam
 from gfem._symmetry import (
     describe,
     layout,
@@ -120,6 +128,7 @@ __all__ = [
     "Multipoles",
     "OpticalForce",
     "beam_coupling",
+    "bulk_power",
     "characteristic_impedance",
     "cross_sections",
     "current_moments",
@@ -545,9 +554,14 @@ def _refuse_law_sides(
 
     Raises:
         ValueError: A law region has a tetrahedron on a side of ``surfaces``.
+        NotImplementedError: A region with a permeability law has one.
     """
+    from gfem._engine.coefficients import refuse_mu_law
+
     sides = geometry.sides[geometry.exists]
     for region, material in materials.items():
+        if np.isin(sides, mesh.elements(region)).any():
+            refuse_mu_law(material, "interface_participation", region)
         if not (isinstance(material, Material) and _is_law(material.eps_r)):
             continue
         if np.isin(sides, mesh.elements(region)).any():
@@ -624,7 +638,9 @@ def _media(
         position = np.full(len(mesh.tetrahedra), -1)
         position[members] = np.arange(len(members))
         inside = jnp.asarray((position[tets] >= 0) & exists)
-        if isinstance(material, Material) and _is_law(material.eps_r):
+        if isinstance(material, Material) and (
+            _is_law(material.eps_r) or isinstance(material.mu_r, PermeabilityLaw)
+        ):
             # on no measured side (`_refuse_law_sides`): never read
             continue
         if isinstance(material, Material):
@@ -1867,11 +1883,12 @@ class CrossSections:
     Attributes:
         frequency: The kept frequencies of the source's column, Hz,
             ``(n_freq,)``.
-        extinction: The power removed from the incident field, m²,
+        extinction: The power removed from the incident field, m² (a width,
+            m, on a 2D model), ``(n_freq,)``.
+        absorption: The power the scatterer absorbs, m² (m on a 2D model),
             ``(n_freq,)``.
-        absorption: The power the scatterer absorbs, m², ``(n_freq,)``.
-        scattering: The power the scattered field carries out, m²,
-            ``(n_freq,)``.
+        scattering: The power the scattered field carries out, m² (m on a
+            2D model), ``(n_freq,)``.
         intensity: The intensity :math:`I` the powers are divided by, W/m²,
             ``(n_freq,)``.
     """
@@ -1881,6 +1898,8 @@ class CrossSections:
     absorption: jax.Array
     scattering: jax.Array
     intensity: np.ndarray
+    # static: a 2D model's values are widths (m), a 3D model's areas (m²)
+    _width: bool = False
 
     def __repr__(self) -> str:
         try:
@@ -1890,8 +1909,9 @@ class CrossSections:
             ]
         except (TypeError, jax.errors.TracerArrayConversionError):
             return "CrossSections(traced)"
+        unit = "m" if self._width else "m²"
         rows = ", ".join(
-            f"{f:.6g} Hz: ext {e:.4g}, abs {a:.4g}, sca {c:.4g} m²"
+            f"{f:.6g} Hz: ext {e:.4g}, abs {a:.4g}, sca {c:.4g} {unit}"
             for f, e, a, c in zip(self.frequency, *values, strict=True)
         )
         return f"CrossSections({rows})"
@@ -1912,7 +1932,8 @@ def cross_sections(
     Read from one exact discrete power balance on the truncation layer (the
     physical elements touching the PML layer or an `gfem.Absorbing` face),
     with :math:`u` the solved total field, :math:`b` its load,
-    :math:`e_s` the scattered field and :math:`c = 2\omega\mu_0`:
+    :math:`e_s` the scattered field and :math:`c = 2\omega\mu_0` (an Hz model
+    uses :math:`c = 2\omega\varepsilon_0`):
 
     .. math::
 
@@ -1955,6 +1976,10 @@ def cross_sections(
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same cross sections.
 
+    On a 2D model (``Ez`` or ``Hz``) the powers are per metre along
+    :math:`z`, W/m, over the intensity in W/m², so each cross section is a
+    width in m.
+
     Differentiable through the field: inside `jax.grad` the cross sections
     of a material design in the scatterer (a `gfem.MaterialField`) carry
     its gradient; the measurement reads no scatterer material, so no
@@ -1986,7 +2011,7 @@ def cross_sections(
             conductor reaches the truncation layer; the truncation layer
             reaches a wave port; the model has no background.
         NotImplementedError: A lossy background, or a lossy layer of a
-            layered one.
+            layered one; a model with periodic pairs (an infinite array).
         NonDifferentiableError: While `jax.grad` traces it: a material design
             with an element in the truncation layer.
     """
@@ -2010,6 +2035,13 @@ def cross_sections(
             "measured for an incident field (gfem.PlaneWave, gfem.GaussianBeam, "
             "gfem.LaguerreGaussianBeam, gfem.BesselBeam, gfem.IncidentField)."
         )
+    if model.periodic_translations:
+        raise NotImplementedError(
+            f"cross_sections of the incident field {source!r} on a periodic cell: "
+            "the cell holds one period of an infinite array, so its extinction "
+            "and scattering are per period of the array, not of one scatterer. "
+            "Read the Floquet port waves of the scattered field for the orders."
+        )
     wave = result.sources[source]
     result._refuse_unsolved_source(  # noqa: SLF001
         source, "so no cross section of it exists", why="its field was not solved"
@@ -2028,10 +2060,14 @@ def cross_sections(
         )
     xs = importlib.import_module("gfem._engine.cross_sections")
     xs.check_lossless(background)
-    i0 = _intensity(wave, intensity, frequencies, background)
+    i0 = _intensity(wave, intensity, frequencies, background, plane=model.mesh.dim == 2)
     absorbed, scattered = [], []
     for f in frequencies:
-        field = result.e_field(f, source)
+        field = (
+            result.h_field(f, source)
+            if result.polarization == "Hz"
+            else result.e_field(f, source)
+        )
         if field._incident is None:  # noqa: SLF001
             raise ValueError(
                 f"The kept field of {source!r} carries no incident part: solve "
@@ -2039,12 +2075,14 @@ def cross_sections(
             )
         pf = importlib.import_module("gfem._engine.power_flow")
         where = pf.surface_of(field, truncation(model).side, model)
-        curved.refuse_tets(
-            model.mesh,
-            "cross_sections",
-            where.layer,
-            "The truncation layer of gfem.cross_sections",
-        )
+        # a 2D mesh has no surface triangles for the guard to read
+        if model.mesh.dim != 2:
+            curved.refuse_tets(
+                model.mesh,
+                "cross_sections",
+                where.layer,
+                "The truncation layer of gfem.cross_sections",
+            )
         # a traced plane is matched with the mesh on the host, where both are
         # concrete (the kernel runs the same check there)
         planes = traced_planes(background)
@@ -2067,6 +2105,7 @@ def cross_sections(
         absorption=absorption,
         scattering=scattering,
         intensity=i0,
+        _width=model.mesh.dim == 2,
     )
 
 
@@ -2096,8 +2135,13 @@ def _intensity(
     frequencies: Sequence[float],
     background: Any,
     entry: str = "cross_sections",
+    *,
+    plane: bool = False,
 ) -> np.ndarray:
     """The intensity of ``source`` per kept frequency, W/m² (see `cross_sections`).
+
+    ``plane`` is a 2D model: a Gaussian beam's focal intensity is then the
+    2D beam's (it carries W/m), not the 3D beam's.
 
     Raises:
         ValueError: Missing for an `gfem.IncidentField`, given for another
@@ -2106,7 +2150,18 @@ def _intensity(
     from gfem import _incident
 
     n = len(frequencies)
-    own = _incident.intensity(source, background, frequencies)
+    if plane and isinstance(source, GaussianBeam):
+        from gfem import _beam, _beam2d
+
+        eta = _beam.impedance(source, background)
+        own = np.array(
+            [
+                _beam2d.focal_field(source, background, f) ** 2 / (2 * eta)
+                for f in frequencies
+            ]
+        )
+    else:
+        own = _incident.intensity(source, background, frequencies)
     if own is None:
         if intensity is None:
             raise ValueError(

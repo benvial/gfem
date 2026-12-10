@@ -59,7 +59,7 @@ result = gfem.solve(bend, problem)
 
 t = abs(result.s["p2", "p1"][0]) ** 2  # the power fraction into p2's mode
 ez = result.e_field(f0, excite="p1")  # E_z in V/m for 1 W/m incident
-values = ez.at(np.array([[0.0, 0.0], [-2e-6, 0.0]]))  # (m, 2) points, m
+values = ez.at(np.array([[0.0, 0.0], [-2e-6, 0.0]]))  # one value per (x, y), m
 ```
 
 Draw $E_z$ on its mesh; a `Field.recovered()` draws the same way:
@@ -78,10 +78,8 @@ fig.savefig("bend-ez.png")
 :::{recipe-figure} 2d-models
 :::
 
-- `ez.at` takes $(x, y)$ points and returns one complex value per point.
-- With `polarization="Hz"` the field is $H_z$ in A/m: read it with
-  `result.h_field(f0, excite="p1")`. The other component raises `ValueError`
-  naming the right one.
+- In Hz read $H_z$, A/m, with `result.h_field(f0, excite="p1")`; the other
+  component raises `ValueError` naming the right one.
 - `ez.to_vtu("bend.vtu")` writes the field for ParaView.
 - S follows the electric field in both polarizations.
 
@@ -97,31 +95,51 @@ print(mode.n_eff)  # the effective index of the port's fundamental mode
 
 - A port line is straight and on the outside of the mesh.
 - `pec_edges` makes the ends of a port line conducting. In Hz such a line must
-  be a `PEC`, `Absorbing` or port line: on the default PMC the solve raises.
-- A line port carries 1 W/m and needs no reference impedance: a `voltage_path`
-  raises and the mode's $Z_{PV}$ is NaN.
+  be a `PEC`, `Absorbing` or port line: the default PMC raises.
+- A line port needs no reference impedance: `voltage_path` raises and
+  $Z_{PV}$ is NaN.
 - Lumped ports raise: feed a line with a line port, as the
   {doc}`topology tutorial <../tutorials/topology>` does.
 
 ## Per metre along z
 
-Each excited port is fed 1 W/m of mode power. S is a ratio of powers, the same
-as a slab's; a field is the field for 1 W/m, so a slab of thickness $h$ fed
-1 W relates to it by $E^{\mathrm{2D}} = \sqrt{h}\,E^{\mathrm{slab}}$
+Each excited port is fed 1 W/m. S is a ratio of powers, the same as a slab's;
+a slab of thickness $h$ fed 1 W has $E^{\mathrm{2D}} = \sqrt{h}\,E^{\mathrm{slab}}$
 ({py:obj}`gfem.conventions`, "2D models").
 
 ## Power and loss
 
-Measurements on a 2D field are per metre along z: power in W/m, energy in J/m,
-and region means are area means.
+Measurements on a 2D field are per metre along z: W/m, J/m, area means.
 
 ```python
 x0 = -2e-6  # m, a cut across the input arm
 p_in = gfem.power_flow(ez, lambda c: c[:, 0] < x0, model=bend)  # W/m
-p_abs = gfem.dissipated_power(ez, model=bend)  # W/m
+p_abs = gfem.dissipated_power(ez, model=bend)  # W/m; lossless: 0 up to round-off
 ```
 
-In a lossless model the absorbed power is zero up to round-off.
+## Eigenmodes
+
+{py:obj}`gfem.Eigenmode` on a 2D model needs a polarization and returns the
+resonances of the section:
+
+```python
+problem = gfem.Eigenmode(target=8e9, n_modes=2, polarization="Hz")  # Hz
+result = gfem.solve(cavity, problem)
+hz = result.h_field(0)  # H_z in A/m; Ez modes are read with e_field
+```
+
+Each mode carries 1 J/m of total energy. An `Absorbing` wall can add a
+root with $Q \sim 1$ whose frequency follows the mesh: no resonance.
+
+## Capacitance per metre
+
+{py:obj}`gfem.Electrostatic` on a 2D model gives the Maxwell matrix per metre
+along z:
+
+```python
+problem = gfem.Electrostatic(["top"], ground="bottom")
+c_per_m = gfem.solve(model, problem).capacitance[0, 0]  # F/m
+```
 
 ## Conductors in each polarization
 
@@ -134,18 +152,43 @@ An exterior line no boundary names is a PMC.
 
 - **Ez.** A metal is a `PEC` line, interior or exterior, or an area with a
   conducting or Drude {py:obj}`gfem.Material`.
-- **Hz.** A metal is a hole in the plane: leave it out of the mesh or name its
-  area in `excluded=`, and name the hole's edge `PEC`; an unnamed edge is a
-  PMC, a wrong wall. A `PEC` on an interior line raises, since a thin strip
-  would pass the wave: cut the mesh along it or exclude the area.
+- **Hz.** A metal is a hole: leave it out of the mesh or exclude its area
+  (`excluded=`), and name its edge `PEC`; an unnamed edge is a wrong PMC wall.
+  A `PEC` on an interior line raises (a thin strip would pass the wave): cut
+  the mesh along it or exclude the area.
 - A `PMC` on an interior line raises in Ez, for the same reason.
 - {py:obj}`gfem.Conductor` and {py:obj}`gfem.Impedance` surfaces raise.
 
 ## Absorbing boundaries
 
 {py:obj}`gfem.Absorbing` works in both polarizations at first or second order;
-the second absorbs oblique waves better. A slab in Hz has no such gain, so a
-2D model in Hz is the better-closed problem.
+the second absorbs oblique waves better.
+
+## Sources
+
+A scatterer in a uniform background, lit by a plane wave and a line
+dipole, needs `Absorbing` lines all round and no port:
+
+```python
+scatterer = gfem.Model(
+    mesh,
+    materials={"core": cladding, "cladding": cladding, "design": core},
+    boundaries=[gfem.Absorbing(n, order=2) for n in ("outer", "port1", "port2")],
+    background=cladding,
+)
+wave = gfem.PlaneWave("w", theta=np.pi / 2, phi=0.0, polarization="TM")
+dipole = gfem.ElectricDipole("d", position=(0.5e-6, 0.5e-6), moment=(0, 0, 1e-20))
+lit = gfem.Driven(
+    f0, excite=(), polarization="Ez", sources=[wave, dipole], keep_fields=True
+)
+result = gfem.solve(scatterer, lit)
+sca = result.e_field(f0, "w", part="scattered")  # E_z, V/m
+xs = gfem.cross_sections(result, "w", model=scatterer)  # widths, m
+p_line = result.emitted_power["d"]  # W/m
+```
+
+- `"TM"` is Ez with $E_z = -E_0$; `"TE"` is Hz. Moments are per metre.
+- See {doc}`incident-fields`, {doc}`point-dipoles` and {doc}`cross-sections`.
 
 ## Designs and gradients
 
@@ -164,14 +207,14 @@ def material(rho):
     return gfem.MaterialField.interpolate(density, cladding, gold, scheme="index")
 ```
 
-- The solve samples the pixels' bilinear interpolation inside each triangle,
-  so a material edge between pixels is not rounded to whole triangles.
+- The solve samples the pixels' bilinear interpolation inside each triangle:
+  a material edge is not rounded to whole triangles.
 - `grid.to_elements(rho)` is bound to the grid, not one value per triangle:
   `np.asarray` of it raises. Plot `rho` on `grid.x` and `grid.y` with the 0.5
   contour as the material edge.
 - `jax.grad` of any S functional goes through the solve to the pixels, in both
-  polarizations. A design at a line port differentiates too, through the
-  port's mode, for `PortMode`'s `n_eff` and field values as well. Node
+  polarizations. A design at a line port differentiates through the port's
+  mode, `PortMode`'s `n_eff` and field values included. Node
   coordinates, law parameters and boundary values are not differentiated.
 - Hz takes blends of constant permittivities only: a law or a conductivity in
   a blend raises. A {py:obj}`gfem.Material` region with one is accepted.
@@ -180,25 +223,26 @@ def material(rho):
 
 - **Port mode.** `PortMode(...).n_eff` matches the symmetric slab guide's
   closed form, as in the {doc}`bend tutorial <../tutorials/bend>`.
-- **Power balance.** Lossless: $|S_{11}|^2 + |S_{21}|^2 \le 1$, $S_{12} = S_{21}$.
-- **Element order.** `gfem.SolverOptions(order=3)` again; the change in S bounds
-  the discretization error.
-- **Slab.** In Ez the same plane as a slab gives the same S; in Hz expect a few
-  $10^{-3}$ ({doc}`../verification`).
+- **Power balance.** $|S_{11}|^2 + |S_{21}|^2 \le 1$, $S_{12} = S_{21}$.
+- **Element order.** Solve at `order=3`; the change in S bounds the error.
+- **Slab.** Ez gives the same S as a slab; Hz differs by a few $10^{-3}$.
 
 ## Limits
 
-A 2D model raises `NotImplementedError` for these, naming the alternative,
-most often the slab:
+A 2D model raises `NotImplementedError` for these, naming the alternative
+(most often the slab):
 
-- eigenmode, electrostatic, DC conduction and thermal problems;
-- oblique incidence (`wave_vector=`), periodic pairs, Floquet ports;
+- DC conduction and thermal problems;
+- oblique incidence (`wave_vector=`), conical incidence, layered backgrounds,
+  periodic pairs, Floquet ports;
 - lumped ports, conductor and impedance surfaces, sheet designs;
+- line wave ports in eigenmode solves, and Hz mode-field gradients with a
+  permittivity law or conductivity in the model;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;
-- participations, characteristic impedance, optical force and the heating
-  coupling to thermal problems (slab only);
+- participations, characteristic impedance, far fields, multipoles, optical
+  force and the heating coupling to thermal problems (slab only);
 - mesh refinement, error estimates, moved nodes (change the mesh in gmsh;
   {doc}`piezoelectric-gradient` takes node maps).
 
@@ -209,7 +253,7 @@ most often the slab:
 
 - {doc}`../tutorials/bend`, {doc}`../tutorials/metal-bend` and
   {doc}`../tutorials/topology`: three designs on 2D models.
-- {py:obj}`gfem.conventions`: the equations of each polarization and the
-  per-metre normalization.
-- {doc}`prepare-a-mesh`: reading gmsh files, the cross-section reader included.
+- {py:obj}`gfem.conventions`: each polarization's equations and the per-metre
+  normalization.
+- {doc}`prepare-a-mesh`: gmsh files and the cross-section reader.
 - {doc}`../verification`: how 2D models are checked.

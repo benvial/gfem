@@ -142,6 +142,8 @@ model>` ({doc}`recipes/2d-models`).
 | Design reaching a line port, Ez and Hz, lossless and lossy | Finite differences; closed form for a uniform line | {gfem-test}`tests/verification/test_line_port_gradient.py` | Every change |
 | Metal bend through gold's law and the index blend | Finite differences on the 2D model and the slab | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
 | Adaptive sweep on the metal bend through gold's law | Uniform sweep: S21 over the band; gradient at the sample rows | {gfem-test}`tests/verification/test_metal_bend.py` | Every change |
+| PEC rectangle's modes, Ez and Hz; uniform loss tangent; half-lossy Q; first-order absorbing wall | Closed-form cavity frequencies and $h^{2p}$ convergence; $1/(2\sin(\arctan(t)/2))$; bulk participations; the 1D root | {gfem-test}`tests/verification/test_2d_eigenmode.py` | Every change |
+| Two-layer plate and coax capacitance per metre | Series closed form; coax logarithm; layer energies | {gfem-test}`tests/verification/test_2d_electrostatic.py` | Every change |
 | 45° gold mirror, tutorial mesh at order 3 | The 2D model on finer cells, frozen; same gradient direction as the slab | {gfem-test}`tests/reference/test_metal_bend_fine.py` | Before release |
 
 ## Kerr nonlinearity
@@ -443,6 +445,7 @@ A half or quarter model with declared planes against the full device
 |---|---|---|---|
 | Parallel-plate line with a dielectric block between two wave ports, full, half and quarter: S, port modes, fields, gradient of $S_{21}$ in the block permittivity, 2D slab in both polarizations | The full plate, no rescaling | {gfem-test}`tests/verification/test_symmetry_driven.py` | Every change |
 | Same plate, lossy block: power flow, dissipated power, electric energy, region mean; a dipole or line current on two planes | The full plate or box; dissipated power sums to what S does not return | {gfem-test}`tests/verification/test_symmetry_driven.py` | Every change |
+| Split planes (`"both"`), $2^m$ sector solves recombined: dipole on a plate; wave ports cut by a half, a quarter and a mixed split; lumped line, half and quarter; T splitter with image ports; images through $z$ and through $x$ and $z$; 2D slab in both polarizations, half and quarter. Split and full agree to $10^{-15}$ to $4 \times 10^{-14}$ against a relative tolerance of $10^{-8}$ | The full device, with image ports renamed to the full device's | {gfem-test}`tests/verification/test_symmetry_split.py`, {gfem-test}`tests/verification/test_symmetry_images.py` | Every change |
 | Lossy sphere cut by a declared plane, wall named or derived | Cross sections of the full sphere, and of the full mesh | {gfem-test}`tests/verification/test_free_space_mie.py` | Every change |
 | Rectangular line eigenmodes, full, half and quarter, in mm: $\omega$, 1 J in the full device, participations, planes found within the tolerance on a mm mesh | The full line, and the closed-form roots | {gfem-test}`tests/verification/test_symmetry_eigen.py` | Every change |
 | Same line closed by lumped resistors: $\omega$, $Q$, $Q_\mathrm{port}$, driven S, gradients of the energy ratios | The full line, and the closed-form roots | {gfem-test}`tests/verification/test_symmetry_eigen.py` | Every change |
