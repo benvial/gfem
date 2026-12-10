@@ -160,6 +160,69 @@ def test_petsc_solves_a_complex_symmetric_operator(built):
     np.testing.assert_allclose(X, direct.solve(B), rtol=1e-10)
 
 
+def _convection(built, order=2):
+    """A complex general operator (convection, absorption): ``A^T != A``."""
+    space = ngs.H1(built.mesh, order=order, dirichlet="bottom|top", complex=True)
+    u, v = space.TnT()
+    form = ngs.BilinearForm(space)
+    wind = ngs.CF((3.0, 1.0, 2.0j))
+    form += (
+        ngs.grad(u) * ngs.grad(v) + (wind * ngs.grad(u)) * v + (1 - 2j) * u * v
+    ) * quadrature.dx(order)
+    form.Assemble()
+    return form.mat, space
+
+
+@pytest.mark.parametrize("columns", [1, 3])
+def test_petsc_solves_the_transpose_of_a_general_operator(built, columns):
+    from gfem._linalg.direct import DirectHandle
+
+    mat, space = _convection(built)
+    free = space.FreeDofs()
+    handle = PetscHandle(mat, free, "general", is_complex=True, tolerance=1e-12)
+    reference = DirectHandle(mat, free, "general", is_complex=True)
+    assert handle.transposes_general
+    rng = np.random.default_rng(4)
+    shape = (space.ndof, columns) if columns > 1 else (space.ndof,)
+    B = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    X = handle.solve(B, transpose=True)
+    # A^T x = b, not A^H x = b: the residual with the transposed matrix is tiny
+    dense = np.asarray(handle.apply(np.eye(space.ndof)))
+    fr = _free(space)
+    rows = dense[np.ix_(fr, fr)]
+    Bf = B[fr]
+    assert np.abs(rows.T @ X[fr] - Bf).max() < 1e-9 * np.abs(Bf).max()
+    assert np.abs(X[~fr]).max() == 0
+    # Two exact factorizations of the same matrix differ by their backward error
+    # (the factorization's, about 1e2 u for MUMPS without refinement, u = 1.1e-16)
+    # times kappa; 10 is a margin over the unit pivot growth of the two codes.
+    kappa = np.linalg.cond(rows)
+    rtol = 10 * kappa * 1e2 * 1.1e-16
+    np.testing.assert_allclose(
+        X, reference.solve(B, transpose=True), rtol=rtol, atol=rtol * np.abs(X).max()
+    )
+    # the plain solve is not the transposed one
+    assert np.abs(handle.solve(B) - X).max() > 1e-3 * np.abs(X).max()
+
+
+@pytest.mark.parametrize("pc_type", ["cholesky", "icc"])
+def test_cholesky_and_icc_are_refused_on_a_non_symmetric_operator(built, pc_type):
+    # MUMPS LDL^T and ICC read one triangle: on A^T != A they would solve the wrong
+    # system without an error
+    mat, space = _convection(built)
+    options = (("pc_type", pc_type),)
+    with pytest.raises(ValueError, match=rf"pc_type '{pc_type}'.*A\^T = A"):
+        PetscHandle(
+            mat,
+            space.FreeDofs(),
+            "general",
+            is_complex=True,
+            tolerance=1e-12,
+            options=options,
+        )
+    assert _gfem_keys() == []
+
+
 def test_a_real_operator_solves_a_complex_rhs_by_parts(built):
     op, space = _laplace(built)
     handle = prepare(op, symmetry="hermitian", kind="petsc")

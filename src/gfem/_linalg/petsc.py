@@ -75,6 +75,8 @@ CG_HINT = (
 FACTORIZATIONS = ("cholesky", "lu", "icc", "ilu")
 #: The preconditioners ``ksp_type preonly`` accepts: the exact factorizations.
 EXACT = ("cholesky", "lu")
+#: The preconditioners that read one triangle: right only where :math:`A^T = A`.
+SYMMETRIC_ONLY = ("cholesky", "icc")
 
 #: gfem's MUMPS options under ranks, under the user's. PT-Scotch: METIS's analysis is
 #: sequential. ICNTL(14) 60: the default gave INFOG(1)=-9 on tiny meshes at 4 and 8
@@ -225,6 +227,9 @@ class PetscHandle(PlannedHandle):
 
     kind = "petsc"
     sums_pieces = True
+    #: ``KSPSolveTranspose`` on the same factors (one process; `RankPetscHandle`
+    #: has none).
+    transposes_general = True
 
     def __init__(
         self,
@@ -314,6 +319,7 @@ class PetscHandle(PlannedHandle):
                 f"{_petsc.error_text(err)}."
             ) from err
         self._direct = ksp.getType() == "preonly"
+        self._check_symmetric_factorization()
         name = "ksp_reuse_preconditioner"
         asked = PETSc.Options().getBool(f"{self._prefix}{name}", False)
         if self._direct and name in user and asked:
@@ -329,6 +335,22 @@ class PetscHandle(PlannedHandle):
         if not reuse:
             ksp.getPC().setReusePreconditioner(False)
         self._reuses = reuse and not self._direct and asked
+
+    def _check_symmetric_factorization(self) -> None:
+        r"""Raise on ``cholesky`` or ``icc`` of an operator with :math:`A^T \neq A`.
+
+        Both read one triangle of the matrix (MUMPS :math:`L D L^T`, PETSc's
+        incomplete Cholesky), so on a general operator they would factor another
+        matrix and return a wrong solution with no error.
+        """
+        pc = self._ksp.getPC().getType()
+        if pc in SYMMETRIC_ONLY and not self._symmetric:
+            raise self._bad_option(
+                f"SolverOptions.petsc_options: pc_type {pc!r} reads one triangle "
+                "and needs A^T = A, which this operator does not satisfy (a "
+                "general operator, e.g. a mechanical mode at nonzero wavenumber); "
+                "use pc_type lu."
+            )
 
     def _check_exact(self, user: dict[str, Any]) -> None:
         """Raise unless ``preonly`` applies an exact factorization.
@@ -549,6 +571,44 @@ class PetscHandle(PlannedHandle):
         result = out if self._complex else out.real
         return (result[:, 0] if flat else result), counts
 
+    def _transposed_solve(self, B: np.ndarray) -> np.ndarray:
+        """``A_ff^T X_f = B_f``, zero on the fixed DOFs, on the same factors.
+
+        ``KSPSolveTranspose`` per column: MUMPS solves with :math:`A^T`, not
+        :math:`A^H`. Only an exact (``preonly``) handle: a Krylov method would
+        solve to a tolerance this call has no way to check.
+        """
+        PETSc = _petsc.require_petsc()
+        if not self._direct:
+            raise NotImplementedError(
+                "A transposed solve of a general operator needs ksp_type preonly."
+            )
+        B = np.asarray(B)
+        if not self._complex and np.iscomplexobj(B):
+            # a real operator solves a complex right-hand side by parts
+            return self._transposed_solve(B.real) + 1j * self._transposed_solve(B.imag)
+        cols, flat = self._columns(B)
+        with self._lock:
+            self._live()
+            rhs = self._load_rows(cols)
+            X = np.zeros_like(rhs)
+            x, b = self._mat.createVecs()
+            try:
+                for j in range(rhs.shape[1]):
+                    b.array[:] = rhs[:, j]
+                    self._ksp.solveTranspose(b, x)
+                    if self._diverged():
+                        raise self._factorization_failed()
+                    X[:, j] = x.array
+            except PETSc.Error as err:
+                raise self._failed("KSPSolveTranspose", err) from err
+            finally:
+                x.destroy()
+                b.destroy()
+            out = self._states(X, cols.shape)
+        out = out if self._complex else out.real
+        return out[:, 0] if flat else out
+
     def _load_rows(self, cols: np.ndarray) -> np.ndarray:
         """Load columns as the AIJ's rows."""
         return np.ascontiguousarray(cols[self._free], dtype=complex)
@@ -746,6 +806,8 @@ class RankPetscHandle(PetscHandle):
     `MUMPS_RETRIES`, raises `gfem._mpi.AgreedError` on every rank instead of a solve
     that returns NaN. A ``PETSc.Error`` is one rank's own and ends the job.
     """
+
+    transposes_general = False
 
     def __init__(
         self,
