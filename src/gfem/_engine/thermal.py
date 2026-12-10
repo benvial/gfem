@@ -552,7 +552,7 @@ class ThermalRule:
         where: np.ndarray | None = None,
     ) -> ngs.GridFunction:
         """Property ``name`` per element, zero off the domain (and off ``where``)."""
-        values = element_values(model, name)
+        values = element_values(model, name, active=self.active)
         inside = self.active if where is None else self.active & where
         return p0(built, np.where(inside, values, 0.0))
 
@@ -831,7 +831,9 @@ class ThermalRule:
 
     def _values(self, model: Model, name: str) -> np.ndarray:
         """Property ``name`` per tetrahedron, zero off the domain."""
-        return np.where(self.active, element_values(model, name), 0.0)
+        return np.where(
+            self.active, element_values(model, name, active=self.active), 0.0
+        )
 
     def terms(self, model: Model, *, nodes: bool) -> list[Term]:  # noqa: ARG002
         """The conduction form ``int k grad u . grad v`` (file units) as a `Term`.

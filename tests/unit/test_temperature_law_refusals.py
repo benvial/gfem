@@ -201,6 +201,31 @@ def test_a_conductivity_law_heater_excluded_from_em_stays_in_an_em_solve(mesh):
     assert float(np.asarray(thermal.rise.coefficients).max()) > 0
 
 
+def test_a_conductivity_law_heater_excluded_from_em_leaves_an_eigenmode_solve_intact(
+    mesh,
+):
+    law = _model(mesh, LAWS, excluded={"em": ("bar",)})
+    # the law's value at its reference temperature, as a constant
+    constant = _model(
+        mesh,
+        gfem.Material(eps_r=3.9, conductivity=2e6, thermal_conductivity=K),
+        excluded={"em": ("bar",)},
+    )
+    problem = gfem.Eigenmode(target=3e10, n_modes=2)
+    a = gfem.solve(law, problem, options=DIRECT)
+    b = gfem.solve(constant, problem, options=DIRECT)
+    # the excluded bar is never read, so both solves run the same operations;
+    # separate direct solves agree to ~1e-12 relative (1e-10 leaves margin)
+    np.testing.assert_allclose(
+        np.asarray(a.frequency), np.asarray(b.frequency), rtol=1e-10, atol=0.0
+    )
+
+
+def test_a_conductivity_law_inside_the_em_domain_still_refuses_an_eigenmode_solve(mesh):
+    with pytest.raises(NotImplementedError, match="region 'bar'"):
+        gfem.solve(_model(mesh, LAWS), gfem.Eigenmode(target=3e10), options=DIRECT)
+
+
 def test_a_conductivity_law_region_outside_the_dc_domain_is_not_refused(mesh):
     model = _model(mesh, LAWS, excluded={"dc_conduction": ("bar",)})
     problem = gfem.DCConduction({"a": "end_a"}, "end_b")

@@ -95,6 +95,7 @@ def element_values(  # noqa: PLR0912
     law: float | None = None,
     temperature_law: float | None = None,
     mu_law: float | None = None,
+    active: np.ndarray | None = None,
 ) -> np.ndarray:
     """Property ``name`` per tetrahedron (gfem element order), one value each.
 
@@ -118,7 +119,10 @@ def element_values(  # noqa: PLR0912
     temperature. Its tetrahedra get ``temperature_law``, a placeholder for a
     caller that evaluates the law itself (it is separate from ``law``, so a
     reader that takes the permittivity placeholder still refuses), and the
-    call raises when it is ``None``.
+    call raises when it is ``None``. A caller that reads only the elements of
+    a solve's domain passes the boolean mask ``active`` of those elements: a
+    temperature-law region with no element in it is never read, so it gets the
+    placeholder 0 and does not raise; a law element inside the mask still does.
 
     Raises:
         ValueError: A region holds ``name`` as principal values and
@@ -150,6 +154,13 @@ def element_values(  # noqa: PLR0912
         if value is None:
             continue
         if isinstance(value, TemperatureLaw):
+            if (
+                temperature_law is None
+                and active is not None
+                and not np.asarray(active)[mesh.elements(region)].any()
+            ):
+                out[mesh.elements(region)] = 0.0
+                continue
             if temperature_law is None:
                 refuse_temperature_law(
                     material,
@@ -386,16 +397,21 @@ def permittivity(model: Model, built: EngineMesh) -> ngs.CoefficientFunction:
 
 
 def element_tensors(
-    model: Model, name: str, *, mu_law: float | None = None
+    model: Model,
+    name: str,
+    *,
+    mu_law: float | None = None,
+    active: np.ndarray | None = None,
 ) -> np.ndarray:
     """Property ``name`` per tetrahedron, ``(n,)`` or ``(n, 3, 3)`` if anisotropic.
 
     The ``(n, 3, 3)`` form appears only when some `Material` gives three
     principal values of ``name``, or some `MaterialField` has `axes`;
     isotropic elements then hold multiples of the identity. ``mu_law`` is
-    `element_values`'s placeholder for a permeability law's tetrahedra.
+    `element_values`'s placeholder for a permeability law's tetrahedra;
+    ``active`` is its mask of the elements the caller reads.
     """
-    scalar = element_values(model, name, per_axis=0.0, mu_law=mu_law)
+    scalar = element_values(model, name, per_axis=0.0, mu_law=mu_law, active=active)
     anisotropic = {
         r: _tensor(m, name)
         for r, m in model.materials.items()

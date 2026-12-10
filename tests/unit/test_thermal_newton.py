@@ -377,6 +377,61 @@ def test_a_law_beside_an_excluded_region_solves(two_layers):
     assert float(np.asarray(result.rise.coefficients).max()) > 0.0
 
 
+def _law_outside(two_layers, lower):
+    """A lower layer excluded from thermal, a constant upper layer kept."""
+    return gfem.Model(
+        two_layers,
+        materials={
+            "lower": gfem.Material(
+                eps_r=1.0,
+                thermal_conductivity=lower,
+                mass_density=1.0,
+                specific_heat=1.0,
+            ),
+            "upper": gfem.Material(
+                eps_r=1.0, thermal_conductivity=1.0, mass_density=1.0, specific_heat=1.0
+            ),
+        },
+        boundaries=[gfem.FixedTemperature("top", temperature=300.0)],
+        excluded={"thermal": ("lower",)},
+    )
+
+
+def test_a_law_in_an_excluded_region_leaves_a_steady_solve_linear(two_layers):
+    result = gfem.solve(
+        _law_outside(two_layers, POWER),
+        gfem.SteadyThermal(_heat(1e14, "upper")),
+        options=_direct(),
+    )
+    assert float(np.asarray(result.rise.coefficients).max()) > 0.0
+    other = gfem.solve(
+        _law_outside(two_layers, 1.0),
+        gfem.SteadyThermal(_heat(1e14, "upper")),
+        options=_direct(),
+    )
+    # the same operations run on the same data (the excluded layer is never
+    # read); separate direct solves agree to ~1e-12 relative, 1e-10 leaves margin
+    np.testing.assert_allclose(
+        np.asarray(result.rise.coefficients),
+        np.asarray(other.rise.coefficients),
+        rtol=1e-10,
+        atol=0.0,
+    )
+
+
+def test_a_law_in_an_excluded_region_leaves_a_transient_solve_running(two_layers):
+    problem = gfem.TransientThermal(_heat(1e10, "upper"), duration=1e-6, steps=3)
+    result = gfem.solve(_law_outside(two_layers, POWER), problem, options=_direct())
+    assert result is not None
+
+
+def test_a_law_inside_the_thermal_domain_still_refuses_a_transient_solve(two_layers):
+    model = _law_outside(two_layers, POWER).replace(excluded={})
+    problem = gfem.TransientThermal(_heat(1e10, "upper"), duration=1e-6, steps=3)
+    with pytest.raises(NotImplementedError, match="region 'lower'"):
+        gfem.solve(model, problem, options=_direct())
+
+
 # --- ranges, refusals, failure ------------------------------------------------------
 
 

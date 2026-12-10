@@ -2034,7 +2034,11 @@ def _eps_eff_values(model: Model, built: EngineMesh, k: complex) -> np.ndarray:
     from gfem._engine.coefficients import lossy_eps
     from gfem._engine.terms import ETA0
 
-    sigma = element_tensors(model, "conductivity").real
+    sigma = element_tensors(
+        model,
+        "conductivity",
+        active=model._domain.active,  # noqa: SLF001
+    ).real
     if law_regions(model):
         eps = eps_at(model, k * scipy.constants.c / built.scale)
     else:
