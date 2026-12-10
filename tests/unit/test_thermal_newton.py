@@ -238,7 +238,7 @@ def test_a_steep_table_is_damped(bar, records):
 # of the load at order 1 and 0.43 at order 2, on this bar. At order 1 the
 # ramp's steps of 1/2 land past the fold on a branch that reaches the full
 # load; at order 2 none does, so the order-2 continuation check is the
-# smooth law above.
+# smooth law below.
 def test_a_large_source_is_reached_by_continuation(bar, records):
     steep = TL.table([300.0, 310.0, 320.0], [148.0, 10.0, 1.0])
     model = _model(bar, _law_material(steep))
