@@ -104,7 +104,11 @@ def test_direct_set_count_is_the_built_set(box, order):
     poor = pmg.cell_aspect(nodes, tets) > pmg.POOR_ASPECT
     assert (poor & pml).any()
     assert (poor & ~pml).any()
-    assert 0 < count.whitney < count.direct < space.ndof
+    if order == 1:
+        # every DOF is a Whitney DOF: the direct set is the whole space
+        assert 0 < count.whitney == count.direct == space.ndof
+    else:
+        assert 0 < count.whitney < count.direct < space.ndof
     assert built.dofs.NumSet() == count.direct
     assert built.poor_cells == count.poor_cells
 
