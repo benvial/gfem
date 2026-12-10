@@ -210,7 +210,7 @@ def test_petsc_solves_the_transpose_of_a_general_operator(built, columns):
     [
         ("cholesky", r"pc_type 'cholesky'.*A\^T = A"),
         # MUMPS, gfem's default, has no ICC: PETSc itself refuses it
-        ("icc", r"refused by PETSc.*icc"),
+        ("icc", r"(?is)refused by PETSc.*icc"),
     ],
 )
 def test_cholesky_and_icc_are_refused_on_a_non_symmetric_operator(
