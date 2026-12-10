@@ -100,6 +100,30 @@ def _solve(model, frequency, *, kind, gauge, tolerance=1e-10, **problem):
         )
 
 
+def test_the_gauged_order_1_solve_is_its_direct_level_alone(line, caplog):
+    # at order 1 the gauge space's direct set (edges, vertex potentials) is every
+    # free DOF: no smoother, and S matches the gauged direct solve to the GMRES
+    # tolerance (10 x tau, as above) plus round-off
+    tau = 1e-10
+    f = _frequency(line, 1e-2)
+    caplog.set_level("INFO", logger="gfem.solver")
+    options = {"order": 1, "tolerance": tau, "gauge": "tree_cotree"}
+    pmg = gfem.solve(
+        line,
+        gfem.Driven(f),
+        options=gfem.SolverOptions(linear_solver="pmg_gmres", **options),
+    )
+    reference = gfem.solve(
+        line,
+        gfem.Driven(f),
+        options=gfem.SolverOptions(linear_solver="direct", **options),
+    )
+    (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
+    assert build.smoother is False
+    error = np.abs(np.asarray(pmg.s.values) - np.asarray(reference.s.values)).max()
+    assert error <= 10 * tau + ROUND_OFF
+
+
 def _field_error(result, reference, f):
     """The largest relative L2 error of the ports' field coefficients."""
     worst = 0.0
