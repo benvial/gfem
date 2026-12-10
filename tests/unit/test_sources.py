@@ -499,8 +499,9 @@ def test_dipoles_keep_position_and_moment():
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"position": (0, 0)}, "position must be 3 coordinates"),
-        ({"position": (0, 0, math.nan)}, "position must be 3 finite coordinates"),
+        ({"position": (0,)}, "position must be 3 coordinates"),
+        ({"position": (0, 0, 0, 0)}, "position must be 3 coordinates"),
+        ({"position": (0, 0, math.nan)}, "position must be finite coordinates"),
         ({"moment": (1, 0)}, "moment must be 3 components"),
         ({"moment": (1, 0, math.inf)}, "moment must be 3 finite components"),
     ],
@@ -564,9 +565,9 @@ def test_a_source_named_like_an_excited_port_is_refused():
         gfem.Driven(5e9, excite="x", sources=WAVE)
 
 
-def test_sources_refuse_a_bloch_wave_vector():
-    with pytest.raises(NotImplementedError, match=r"sources.*wave_vector.*periodic"):
-        gfem.Driven(5e9, sources=DIPOLE, wave_vector=(0, 0, 0))
+def test_sources_take_a_bloch_wave_vector():
+    problem = gfem.Driven(5e9, sources=DIPOLE, wave_vector=(0, 0, 0))
+    assert problem.sources == (DIPOLE,)
 
 
 @pytest.mark.parametrize(
@@ -591,8 +592,14 @@ def test_the_adaptive_sweep_takes_dipoles():
     assert problem.sources == (DIPOLE,)
 
 
-def test_sources_refuse_a_2d_polarization():
-    with pytest.raises(NotImplementedError, match=r"sources.*3D.*2D"):
+def test_a_2d_problem_takes_an_in_plane_plane_wave():
+    wave = gfem.PlaneWave("x", theta=np.pi / 2, polarization="TM")
+    assert gfem.Driven(5e9, sources=wave, polarization="Ez").sources == (wave,)
+
+
+def test_a_2d_problem_refuses_a_point_dipole():
+    # a dipole of three coordinates has no z-uniform field on a 2D model
+    with pytest.raises(ValueError, match=r"3-coordinate position.*position=\(x, y\)"):
         gfem.Driven(5e9, sources=DIPOLE, polarization="Ez")
 
 
@@ -603,12 +610,10 @@ def test_a_driven_problem_with_sources_shows_them():
 # --- at gfem.solve: what the model shows ------------------------------------------
 
 
-def _line(tmp_path, *, periodic=False, background=None):
+def _line(tmp_path, *, background=None):
     edges = tuple(np.linspace(0, s, n + 1) for s, n in ((4.0, 2), (2.0, 2), (1.0, 1)))
     path = sm.write_msh22(tmp_path / "line.msh", sm.periodic_cell(edges))
     boundaries = [gfem.PEC("z_min"), gfem.PEC("z_max")]
-    if periodic:
-        boundaries.append(gfem.Periodic(("y_min", "y_max")))
     return gfem.Model(
         gfem.Mesh.from_gmsh(path, length_unit="mm"),
         materials={"cell": gfem.Material()},
@@ -630,12 +635,6 @@ def test_a_source_named_like_a_port_is_refused_at_solve(tmp_path):
 def test_an_incident_field_needs_a_background(tmp_path):
     with pytest.raises(ValueError, match=r"PlaneWave 'x'.*Model\(background="):
         gfem.solve(_line(tmp_path), gfem.Driven(5e9, sources=WAVE))
-
-
-def test_sources_refuse_a_periodic_pair(tmp_path):
-    model = _line(tmp_path, periodic=True)
-    with pytest.raises(NotImplementedError, match=r"ElectricDipole 'd'.*periodic"):
-        gfem.solve(model, gfem.Driven(5e9, sources=DIPOLE))
 
 
 # --- source_fields -----------------------------------------------------------------

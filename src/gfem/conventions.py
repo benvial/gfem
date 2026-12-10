@@ -284,14 +284,20 @@ reads the energy permittivity
 the mode's real frequency, so that :math:`E_\mathrm{elec}` stays the total
 energy of a lossless mode (Brillouin); for a lossy law it is the weak-loss
 value. An eigenmode solve raises where that weight is not positive (loss
-dominates the law there). The phase below reads the law's ``eps_inf`` in
-:math:`D`. Each mode field is scaled to :math:`E_\mathrm{elec}` =
-`MODE_ENERGY` and phased so that :math:`\int D \cdot E \, dV` (no conjugate)
-is real and positive, which makes a lossless mode's field real; the
-remaining sign puts the largest coefficient's real part positive (among
-coefficients equal to the largest within a relative 1e-12, the lowest
-index). Participation ratios and coupling Q are ratios to
-:math:`E_\mathrm{elec}` and do not depend on this scale.
+dominates the law there). In a region with a `gfem.PermeabilityLaw`
+:math:`\mu_r(\omega)` (:math:`\nu = 1/\mu_r`) the energy adds
+:math:`\frac{1}{2}\varepsilon_0\,\mathrm{Re}[-(\omega/2)\,\nu']
+\int |\nabla\times E|^2 / k_0^2 \, dV`, the magnetic dispersion term;
+participation ratios and coupling Q read the total, and the region's
+electric participation does not count it. The solve raises where
+:math:`\mathrm{Re}[\nu - \omega\nu']` is not positive. The phase below reads
+the law's ``eps_inf`` in :math:`D`. Each mode field is scaled to
+:math:`E_\mathrm{elec}` = `MODE_ENERGY` and phased so that
+:math:`\int D \cdot E \, dV` (no conjugate) is real and positive, which
+makes a lossless mode's field real; the remaining sign puts the largest
+coefficient's real part positive (among coefficients equal to the largest
+within a relative 1e-12, the lowest index). Participation ratios and coupling
+Q are ratios to :math:`E_\mathrm{elec}` and do not depend on this scale.
 
 Bloch periodicity
 -----------------
@@ -399,6 +405,30 @@ the same and the fields relate by
 .. math::
 
     E^{\mathrm{2D}} = \sqrt{h}\, E^{\mathrm{slab}}.
+
+An eigenmode of a 2D model (``Eigenmode(polarization=...)``) is normalized
+to 1 J per metre along :math:`z`, the time-averaged total energy per length,
+twice the time-averaged electric energy per length,
+:math:`E_\mathrm{elec} = 2 W_e`, the full device's under symmetry planes. In Ez
+
+.. math::
+
+    E_\mathrm{elec} = \tfrac{1}{2}\varepsilon_0 \int \operatorname{Re}\varepsilon_r\,
+    |E_z|^2\,dA,
+
+and in Hz the electric field is :math:`\mathbf{E} = \nabla H_z \times
+\hat z / (i\omega\varepsilon_0\varepsilon_c)`, so
+
+.. math::
+
+    E_\mathrm{elec} = \int \frac{\operatorname{Re}\varepsilon_c}
+    {2\,\omega^2\varepsilon_0\,|\varepsilon_c|^2}\,|\nabla H_z|^2\,dA,
+
+with :math:`\varepsilon_c` the complex permittivity and :math:`\omega` taken
+at the mode's :math:`\operatorname{Re}\omega`. The phase makes
+:math:`\int \operatorname{Re}\varepsilon_r\,E_z^2\,dA` (Ez) or
+:math:`\int \operatorname{Re}\mu_r\,H_z^2\,dA` (Hz) real and positive, and
+then the largest coefficient real and positive.
 
 Quantum metrics
 ---------------
@@ -898,7 +928,10 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
   positive for a dipole that radiates or drives a lossy medium; gfem pairs
   the dipole's load with the discrete solution, which is finite although the
   exact field at :math:`r_0` is not. Its real counterpart, the
-  self-reaction, has no limit and is never reported.
+  self-reaction, has no limit and is never reported. On a Bloch cell
+  (`gfem.Periodic` pairs) the dipole stands for the array of its images
+  phased :math:`e^{-i k_B \cdot R}`, and :math:`P` is the power per cell,
+  the sum of the Floquet orders' powers (a port's :math:`|b|^2`).
 - Bulk power: the emitted power of the same dipole in the unbounded,
   lossless material at :math:`r_0`, with :math:`n = \sqrt{\varepsilon_r
   \mu_r}` and :math:`c` the speed of light in vacuum,
@@ -910,7 +943,56 @@ phasors, the same at every frequency. An antenna current moment :math:`Il`
 
 - Purcell factor: :math:`F = P / P_0`. In a non-magnetic medium the partial
   local density of states along :math:`p` is :math:`\rho_p = \rho_0 F`, with
-  :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)`.
+  :math:`\rho_0 = \omega^2 n / (\pi^2 c^3)`. On a Bloch cell
+  :math:`P / P_0` is the array factor, not a Purcell factor (no density of
+  states): its average over the Brillouin zone is the single emitter's.
+
+Line dipoles on a 2D model
+--------------------------
+On a 2D model a `gfem.ElectricDipole` or `gfem.MagneticDipole` takes a
+2-coordinate ``position=(x, y)`` and is :math:`z`-uniform: its moment is per
+unit length, :math:`p'` (C) or :math:`m'` (A·m). Under :math:`e^{+i\omega t}`
+the currents per unit length are
+
+.. math::
+
+    J = i\omega p'\, \delta(r - r_0), \qquad
+    M = i\omega\mu_0 m'\, \delta(r - r_0),
+
+with :math:`r_0` in the plane, and :math:`p' = I/(i\omega)` for a line current
+:math:`I` (A). An ``Ez`` model takes :math:`p'_z` and the in-plane
+:math:`m'`, an ``Hz`` model :math:`m'_z` and the in-plane :math:`p'`; the
+components of the other polarization are refused, as is any dipole on a model
+with symmetry planes.
+
+- Emitted power per unit length, in W/m, with no length factor,
+
+  .. math::
+
+      P' = -\frac{1}{2\omega\mu_0}\operatorname{Im}\left(b^H x\right)
+      \;(\text{Ez}), \qquad
+      P' = -\frac{1}{2\omega\varepsilon_0}\operatorname{Im}\left(b^H x\right)
+      \;(\text{Hz}),
+
+  with :math:`b` the load and :math:`x` the solution. It equals the power
+  through the ports, the outflow through any closed side and the loss, by
+  the discrete identity :math:`\operatorname{Im}(b^H x) =
+  -\operatorname{Im}(x^H A x)`.
+- Bulk power per unit length: in the unbounded lossless material at
+  :math:`r_0`, with :math:`c` the speed of light in vacuum,
+
+  .. math::
+
+      P_0 = \frac{\mu_0 \mu_r \omega^3 |p'_z|^2}{8}, \quad
+      \frac{\mu_0 \mu_r \omega^3 |p'_\parallel|^2}{16}, \quad
+      \frac{\mu_0 \varepsilon_r \omega^3 |m'_z|^2}{8 c^2}, \quad
+      \frac{\mu_0 \varepsilon_r \omega^3 |m'_\parallel|^2}{16 c^2},
+
+  for an electric moment along :math:`z`, an electric moment in the plane, a
+  magnetic moment along :math:`z` and a magnetic moment in the plane.
+- Fields: the exact field is the Hankel form :math:`H_0^{(2)}(k\rho)`, with
+  :math:`k = n\omega/c`, :math:`n = \sqrt{\varepsilon_r\mu_r}`, and its
+  derivative for an in-plane moment. The Purcell factor is :math:`F = P'/P_0`.
 
 Line and surface currents
 -------------------------

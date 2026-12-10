@@ -257,6 +257,12 @@ Symmetry plane
   even across the plane) or PEC (odd). The model meshes one side. See
   {doc}`recipes/cross-sections`.
 
+Split plane
+  A symmetry plane with wall `"both"`: each parity sector is solved on the cut
+  mesh and the sectors are added, so any drive gives the full device's
+  outputs. An uncut port gets an image port, `<port>~<axes>`. See
+  {doc}`recipes/symmetry-split`.
+
 Unfolded field
   The full device's field rebuilt from a model with symmetry planes by
   reflecting across each plane with the wall's sign: $E$ even across a PMC
@@ -1448,15 +1454,21 @@ PML mode
 
 2D model
   A {term}`model` whose mesh is a plane of triangles: neither the structure
-  nor the field varies along z, the normal to the plane, and a driven solve
+  nor the field varies along z, the normal to the plane, and a driven or eigenmode solve
   computes one {term}`polarization <Ez polarization>`. Its powers and fields
   are per metre along z. See {doc}`recipes/2d-models`.
 
 Hz polarization
 Ez polarization
   The field component normal to the plane of a {term}`2D model`, the unknown of
-  its driven solve (`Driven(polarization=...)`): Ez has E normal to the plane
+  its driven or eigenmode solve (`Driven(polarization=...)`): Ez has E normal to the plane
   and H in it, Hz the reverse. See {doc}`recipes/2d-models`.
+
+Absorbing-wall root
+  A heavily damped root (Q of order 1) of an eigenmode solve closed by an
+  absorbing boundary, carried by a wave the boundary absorbs exactly: its
+  frequency follows the mesh, not the device, so it is no resonance. It is kept
+  and documented, not filtered. See {doc}`recipes/2d-models`.
 
 Line port
   A {term}`wave port` on a straight exterior line of a {term}`2D model`, fed by
@@ -1493,6 +1505,12 @@ Permittivity law
   A relative permittivity that depends on frequency: a high-frequency
   permittivity $\varepsilon_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
   (`gfem.PermittivityLaw`), given as a `Material`'s `eps_r`. See {doc}`recipes/fit-measured-data`.
+
+Permeability law
+  A relative permeability that depends on frequency: a high-frequency
+  permeability $\mu_\infty$ plus a sum of {term}`dispersion terms <dispersion term>`
+  (`gfem.PermeabilityLaw`), given as a `Material`'s scalar `mu_r`, as for a
+  ferrite or a split-ring medium. See {doc}`recipes/dispersive-permeability`.
 
 Dispersion term
   One Drude, Lorentz, Debye or Djordjevic-Sarkar contribution to a

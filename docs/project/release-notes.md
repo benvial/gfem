@@ -4,13 +4,20 @@
 
 Free-space scattering:
 
+- **2D sources.** Plane waves, Gaussian beams, `IncidentField` and line dipoles drive 2D models: scattered fields, cross-section widths and emitted power per length ({doc}`../recipes/2d-models`).
 - **Symmetry planes.** `gfem.SymmetryPlane` and `Model(symmetry_planes=...)` mesh one side of a mirror-symmetric device; outputs are the full device's and fields unfold on export ({doc}`../recipes/cross-sections`).
+- **Split symmetry planes.** `SymmetryPlane(axis, "both")` solves the parity sectors of a device and adds them: any `Driven` drive gets the full S, port waves and emitted power, with image ports ({doc}`../recipes/symmetry-split`).
 - **Line and surface currents.** `gfem.LineCurrent` and `gfem.SurfaceCurrent` are driven sources with a dipole's outputs (emitted power, port waves, kept fields, `source_fields=False`) and gradients by their current, position and the mesh nodes ({doc}`../recipes/line-and-surface-currents`).
 - **Incident fields: reciprocity, parameters, files.** An incident field's port waves come by reciprocity under `source_fields=False`; `gfem.IncidentField(..., parameters=...)` carries numbers `jax.grad` traces; `IncidentField.tabulate` saves it as a `gfem.TabulatedIncidentField` that jobs, result bundles and the solve cache accept ({doc}`../recipes/incident-fields`).
+
+Direct solves:
+
+- **`gfem[rslab]`.** `pip install "gfem[rslab]"` gives a faster CPU direct solver, rslab (MIT, Linux, macOS, Windows), for `linear_solver="direct"` and the 2D port mode solve where MKL is absent; it is picked automatically ({doc}`../get-started`, {doc}`licence`).
 
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).
+- **Permeability laws.** `gfem.PermeabilityLaw` as a scalar `Material(mu_r=...)` gives a region a Drude, Lorentz, Debye or Djordjevic-Sarkar permeability in 3D driven and eigenmode solves, with gradients to the law's numbers ({doc}`../recipes/dispersive-permeability`).
 
 Heat:
 
@@ -19,6 +26,7 @@ Heat:
 
 Eigenmode solves:
 
+- **2D eigenmodes and capacitance.** `gfem.Eigenmode(polarization=...)` and `gfem.Electrostatic` solve a 2D model: mode fields in `h_fields` for Hz, 1 J/m per mode, capacitance in F/m ({doc}`../recipes/2d-models`).
 - **Wave ports under a Bloch wave vector.** `gfem.Eigenmode(wave_vector=...)` takes a `gfem.WavePort` on a periodic cell and returns the resonance, `q_port` and the requested power share, with gradients of the frequency, Q and the mode fields ({doc}`../modes-and-ports`).
 - **Floquet ports in an eigenmode.** `gfem.Eigenmode` on a periodic cell with `gfem.FloquetPort` faces returns its leaky resonances, normal or oblique, with `q_port` per port and frequency gradients ({doc}`../modes-and-ports`).
 

@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 import jax
 import jax.numpy as jnp
 import numpy as np
+import scipy.constants as const
 
+from gfem._background import traced_planes
 from gfem._boundaries import LumpedPort, _direction, _temperature
 from gfem._checks import (
     NonDifferentiableError,
@@ -44,6 +46,7 @@ from gfem._sources import (
     Source,
     SurfaceCurrent,
     TabulatedIncidentField,
+    check_sources_2d,
 )
 from gfem._text import hertz_band
 from gfem.semiconductor import Doping
@@ -231,6 +234,11 @@ class Electrostatic:
     Only the real part of the permittivity is read: losses
     (``tan_delta``, ``conductivity``, a negative imaginary ``eps_r``) and
     ``mu_r`` do not enter the electrostatic problem.
+
+    On a 2D mesh the terminals and the ground are lines, a conductor is a
+    hole in the mesh or an excluded area bounded by its terminal line, and
+    the capacitance is per metre along z (F/m, energies in J/m). Naming an
+    area as a terminal raises.
 
     Example:
         The capacitance of a trace made of two surfaces, against ground::
@@ -1643,6 +1651,13 @@ def _refuse_adaptive_current_gradients(problem: Driven) -> None:
             )
 
 
+def _nonzero_bloch(wave_vector: Any) -> bool:
+    """Whether a Bloch wave vector is not the Gamma point (a traced one may be)."""
+    if is_traced(wave_vector):
+        return True
+    return any(float(c) != 0.0 for c in np.asarray(wave_vector, float))
+
+
 def _check_sources(problem: Driven) -> None:
     """The refusals of ``sources`` that the problem alone shows."""
     sources = problem.sources
@@ -1669,22 +1684,31 @@ def _check_sources(problem: Driven) -> None:
                 f"{name!r} names both an excited port and a source: a name labels "
                 "one column. Rename the source."
             )
+    if problem.polarization is not None:
+        check_sources_2d(problem)
+        return
+    for source in sources:
+        if isinstance(source, DIPOLES) and len(source.position) == 2:
+            raise ValueError(
+                f"The {type(source).__name__} {source.name!r} has a 2-coordinate "
+                f"position {source.position!r}: that is a z-uniform line dipole "
+                "of a 2D model, whose moment is per unit length. On a 3D model "
+                "give position=(x, y, z) and a moment in C·m (electric) or A·m² "
+                "(magnetic), or solve a 2D model with polarization=."
+            )
     polarized = [s for s in sources if isinstance(s, POLARIZATION)]
     if polarized:
         _check_polarization_sources(problem, polarized)
-    if problem.wave_vector is not None and any(
-        not isinstance(s, POLARIZATION) for s in sources
+    if (
+        problem.wave_vector is not None
+        and not problem.source_fields
+        and any(not isinstance(s, POLARIZATION) for s in sources)
+        and _nonzero_bloch(problem.wave_vector)
     ):
         raise NotImplementedError(
-            "Driven.sources with a Bloch wave_vector: incident fields and dipoles "
-            "on a periodic cell are not supported. For a plane wave on a "
-            "periodic cell, use a gfem.FloquetPort."
-        )
-    if problem.polarization is not None:
-        raise NotImplementedError(
-            "Driven.sources solve on a 3D mesh only; a 2D model (polarization="
-            f"{problem.polarization!r}) takes no sources. Solve a slab model, "
-            "one element thick, for a 2D-like geometry."
+            "Driven(source_fields=False) reads port waves by reciprocity, which "
+            "needs a complex symmetric operator, and a Bloch wave_vector makes it "
+            "general. Solve with source_fields=True (the default)."
         )
     _refuse_adaptive_current_gradients(problem)
     incident = [s for s in sources if isinstance(s, INCIDENT)]
@@ -1972,20 +1996,31 @@ class Driven:
             vector its pumps imply (the message gives the one to write), when
             its frequency is not the one of ``frequency`` (one source, one
             frequency), and when the model's mesh has another number of
-            volume elements than the pumps'.
+            volume elements than the pumps'. `gfem.solve` raises it for a
+            dipole on a periodic face (the seam of a `gfem.Periodic` pair) and
+            for a current that crosses one: shift the cell so the source lies
+            inside it. On a periodic cell, an incident field needs a
+            `gfem.PlaneWave` whose in-plane wave vector is the Bloch
+            ``wave_vector`` (the message gives the one to write) or a
+            `gfem.IncidentField` that repeats with that phase (checked
+            numerically), a `gfem.FloquetPort`, `gfem.PML` or `gfem.Absorbing`
+            truncation, and no scatterer on a Floquet face.
             With ``frequency_workers`` above 1, it raises it before spawning any
             worker for a `gfem.IncidentField` whose function a spawned
             worker cannot load (a lambda, a closure, or a function of a
             notebook or REPL).
-        NotImplementedError: incident fields or dipoles with a ``wave_vector``,
-            or ``sources`` with a 2D ``polarization``, a polarization source
+        NotImplementedError: any source
+            with ``source_fields=False`` and a nonzero Bloch ``wave_vector``
+            (reciprocity needs a complex symmetric operator), or ``sources``
+            with a 2D ``polarization``, a polarization source
             with ``sweep="adaptive"``, a polarization source with
             ``source_fields=False``, an incident field with ``source_fields=False``
             on an adaptive sweep. `gfem.solve` raises
             it for ``wave_vector`` with ``sweep="adaptive"`` or a GPU
-            ``device``; solve a uniform sweep on the CPU; for
-            incident fields and dipoles on a model with a `gfem.Periodic`
-            pair; and for a
+            ``device``; solve a uniform sweep on the CPU; for a beam
+            (`gfem.GaussianBeam`, `gfem.LaguerreGaussianBeam`,
+            `gfem.BesselBeam`) on a model with a `gfem.Periodic` pair, which
+            does not repeat with a Bloch phase; and for a
             `gfem.GaussianBeam` in a layered or a lossy background or a
             `gfem.PlaneWave` from a lossy layer.
         NonDifferentiableError: ``samples``, ``keep_fields`` (other than
@@ -2146,13 +2181,30 @@ def check_problem(problem: Any, model: Any) -> None:
 
 
 def _check_symmetry_planes(problem: Any, model: Any) -> None:
-    """Only the electromagnetic problems honour the model's symmetry planes."""
-    if not model.symmetry_planes or isinstance(problem, (Driven, Eigenmode, PortMode)):
+    """Only the electromagnetic problems honour the model's symmetry planes.
+
+    A split plane (``wall="both"``) is solved by `Driven` alone.
+    """
+    if not model.symmetry_planes or isinstance(problem, Driven):
         return
     name = type(problem).__name__
+    # _symmetry reaches _pml, which imports this module
+    from gfem._symmetry import is_split
+
+    split = any(is_split(p) for p in model.symmetry_planes)
+    if isinstance(problem, (Eigenmode, PortMode)):
+        if not split:
+            return
+        raise NotImplementedError(
+            f'{name} on a model with a split ("both") symmetry plane: modes '
+            "are already of one parity, so the split adds nothing to a mode "
+            "solve. Declare the plane's wall, PEC or PMC, solve each, and "
+            "merge the modes."
+        )
+    note = ' A split plane, wall="both", is solved by Driven alone.' if split else ""
     raise NotImplementedError(
         f"{name} does not honour the model's symmetry planes: only Driven, "
-        f"Eigenmode and PortMode do. Solve {name} on the plain model, "
+        f"Eigenmode and PortMode do.{note} Solve {name} on the plain model, "
         "model.replace(symmetry_planes=())."
     )
 
@@ -2165,8 +2217,9 @@ def _check_model_sources(problem: Any, model: Any) -> None:
             incident field has no background stack, or a polarization source
             does not fit the model's mesh, lattice and Bloch vector
             (`_check_polarization_mesh`, `_check_polarization_lattice`).
-        NotImplementedError: An incident field or a dipole on a model with a
-            periodic pair.
+        NotImplementedError: A beam on a model with a periodic pair.
+        NonDifferentiableError: An incident field on a periodic cell and a
+            traced wave vector.
     """
     if not isinstance(problem, Driven) or not problem.sources:
         return
@@ -2186,12 +2239,8 @@ def _check_model_sources(problem: Any, model: Any) -> None:
         if isinstance(source, POLARIZATION):
             _check_polarization_mesh(source, model)
             _check_polarization_lattice(source, problem, model)
-        elif model.periodic_translations:
-            raise NotImplementedError(
-                f"The {kind} on a model with periodic pairs: incident fields and "
-                "dipoles on a periodic cell are not supported. For a plane wave "
-                "on a periodic cell, use a gfem.FloquetPort."
-            )
+        elif isinstance(source, INCIDENT) and model.periodic_translations:
+            _check_incident_lattice(source, problem, model)
         if isinstance(source, INCIDENT) and model.background is None:
             raise ValueError(
                 f"The {kind} is an incident field, the solution of a background "
@@ -2287,6 +2336,104 @@ def _check_polarization_lattice(source: Any, problem: Any, model: Any) -> None:
         )
 
 
+#: The incident beams: a beam does not repeat with a Bloch phase.
+_BEAMS = (GaussianBeam, LaguerreGaussianBeam, BesselBeam)
+
+
+def _check_incident_lattice(source: Any, problem: Any, model: Any) -> None:
+    r"""Raise unless an incident field repeats across the cell with the solve's phase.
+
+    The cell holds one period of an array, so the scattered-field load
+    :math:`A_\mathrm{bg}\chi\Pi w` is the array's only if :math:`w(\mathbf x +
+    \mathbf a) = e^{-i\mathbf k\cdot\mathbf a}w(\mathbf x)` for each pair
+    translation :math:`\mathbf a` and the solve's Bloch vector :math:`\mathbf
+    k`. A `gfem.PlaneWave` has the in-plane wave vector
+    :math:`\mathbf k_\mathrm{inc}` of its incidence layer, checked here at each
+    frequency of the problem; a `gfem.IncidentField` is checked numerically
+    when its load is built (`gfem._engine.incident.QUASI_PERIODIC_TOL`).
+
+    Raises:
+        NotImplementedError: The source is a beam.
+        ValueError: A plane wave's in-plane wave vector is not the solve's
+            modulo the reciprocal lattice (the message gives the one to
+            write).
+        NonDifferentiableError: The wave vector is traced by JAX.
+    """
+    kind = f"{type(source).__name__} {source.name!r}"
+    if isinstance(source, _BEAMS):
+        raise NotImplementedError(
+            f"The {kind} on a model with periodic pairs: a beam does not repeat "
+            "with a Bloch phase, so the cell would solve a different field. Use "
+            "a gfem.PlaneWave, a gfem.IncidentField that repeats as "
+            "w(x + a) = exp(-i k.a) w(x), or a model without gfem.Periodic pairs."
+        )
+    if is_traced(problem.wave_vector):
+        raise NonDifferentiableError(
+            "Driven: an incident field on a periodic cell fixes the Bloch wave "
+            "vector to its own, so wave_vector cannot be traced by JAX here; pass "
+            "that concrete vector."
+        )
+    if not isinstance(source, PlaneWave) or is_traced(problem.frequency):
+        return
+    background = model.background
+    if background is None or traced_planes(background):
+        return
+    lattice = np.asarray(model.periodic_translations, float).reshape(-1, 3)
+    if len(background.layers) > 1 and np.abs(lattice[:, 2]).max() > 0:
+        raise ValueError(
+            f"The PlaneWave {source.name!r} on a layered background: a lattice "
+            "translation with a z component is not supported, because a "
+            "layered background is periodic only in-plane (along x and y). "
+            "Use a homogeneous background, or pair only the x and y faces."
+        )
+    k_ref = (
+        np.zeros(3) if problem.wave_vector is None else np.asarray(problem.wave_vector)
+    )
+    for f in problem.frequency:
+        k = k_ref
+        if problem.wave_vector_frequency is not None:
+            k = k * (f / problem.wave_vector_frequency)
+        incident = _plane_wave_bloch(source, background, f)
+        phase = lattice @ (incident - k)
+        if np.abs((phase + np.pi) % (2 * np.pi) - np.pi).max() > 1e-9:
+            # the part of k_inc along the pairs' translations: the vector the
+            # cell can hold
+            span = lattice.T @ np.linalg.solve(lattice @ lattice.T, lattice @ incident)
+            written = ", ".join(f"{c!r}" for c in span.tolist())
+            solved = ", ".join(f"{c!r}" for c in k.tolist())
+            raise ValueError(
+                f"The PlaneWave {source.name!r} repeats across the cell with the "
+                f"Bloch wave vector ({written}) rad/m (its in-plane wave vector "
+                f"in the background), but the Driven solves ({solved}) rad/m at "
+                f"{f:g} Hz: a different array. Write gfem.Driven(..., "
+                f"wave_vector=({written})), or Model.bloch_wave_vector(surface, "
+                "frequency, theta=..., phi=...) (that vector at the frequency "
+                "wave_vector_frequency names)."
+            )
+
+
+def _plane_wave_bloch(source: Any, background: Any, frequency: float) -> np.ndarray:
+    r"""The Bloch wave vector (rad/m) of a plane wave in its incidence layer.
+
+    In a layered background only the in-plane part is periodic, so the z
+    component is zero; in a homogeneous background it is the full vector
+    :math:`k\hat k`.
+    """
+    from gfem._transfer_matrix import incidence_layer, layer_constants
+
+    eps, mu = layer_constants(background, frequency)
+    j = incidence_layer(background, source.theta) if len(eps) > 1 else 0
+    k = 2 * math.pi * frequency / const.c * np.sqrt(eps[j] * mu[j]).real
+    khat = np.array(
+        [
+            math.sin(source.theta) * math.cos(source.phi),
+            math.sin(source.theta) * math.sin(source.phi),
+            math.cos(source.theta) if len(eps) == 1 else 0.0,
+        ]
+    )
+    return k * khat
+
+
 def _check_reciprocal_ports(model: Any) -> None:
     """Raise unless some port of the model has a defined wave."""
     start = (
@@ -2326,7 +2473,7 @@ def _check_polarization(problem: Any, dim: int) -> None:
         ValueError: No polarization on a 2D mesh, or one on a 3D mesh, for a
             driven or port mode problem.
     """
-    if not isinstance(problem, (Driven, PortMode, KerrDriven)):
+    if not isinstance(problem, (Driven, PortMode, KerrDriven, Eigenmode)):
         return
     owner = type(problem).__name__
     if dim == 2 and problem.polarization is None:
@@ -2521,6 +2668,28 @@ class Eigenmode:
     Near an opening the bound modes of the closed orders crowd the leaky
     ones: raise ``n_modes`` to reach a broad resonance above it.
 
+    On a 2D mesh (`gfem.conventions`, 2D models) the modes of one
+    polarization are solved: the field normal to the plane, :math:`E_z` (Ez,
+    the default PMC lines natural, `gfem.PEC` lines fixed) or :math:`H_z` (Hz,
+    the reverse), in H1 of the solve order. Each mode stores 1 J per metre
+    along :math:`z` (2 :math:`W_e`, the full device's under symmetry planes),
+    the Ez field in V/m is read with `gfem.EigenmodeResult.e_field` and the
+    Hz field in A/m with `gfem.EigenmodeResult.h_field`. A 2D model supports
+    `gfem.PEC`, `gfem.PMC`, ``excluded=``, ``tan_delta``, ``conductivity``,
+    `gfem.PermittivityLaw` regions, `Absorbing` lines of both orders and
+    symmetry planes (a half section holds the full section's modes of the
+    plane's parity); it refuses line wave ports, ``wave_vector`` and the
+    PETSc and SLEPc solvers. The eigenfrequencies, the ratios and the mode
+    fields differentiate with respect to `gfem.MaterialField` values; in Hz
+    the ratios and the fields take the permittivity alone and no
+    conductivity or law in the model (the frequency enters the energy
+    there), and neither differentiates by a law's parameters. A mode whose Q
+    a first-order `Absorbing` wall sets is returned, not filtered: an open
+    wall also has heavily damped roots (Q of order 1) that are discrete
+    roots of a perfectly absorbed wave, not resonances of the cavity; filter
+    them on ``result.q``. The floating constant of a closed Hz cavity (a
+    ``k = 0`` root) is not a mode and is never returned.
+
     Example:
         The two modes nearest 5 GHz::
 
@@ -2538,11 +2707,19 @@ class Eigenmode:
             pair. Any vector, (0, 0, 0) included, declares a Bloch solve:
             a lossless, undamped cell gives real ``omega``, and each mode's
             phase makes its largest coefficient real and positive.
+        polarization: On a 2D mesh, the field normal to the plane that the
+            solve computes: ``"Ez"`` (read with ``EigenmodeResult.e_field``)
+            or ``"Hz"`` (read with ``EigenmodeResult.h_field``). Required
+            there, since a perfect conductor is a different boundary
+            condition for each. ``None`` (the default) on a 3D mesh, whose
+            solve holds both.
 
     Raises:
         ValueError: ``target`` is not a finite positive number,
-            ``n_modes`` is not an integer >= 1, or ``wave_vector`` is not a
-            finite 3-vector.
+            ``n_modes`` is not an integer >= 1, ``wave_vector`` is not a
+            finite 3-vector, or ``polarization`` is not ``"Ez"``, ``"Hz"`` or
+            ``None``. `gfem.solve` also raises it for no ``polarization`` on a
+            2D mesh and for one on a 3D mesh.
         NonDifferentiableError: ``target`` or ``wave_vector`` is computed
             inside `jax.grad`, `jax.jit` or `jax.vmap` from their arguments;
             pass a fixed value.
@@ -2592,7 +2769,10 @@ class Eigenmode:
     target: float
     n_modes: int
     wave_vector: tuple[float, float, float] | None = None
+    polarization: Polarization | None = None
     _rule: ClassVar[str] = "gfem._eigen.rule:EigenmodeRule"
+    #: The rule on a 2D mesh: the scalar field normal to the plane.
+    _rule_2d: ClassVar[str] = "gfem._eigen.rule2d:Eigenmode2DRule"
 
     def __init__(
         self,
@@ -2600,9 +2780,11 @@ class Eigenmode:
         *,
         n_modes: int = 1,
         wave_vector: Sequence[float] | None = None,
+        polarization: Polarization | None = None,
     ) -> None:
         """Validate and normalize (see the class docstring)."""
         check_fixed(target, "Eigenmode.target must be a fixed number")
+        _polarization(polarization, "Eigenmode")
         try:
             value = float(target)
         except (TypeError, ValueError):
@@ -2622,6 +2804,7 @@ class Eigenmode:
         object.__setattr__(self, "target", value)
         object.__setattr__(self, "n_modes", int(n_modes))
         object.__setattr__(self, "wave_vector", _wave_vector(wave_vector, "Eigenmode"))
+        object.__setattr__(self, "polarization", polarization)
 
 
 jax.tree_util.register_static(Eigenmode)
