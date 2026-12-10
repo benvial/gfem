@@ -2,7 +2,8 @@
 
 gfem can solve with PETSc and SLEPc in place of its built-in solvers:
 `linear_solver="petsc"` gives driven, electrostatic and eigenmode problems an
-exact MUMPS factorization or your own Krylov method; `eigen_solver="slepc"`
+exact MUMPS factorization or your own Krylov method, and mechanical eigenmode
+and piezoelectric problems an exact MUMPS factorization; `eigen_solver="slepc"`
 finds modes near the target with Krylov-Schur instead of ARPACK. Both need a
 {term}`PETSc stack`, built once from source; neither is a pip extra.
 
@@ -86,7 +87,8 @@ modes.frequency, modes.q
 ```
 
 - The two fields are independent; `device="cuda"` with `"petsc"` is refused.
-  `frequency_workers` work.
+  `frequency_workers` work, but not for piezoelectric problems, which run their
+  frequencies in one process.
 - gfem checks the stack when the solve starts, so a job naming PETSc can be
   written anywhere:
 
@@ -183,9 +185,12 @@ How gfem itself is checked on PETSc and SLEPc:
 
 - CPU and Linux only. The no-MPI stack runs one process ({doc}`distributed-solve`
   for ranks).
-- An eigenmode solve with `"petsc"` differentiates eigenfrequencies only; a
-  gradient through a mode's field raises `gfem.NonDifferentiableError`: use
-  `"direct"` ({doc}`eigenmode-gradient`).
+- An electromagnetic eigenmode solve with `"petsc"` differentiates
+  eigenfrequencies only; a gradient through a mode's field raises
+  `gfem.NonDifferentiableError`: use `"direct"` ({doc}`eigenmode-gradient`).
+- Mechanical and piezoelectric problems take exact factorizations only (a Krylov
+  `ksp_type` raises), with gradients of frequencies, fields and admittances;
+  mechanical modes stay on ARPACK (`eigen_solver="slepc"` raises).
 - `"petsc"` ignores `SolverOptions.threads`: set `OPENBLAS_NUM_THREADS`.
 - Never call PETSc from another thread during a gfem solve.
 

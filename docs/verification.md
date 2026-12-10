@@ -818,6 +818,7 @@ direct solver, on models that need each part of its {term}`direct set`.
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
 | `linear_solver="petsc"` with no `petsc_options` | `"direct"` | {gfem-test}`tests/unit/test_linalg_petsc.py` | Twice a week |
+| Mechanical modes and piezoelectric admittance, fields and gradients with `"petsc"` | `"direct"` | {gfem-test}`tests/unit/test_petsc_mechanics_piezo.py` | Twice a week |
 | SLEPc modes, $Q$, fields and gradients | ARPACK | {gfem-test}`tests/unit/test_eigenmode_slepc.py` | Twice a week |
 | PETSc cells of the gradient matrix | Finite differences | {gfem-test}`tests/verification/test_gradient_matrix.py` | Twice a week |
 

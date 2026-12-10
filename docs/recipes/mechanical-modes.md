@@ -198,8 +198,10 @@ solves.
 
 - A slab mesh raises; a 3D body takes no wavenumber
   ({doc}`mechanical-resonators`).
-- `linear_solver="petsc"`, any solve under `comm` and a GPU `device`: one
-  process and the sparse direct solver.
+- Any solve under `comm`, a GPU `device`, a Krylov `ksp_type` in
+  `petsc_options` and `eigen_solver="slepc"` raise: one process, and an exact
+  factorization, sparse direct or `linear_solver="petsc"` (MUMPS). The modes stay
+  on ARPACK.
 - A `gfem.Absorbing` line on a solid's edge: use a damping frame or `pml=`
   ({doc}`mechanical-resonators`).
 - A region of the mechanical domain without a stiffness or a density.

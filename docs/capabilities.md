@@ -145,14 +145,15 @@ feature also runs in 2D.
 | `linear_solver="direct"` | A factorization that fits in memory; optimization loops | All | Yes | {doc}`recipes/s-parameter-gradient` |
 | `linear_solver="pmg_gmres"` | Driven models several wavelengths across | Driven, order 1-4, one CPU process; periodic, Bloch and Floquet models included; the tree-cotree gauge on the other models | Yes | {doc}`recipes/large-driven-model` |
 | `linear_solver="bddc_gmres"` | MPI ranks, periodic and Bloch models, electrostatics | Driven, electrostatic, thermal; no PML | Matrix | {doc}`recipes/distributed-solve` |
-| `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal | n/a | {doc}`recipes/petsc-slepc` |
+| `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal, mechanical eigenmode, piezoelectric (MUMPS only) | n/a | {doc}`recipes/petsc-slepc` |
 | `device="cuda"` | One NVIDIA GPU, experimental | Driven, direct | n/a | {doc}`recipes/gpu-direct-solver` |
 | Several MPI ranks | Uniform driven sweeps, electrostatic and eigenmode solves, one-axis periodic cells, and the measurements of their fields | Others raise {py:obj}`gfem.DistributedUnsupportedError` | Except mode fields and the electro-optic shift by nodes | {doc}`recipes/distributed-solve` |
 
 `"auto"` picks the direct solver while its factorization fits in half the
 memory, then `"pmg_gmres"`, then `"bddc_gmres"`. Thermal and DC conduction
 problems solve on `"direct"` and accept `"bddc_gmres"` and `"petsc"`; the GPU
-solver and several ranks raise there. Install the `mkl` extra for the fastest
+solver and several ranks raise there. Mechanical eigenmode and piezoelectric
+problems accept `"direct"` and `"petsc"` (MUMPS factorizations only). Install the `mkl` extra for the fastest
 factorization. How large a model each solver has finished is in
 {doc}`project/scaling`.
 
@@ -211,8 +212,8 @@ returning a wrong value:
 | **Thermal problems** | Linear, constant isotropic properties; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
-| **Piezoelectric problems** | 2D sections, one process, direct solver; no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
-| **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver; `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
+| **Piezoelectric problems** | 2D sections, one process, direct solver or exact PETSc (MUMPS); no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
+| **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver or exact PETSc (MUMPS); `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
 | **Layer patterns** | Width and spacing only; a pre-check, not foundry sign-off; layer grids only | {doc}`recipes/fabricable-layout` |
 | **SAX circuits** | Answers inside its band; build outside `jax.jit`; no forward mode | {doc}`recipes/sax-circuit` |
 
