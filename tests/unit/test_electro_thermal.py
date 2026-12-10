@@ -121,12 +121,22 @@ def test_an_equal_end_drive_heats_the_bar_above_its_ends(bar):
 def test_a_current_drive_into_two_terminals_splits_by_conductance(bar):
     # a second terminal is the same face of the same net: a mapping fixes both
     drive = {"a": 0.02}
+    model = _model(bar)
     got = gfem.solve(
-        _model(bar),
+        model,
         gfem.ElectroThermal(TERMINALS, "top", current=drive),
         options=DIRECT,
     )
-    assert float(got.current[0]) == pytest.approx(0.02, rel=1e-12)
+    # Compared: the terminal current read back from the solved potential
+    # against the 0.02 A asked for. The current drive scales the unit-voltage
+    # potentials by one linear solve, so the read-back differs from the drive by
+    # kappa * eps of that solve, plus the 64-ulp floor Newton stops at (the
+    # potential rows do not depend on T): kappa * 64 eps. kappa is the
+    # stiffness' condition number (the same 8-layer chain as the thermal
+    # stiffness; measured 43 for it, 25 for the potential's), so the bound is
+    # 43 * 64 eps = 6.1e-13; measured relative difference 4.1e-15.
+    bound = _kappa(model) * 64 * EPS
+    assert float(got.current[0]) == pytest.approx(0.02, rel=bound)
 
 
 # --- the drive rules -------------------------------------------------------------
@@ -254,13 +264,23 @@ def test_a_voltage_drive_of_the_same_nominal_power_converges(bar):
 
 
 def test_a_power_drive_converges_below_the_fold(bar):
+    model = _model(bar, SIGMA_LAW)
     got = gfem.solve(
-        _model(bar, SIGMA_LAW),
+        model,
         gfem.ElectroThermal(TERMINALS, "top", power=1e-3),
         options=DIRECT,
     )
-    assert float(got.power) == pytest.approx(1e-3, rel=1e-9)
-    assert float(got.voltage[0] * got.current[0]) == pytest.approx(1e-3, rel=1e-9)
+    # Compared: the solved power (V I of the converged state) against the 1 mW
+    # asked for. The last row of the system is R = V I - P, whose scale is
+    # |V I| + |P| ~ 2 P, and Newton stops with every row within 64 ulp of its
+    # scale (or after a full step below sqrt(eps) whose residual is then of order
+    # eps), so |V I - P| / P <= 128 eps; the row is read back at the same state,
+    # so the 43-fold amplification of the state's own error (kappa of the thermal
+    # stiffness, measured 43) bounds it at 2 * 43 * 64 eps = 1.2e-12. Measured
+    # relative differences 4e-16 (power) and 3e-15 (V I).
+    bound = 2 * _kappa(model) * 64 * EPS
+    assert float(got.power) == pytest.approx(1e-3, rel=bound)
+    assert float(got.voltage[0] * got.current[0]) == pytest.approx(1e-3, rel=bound)
 
 
 def test_a_table_range_warns_once(bar):
