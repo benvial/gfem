@@ -36,7 +36,7 @@ The default `linear_solver="auto"` leaves `"direct"` when its estimate, about
 48 KiB per unknown, passes half the memory the process may use, and says so on
 the `"gfem.solver"` logger. Two iterative solvers take over:
 
-- **`"pmg_gmres"`** for a driven problem in 3D at order 2 or 3, in one
+- **`"pmg_gmres"`** for a driven problem in 3D at order 1 to 4, in one
   process, periodic pairs, Bloch wave vectors and Floquet ports included.
 - **`"bddc_gmres"`** across MPI ranks, on periodic and Bloch models, and for
   electrostatic, thermal and DC conduction problems.
@@ -56,7 +56,8 @@ where:
 - $N$ is the number of unknowns;
 - $D$ is the size of the direct set and $W$ the number of mesh edges, so
   $D - W$ counts the higher-order unknowns solved exactly;
-- $c_p \approx 8$ KiB at order 2 and 16 KiB at order 3;
+- $c_p \approx 8$ KiB at order 2, 16 KiB at order 3 and 32 KiB at order 4
+  ($2^{p+1}$ KiB);
 - $c_d \approx 48$ KiB, the direct solver's figure per unknown.
 
 The estimate is multiplied by `frequency_workers`.
@@ -102,13 +103,19 @@ budget and the p-multigrid's estimate.
   the dozens, or a {py:obj}`gfem.LinearSolverConvergenceError`, points to the
   mesh: check it for layers of thin cells. Otherwise use
   `linear_solver="direct"` if it fits, or a looser tolerance.
+- **Iterations follow the mesh, not the order.** They depend on how many cells
+  span a wavelength in the material: about 9 at 4.5 cells per wavelength, 11 at
+  3, 15 at 2.2, 25 at 1.8 and 35 to 40 at 1.5, at every order. When they
+  climb, refine the mesh; raising the order does not help.
 
 How gfem itself is checked: {doc}`../verification`.
 
 ## Limits
 
-- **Order 2 or 3 only**: `order=1` and order 4 and above raise when
-  {py:obj}`gfem.SolverOptions` is built.
+- **Orders 1 to 4**: order 5 and above raise when {py:obj}`gfem.SolverOptions`
+  is built, because there its factors take as much memory as the direct
+  solver's and their setup is slower. At order 1 the solver is the direct solver
+  plus a few GMRES steps, and `"auto"` never picks it there.
 - **One process**: across MPI ranks use `"bddc_gmres"`.
 - **A Bloch wave vector costs memory**: its smoother holds dense block inverses
   and its direct level is an LU, so `"auto"` weighs 1.5 times the per-unknown

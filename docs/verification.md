@@ -801,10 +801,10 @@ direct solver, on models that need each part of its {term}`direct set`.
 
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
-| Strip line at orders 2 and 3, each factorization of the direct set; two-frequency sweep; adjoint; `"auto"` at 50 MHz | Direct solver; fresh builds | {gfem-test}`tests/verification/test_pmg.py` | Every change |
+| Strip line at orders 1 to 4, each factorization of the direct set; two-frequency sweep; adjoint; `"auto"` at 50 MHz | Direct solver; fresh builds | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Strip guide cut by side layers | Direct solver; iterations without the layer left to the smoother | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Silicon guide with a 1 nm film on its faces, one cell across | Iterations of the guide without the film ({term}`poor cells <poor cell>` on the direct set) | {gfem-test}`tests/verification/test_pmg.py` | Every change |
-| Silicon guide one and half a wavelength across, orders 2 and 3 | Direct solver | {gfem-test}`tests/verification/test_pmg.py` | Every change |
+| Silicon guide one and half a wavelength across, orders 2 and 3; at order 1 (its direct level alone) and at order 4 | Direct solver | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Guide two and four wavelengths across | Same iterations; direct solver at two; reciprocity and passivity at four | {gfem-test}`tests/verification/test_pmg.py` | Before release |
 | Coplanar metal lines at their reference frequencies | Reference S; fewer iterations than `"bddc_gmres"` | {gfem-test}`tests/reference/test_driven.py` | Before release |
 | S gradients on lumped and wave ports, initial guess, beside a layer | Finite differences | {gfem-test}`tests/verification/test_pmg.py` | Every change |
