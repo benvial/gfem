@@ -726,8 +726,9 @@ def _refuse_law_value(prop: _Property, value: Any, owner: str) -> None:
         _refuse_mu_value(value, owner)
     if prop.name in LAW_PROPERTIES:
         raise ValueError(
-            f"{owner}: {prop.name} cannot be a permittivity law or term, which "
-            "depends on frequency. A conductivity that depends on temperature "
+            f"{owner}: {prop.name} cannot be a permittivity or permeability "
+            "law or term; only eps_r and mu_r can depend on frequency. A "
+            "conductivity that depends on temperature "
             f"is gfem.TemperatureLaw (for example gfem.TemperatureLaw.linear): "
             f"give {prop.name}=<TemperatureLaw>."
         )
