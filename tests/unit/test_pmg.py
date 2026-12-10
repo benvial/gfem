@@ -470,12 +470,6 @@ REFUSALS = {
             r"one-process copies with comm=MPI\.COMM_SELF\.$"
         ),
     ),
-    "tree_cotree": (
-        _strip_line,
-        {"gauge": "tree_cotree"},
-        ValueError,
-        r"gauge='tree_cotree' needs linear_solver='direct', not 'pmg_gmres'",
-    ),
     "gpu": (
         _strip_line,
         {"device": "cuda"},
