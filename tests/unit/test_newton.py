@@ -117,7 +117,6 @@ def test_criterion_a_stops_a_linear_system_after_one_step():
     assert out.converged
     assert out.criterion == "floor"
     assert out.iterations == 1
-    assert out.handle_is_current is False  # factored at x0, x moved since
 
 
 def test_criterion_b_stops_when_the_floor_is_out_of_reach():
@@ -149,6 +148,67 @@ def test_criterion_b_stops_when_the_floor_is_out_of_reach():
     x_ref = np.linalg.solve(A.toarray(), b)
     # The solve's backward error is ~ kappa EPS |x|; kappa(A) < 5 here.
     assert np.max(np.abs(out.x - x_ref)) <= 64 * EPS * np.max(np.abs(x_ref))
+
+
+def _cancelling_system():
+    """The tridiagonal system whose reported row scale is 1e-30 of the true one."""
+    A = sp.diags_array(
+        [[3.0] * 6, [-1.0] * 5, [-1.0] * 5], offsets=[0, 1, -1], format="csc"
+    )
+    b = np.arange(1.0, 7.0)
+
+    def residual(x):
+        return A @ x - b, 1e-30 * (abs(A) @ np.abs(x) + np.abs(b))
+
+    class Handle:
+        def __init__(self, _x):
+            self.inner = factorize(A, general=True)
+
+        def solve(self, rhs, transpose=False):
+            return self.inner.solve(rhs, transpose=transpose)
+
+    return A, b, residual, Handle
+
+
+def test_a_rejected_criterion_b_stop_keeps_iterating():
+    A, b, residual, Handle = _cancelling_system()
+    x_ref = np.linalg.solve(A.toarray(), b)
+    # a start 1e-12 |x| off the solution: the first full step is below
+    # sqrt(EPS) |x|_inf = 1.5e-8 |x|_inf, so (b) fires at once without accept
+    x0 = x_ref * (1.0 + 1e-12)
+    plain = newton(residual, Handle, x0, admissible=lambda _x: True)
+    assert plain.criterion == "step"
+    assert plain.iterations == 1
+    asked = []
+
+    def accept(x):
+        asked.append(x.copy())
+        return len(asked) > 1  # refuse the first stepped state only
+
+    out = newton(residual, Handle, x0, admissible=lambda _x: True, accept=accept)
+    assert out.converged
+    assert out.criterion == "step"
+    # step 1 refused by accept and taken as an ordinary step, step 2 accepted
+    assert out.iterations == 2
+    assert len(asked) == 2
+    # the solve's backward error is ~ kappa EPS |x|; kappa(A) < 5 here
+    assert np.max(np.abs(out.x - x_ref)) <= 64 * EPS * np.max(np.abs(x_ref))
+
+
+def test_a_refused_criterion_b_stop_ends_at_the_iteration_cap():
+    _, _, residual, Handle = _cancelling_system()
+    x0 = np.linalg.solve(_cancelling_system()[0].toarray(), np.arange(1.0, 7.0))
+    out = newton(
+        residual,
+        Handle,
+        x0 * (1.0 + 1e-12),
+        admissible=lambda _x: True,
+        accept=lambda _x: False,
+        max_iterations=4,
+    )
+    assert not out.converged
+    assert out.criterion is None
+    assert out.iterations <= 4
 
 
 class Scalar:

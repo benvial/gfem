@@ -483,31 +483,22 @@ class _Coupled:
             self._handle = _Scaled(self.jacobian(x, s))
             return self._handle
 
-        out = newton.newton(
+        def accept(x: np.ndarray) -> bool:
+            # criterion (b) compares the step with the largest entry of x,
+            # which mixes volts and kelvin: a small step is a solution only
+            # where the scaled residual is small too (a singular Jacobian
+            # gives a small finite step that is no convergence)
+            r, scale = self.residual(x, s)
+            return float(np.linalg.norm(newton.scaled(r, scale))) <= _STEP_GUARD
+
+        return newton.newton(
             residual,
             factor,
             x,
             admissible=lambda x: self.admissible(x, s),
+            accept=accept,
             problem=self.rule.problem_name,
         )
-        if (
-            out.converged
-            and out.criterion == "step"
-            and out.scaled_residual > _STEP_GUARD
-        ):
-            # a singular Jacobian gives a small finite step that is no convergence
-            out = type(out)(
-                out.x,
-                out.iterations,
-                out.scaled_residual,
-                False,
-                None,
-                out.smallest_damping,
-                out.handle,
-                out.handle_x,
-                out.history,
-            )
-        return out
 
     # --- the initial guess ------------------------------------------------------
 

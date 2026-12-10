@@ -13,7 +13,12 @@ degrees of freedom):
 - ``factor(x) -> handle``: a factorization of the Jacobian at ``x`` with
   ``handle.solve(b)`` and ``handle.solve(b, transpose=True)``;
 - ``admissible(x) -> bool``: whether ``x`` is a state the problem can
-  evaluate (finite, positive temperatures, positive law values).
+  evaluate (finite, positive temperatures, positive law values);
+- ``accept(x) -> bool`` (optional): whether a state that criterion (b)
+  would stop at is a solution. A ``||x||_\infty`` that mixes units (volts
+  and kelvin in one vector) makes (b) fire on a step that is small only
+  against the largest entry; ``accept`` is the caller's own check of the
+  residual there, and when it says no the iteration goes on.
 
 Convergence, either of:
 
@@ -22,10 +27,10 @@ Convergence, either of:
     \sqrt n\,\epsilon\,s_i$ at worst, so 64 ulp of the scale is out of
     rounding's reach only by a converged state;
 (b) a full, undamped step has $\|\delta\|_\infty \le \sqrt\epsilon\,
-    \|x\|_\infty$: quadratic convergence leaves $\|\delta\|^2 /
-    \|x\| \le \epsilon\,\|x\|$ after it, so the step is taken and the
-    iteration stops. It covers rows whose cancellation keeps (a) out of
-    reach.
+    \|x\|_\infty$ and ``accept`` (when given) holds at the stepped state:
+    quadratic convergence leaves $\|\delta\|^2 / \|x\| \le \epsilon\,
+    \|x\|$ after it, so the step is taken and the iteration stops. It
+    covers rows whose cancellation keeps (a) out of reach.
 """
 
 from __future__ import annotations
@@ -70,9 +75,6 @@ class NewtonOutcome:
             converged.
         smallest_damping: The smallest step fraction accepted (1 when every
             step was a full step, or none was taken).
-        handle: The last Jacobian factorization made, at ``handle_x``
-            (``None`` when none was).
-        handle_x: The state ``handle`` was factored at.
         history: The scaled residual 2-norm at the start and after each step.
     """
 
@@ -82,21 +84,10 @@ class NewtonOutcome:
     converged: bool
     criterion: str | None
     smallest_damping: float
-    handle: Any = None
-    handle_x: np.ndarray | None = None
     history: tuple[float, ...] = field(default=())
 
-    @property
-    def handle_is_current(self) -> bool:
-        """Whether ``handle`` factors the Jacobian at ``x`` itself.
 
-        False when criterion (b) took a last step after the factorization:
-        a transposed solve then needs a refactorization at ``x``.
-        """
-        return self.handle_x is not None and bool(np.array_equal(self.handle_x, self.x))
-
-
-def _ratio(R: np.ndarray, s: np.ndarray) -> np.ndarray:
+def scaled(R: np.ndarray, s: np.ndarray) -> np.ndarray:
     """``|R| / s`` per row, 0 for a null row with a null scale, inf otherwise."""
     with np.errstate(divide="ignore", invalid="ignore"):
         out = np.abs(R) / s
@@ -111,6 +102,7 @@ def newton(
     x0: np.ndarray,
     *,
     admissible: Callable[[np.ndarray], bool],
+    accept: Callable[[np.ndarray], bool] | None = None,
     max_iterations: int = 50,
     problem: str = "newton",
 ) -> NewtonOutcome:
@@ -127,16 +119,14 @@ def newton(
     unconverged.
 
     ``problem`` names the solve in the debug log (`report.newton_step`).
-    Free of the factors: the caller frees ``handle`` when it is done.
+    The factorizations belong to ``factor``'s caller, which frees them.
     """
     x = np.array(x0, dtype=float)
     if not admissible(x):
         return NewtonOutcome(x, 0, math.inf, False, None, 1.0)
     R, s = residual(x)
-    merit = float(np.linalg.norm(_ratio(R, s)))
+    merit = float(np.linalg.norm(scaled(R, s)))
     history = [merit]
-    handle: Any = None
-    handle_x: np.ndarray | None = None
     smallest = 1.0
     iterations = 0
 
@@ -148,8 +138,6 @@ def newton(
             criterion is not None,
             criterion,
             smallest,
-            handle,
-            handle_x,
             tuple(history),
         )
 
@@ -158,19 +146,17 @@ def newton(
             return done("floor")
         if iterations >= max_iterations:
             return done(None)
-        handle = factor(x)
-        handle_x = x.copy()
-        delta = -np.asarray(handle.solve(R), dtype=float)
+        delta = -np.asarray(factor(x).solve(R), dtype=float)
         if not np.all(np.isfinite(delta)):
             return done(None)
         full = x + delta
         small = float(np.max(np.abs(delta))) <= math.sqrt(EPS) * float(
             np.max(np.abs(x))
         )
-        if small and admissible(full):
+        if small and admissible(full) and (accept is None or accept(full)):
             x = full
             R, s = residual(x)
-            merit = float(np.linalg.norm(_ratio(R, s)))
+            merit = float(np.linalg.norm(scaled(R, s)))
             iterations += 1
             history.append(merit)
             report.newton_step(
@@ -184,14 +170,14 @@ def newton(
                 continue
             Rt, st = residual(trial)
             if (
-                float(np.linalg.norm(_ratio(Rt, s)))
+                float(np.linalg.norm(scaled(Rt, s)))
                 <= (1.0 - SUFFICIENT_DECREASE * lam) * merit
             ):
                 break
         else:
             return done(None)
         x, R, s = trial, Rt, st
-        merit = float(np.linalg.norm(_ratio(R, s)))
+        merit = float(np.linalg.norm(scaled(R, s)))
         iterations += 1
         smallest = min(smallest, lam)
         history.append(merit)
@@ -210,7 +196,7 @@ class ContinuationOutcome:
         reached: The largest load factor solved (1 when converged, 0 when
             not even the first ramp step was).
         outcome: The last `NewtonOutcome` (the failed one when not
-            converged), whose ``handle`` serves the adjoint.
+            converged).
         steps: Ramp steps solved after the full-load attempt failed (0 when
             that attempt succeeded).
         iterations: Newton iterations over every attempt, failed ones too.
