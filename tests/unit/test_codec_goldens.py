@@ -601,6 +601,29 @@ def extra(
     EXTRAS.append((cls, name, make, new))
 
 
+# a temperature law writes its form and only the parameters that form uses
+for _name, _law in (
+    (
+        "linear",
+        lambda _w: gfem.TemperatureLaw.linear(2.0, 1e-3, reference_temperature=300.0),
+    ),
+    (
+        "reciprocal_linear",
+        lambda _w: gfem.TemperatureLaw.reciprocal_linear(
+            2.3e6, 3.9e-3, reference_temperature=300.0
+        ),
+    ),
+    (
+        "power",
+        lambda _w: gfem.TemperatureLaw.power(148.0, -1.3, reference_temperature=300.0),
+    ),
+    (
+        "table",
+        lambda _w: gfem.TemperatureLaw.table([200.0, 300.0, 400.0], [1.0, 2.0, 5.0]),
+    ),
+):
+    extra(gfem.TemperatureLaw, _name, _law)
+
 extra(
     gfem.Doping,
     "uniform",
@@ -1456,7 +1479,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 94
+    assert len(registered) == 95
 
 
 # Per class, the arguments left out of its encoding at their default.
