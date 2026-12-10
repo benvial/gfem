@@ -544,10 +544,10 @@ class ElectroThermalResult(SteadyThermalResult):
     """The result of a `gfem.ElectroThermal` problem.
 
     A `gfem.SteadyThermalResult`, so `region_mean`, the thermo-optic
-    functions and the exports take it: `temperature` and `rise` are the
-    joint steady state, `heat` the solved Joule power density plus the
-    problem's ``heat`` (the exact mean on each tetrahedron) and `power` its
-    total in W. `rise` is the temperature minus the source-free one (drive
+    functions and the exports take it: ``temperature`` and ``rise`` are the
+    joint steady state, ``heat`` the solved Joule power density plus the
+    problem's ``heat`` (the exact mean on each tetrahedron) and ``power`` its
+    total in W. ``rise`` is the temperature minus the source-free one (drive
     off and ``heat`` off).
 
     Attributes:
