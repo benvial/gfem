@@ -42,6 +42,7 @@ from gfem._checks import (
 from gfem._curved import refuse_tets, refuse_triangles
 from gfem._pytree import register_fields
 from gfem._symmetry import refuse_planes
+from gfem._temperature_law import refuse_em_temperature_laws
 from gfem.errors import (
     NonDifferentiableError,
     RegionNotFoundError,
@@ -882,6 +883,7 @@ def electromagnetic_heating(
         NonDifferentiableError: ``frequency`` is traced; or what
             `gfem.dissipated_power` raises under `jax.grad`.
     """
+    refuse_em_temperature_laws(model, "gfem.electromagnetic_heating")
     refuse_planes(
         (result, model),
         "gfem.electromagnetic_heating",

@@ -89,6 +89,7 @@ from gfem._sources import (
     TabulatedIncidentField,
     qualified,
 )
+from gfem._temperature_law import TemperatureLaw, law_leaves
 from gfem.errors import LinearSolverConvergenceError
 from gfem.measurements import InterfaceParticipation
 from gfem.mesh import (
@@ -1009,6 +1010,38 @@ for _cls in (Material, MaterialField):
 _codec.register(
     PermittivityLaw,
     omitted={"frequency_range": None},
+)
+
+
+def _temperature_law_args(law: TemperatureLaw, _: _codec.Context) -> dict[str, Any]:
+    """The form and the parameters it uses, as numbers and lists."""
+    args: dict[str, Any] = {"form": law.form}
+    for name, value in law_leaves(law):
+        if is_traced(value):
+            raise TypeError(
+                f"a TemperatureLaw {name} is computed inside jax.grad, jax.jit "
+                "or jax.vmap: a job file holds concrete values."
+            )
+        a = np.asarray(value, dtype=float)
+        args[name] = float(a) if a.ndim == 0 else [float(x) for x in a]
+    if law.temperatures is not None:
+        args["temperatures"] = list(law.temperatures)
+    return args
+
+
+# a law's own record, with only the parameters its form uses
+_codec.register(
+    TemperatureLaw,
+    to_args=_temperature_law_args,
+    names=(
+        "form",
+        "value",
+        "coefficient",
+        "exponent",
+        "reference_temperature",
+        "temperatures",
+        "values",
+    ),
 )
 for _cls in (
     Drude,

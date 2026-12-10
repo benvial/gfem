@@ -39,6 +39,7 @@ from gfem._materials import (
     lossy_permittivity,
     principal_tensor,
 )
+from gfem._temperature_law import TemperatureLaw, refuse_temperature_law
 from gfem.model import Model
 
 __all__ = [
@@ -62,12 +63,13 @@ __all__ = [
 _DEFAULTS = {p.name: p.default for p in PROPERTIES}
 
 
-def element_values(
+def element_values(  # noqa: PLR0912
     model: Model,
     name: str,
     *,
     per_axis: float | None = None,
     law: float | None = None,
+    temperature_law: float | None = None,
 ) -> np.ndarray:
     """Property ``name`` per tetrahedron (gfem element order), one value each.
 
@@ -86,10 +88,19 @@ def element_values(
     when it is ``None``, so a reader not taught about laws fails loudly
     instead of reading a frequency-free value.
 
+    A region whose ``thermal_conductivity`` or ``conductivity`` is a
+    `TemperatureLaw` has no one value either, since it depends on the solved
+    temperature. Its tetrahedra get ``temperature_law``, a placeholder for a
+    caller that evaluates the law itself (it is separate from ``law``, so a
+    reader that takes the permittivity placeholder still refuses), and the
+    call raises when it is ``None``.
+
     Raises:
         ValueError: A region holds ``name`` as principal values and
             ``per_axis`` is ``None``.
-        NotImplementedError: ``name`` is ``"eps_r"``, a region holds a
+        NotImplementedError: A region holds a temperature law on ``name``
+            and ``temperature_law`` is ``None``; ``name`` is ``"eps_r"``, a
+            region holds a
             permittivity law and ``law`` is ``None``; a law blend names
             the uniform driven sweep, the only problem that reads it
             (`gfem._engine.dispersion.refuse_blends`).
@@ -107,6 +118,21 @@ def element_values(
             # a density blend with a law end: a law per element
             value = material.blend_ends
         if value is None:
+            continue
+        if isinstance(value, TemperatureLaw):
+            if temperature_law is None:
+                refuse_temperature_law(
+                    material,
+                    name,
+                    region,
+                    f"This reader of {name}",
+                    remedy=(
+                        "Only SteadyThermal (and ElectroThermal) solve it. "
+                        f"Give the region a constant {name}, for example "
+                        "the law's value at the temperature of interest."
+                    ),
+                )
+            out[mesh.elements(region)] = temperature_law
             continue
         if isinstance(value, PermittivityLaw | Blend):
             if law is None and isinstance(value, Blend):
