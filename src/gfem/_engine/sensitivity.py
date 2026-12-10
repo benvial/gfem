@@ -690,7 +690,7 @@ LAW_FORMS = frozenset(
 )
 #: Operator families with a load pass: their problem leaves are
 #: read, the power density by the pass, the others by the rule's explicit terms.
-LOAD_FORMS = frozenset({"steady_thermal", "transient_thermal"})
+LOAD_FORMS = frozenset({"steady_thermal", "transient_thermal", "electro_thermal"})
 #: Operator families whose rule resolves its problem into coefficient leaves and
 #: contracts their cotangents itself (`explicit_problem`): every problem leaf is
 #: read, and none is a load's density.

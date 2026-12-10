@@ -6,7 +6,6 @@ cross-section. The analytic and rate checks are in
 tests/verification/test_electro_thermal.py.
 """
 
-import jax
 import numpy as np
 import pytest
 import structured_meshes as sm
@@ -202,15 +201,6 @@ def test_an_iterative_linear_solver_is_refused(bar):
             gfem.ElectroThermal(TERMINALS, "top", voltage=0.1),
             options=gfem.SolverOptions(linear_solver="pmg_gmres"),
         )
-
-
-def test_traced_inputs_name_the_follow_up(bar):
-    def run(voltage):
-        problem = gfem.ElectroThermal(TERMINALS, "top", voltage=voltage)
-        return gfem.solve(_model(bar), problem, options=DIRECT).power
-
-    with pytest.raises(NotImplementedError, match="gradients"):
-        jax.grad(run)(0.1)
 
 
 # --- nonlinear: a resistivity that grows with T ---------------------------------
