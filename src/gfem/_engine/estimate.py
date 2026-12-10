@@ -82,6 +82,7 @@ __all__ = [
     "FluxRecovery",
     "RecoveryCache",
     "Terms",
+    "ball_shells",
     "capacitance",
     "combine",
     "driven",
@@ -1006,21 +1007,55 @@ def source_balls(
     vertices lies within that radius, to `_BALL_SLACK`. Sources that are not
     point dipoles are skipped.
     """
+    each = _ball_masks(mesh, sources, radii)
+    return np.logical_or.reduce(each) if each else None
+
+
+def ball_shells(
+    mesh: Mesh,
+    sources: Mapping[str, Any],
+    radii: Mapping[str, float] | None = None,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Each point dipole's source ball and its shell, as tetrahedron masks.
+
+    The ball is `source_balls`' for that dipole; its shell, the tetrahedra
+    outside every ball sharing a vertex with it. Refinement marks a ball by
+    its shell's indicators: the ball's own are zero, yet the dipole's load on
+    cells of the ball's size limits the field outside it.
+    """
+    masks = _ball_masks(mesh, sources, radii)
+    if not masks:
+        return []
+    tets = np.asarray(mesh.tetrahedra)
+    outside = ~np.logical_or.reduce(masks)
+    pairs = []
+    for ball in masks:
+        touched = np.zeros(len(mesh.nodes), bool)
+        touched[tets[ball]] = True
+        pairs.append((ball, outside & touched[tets].any(axis=1)))
+    return pairs
+
+
+def _ball_masks(
+    mesh: Mesh,
+    sources: Mapping[str, Any],
+    radii: Mapping[str, float] | None,
+) -> list[np.ndarray]:
+    """Each point dipole's source-ball tetrahedra (`source_balls`), in source order."""
     from gfem._sources import DIPOLES
 
-    dipoles = [s for s in sources.values() if isinstance(s, DIPOLES)]
-    if not dipoles:
-        return None
     nodes = np.asarray(mesh.nodes, float)
     tets = np.asarray(mesh.tetrahedra)
-    inside = np.zeros(len(tets), bool)
-    for source in dipoles:
+    masks = []
+    for source in sources.values():
+        if not isinstance(source, DIPOLES):
+            continue
         rho = (radii or {}).get(source.name)
         if rho is None:
             rho = source_radius(mesh, source.position)
         distance = np.linalg.norm(nodes - np.asarray(source.position, float), axis=1)
-        inside |= (distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1)
-    return inside
+        masks.append((distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1))
+    return masks
 
 
 def _modulus_weights(eps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

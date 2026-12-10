@@ -102,6 +102,106 @@ def test_sources_that_are_not_dipoles_have_no_ball(mesh):
     assert kernels.source_balls(mesh, {}) is None
 
 
+def _shell(mesh, ball):
+    """Tetrahedra outside ``ball`` sharing a vertex with it, by definition."""
+    tets = np.asarray(mesh.tetrahedra)
+    vertices = np.unique(tets[ball])
+    return ~ball & np.isin(tets, vertices).any(axis=1)
+
+
+@pytest.fixture(scope="module")
+def fine(tmp_path_factory):
+    """4 cells per um: a ball near a corner leaves most tetrahedra outside its shell."""
+    path = pc.box(tmp_path_factory.mktemp("fine") / "c.msh", (), cells=4)
+    return gfem.Mesh.from_gmsh(path)
+
+
+NEAR = gfem.ElectricDipole("a", position=(0.1e-6, 0.15e-6, 0.2e-6), moment=(0, 0, 1))
+FAR = gfem.ElectricDipole("b", position=(0.9e-6, 0.85e-6, 0.8e-6), moment=(1, 0, 0))
+
+
+def test_each_ball_has_its_own_shell(fine):
+    sources = {"a": NEAR, "b": FAR}
+    (a, shell_a), (b, shell_b) = kernels.ball_shells(fine, sources)
+    assert np.array_equal(a, kernels.source_balls(fine, {"a": NEAR}))
+    assert np.array_equal(b, kernels.source_balls(fine, {"b": FAR}))
+    assert not (a & b).any()
+    assert np.array_equal(shell_a, _shell(fine, a) & ~b)
+    assert np.array_equal(shell_b, _shell(fine, b) & ~a)
+    assert not (a | b | shell_a | shell_b).all()  # most tetrahedra are neither
+    assert kernels.ball_shells(fine, {}) == []
+
+
+def _mark(mesh, sources, indicators, fraction=0.5):
+    """`refinement._mark` on ``mesh`` with each dipole's own radius."""
+    from types import SimpleNamespace
+
+    from gfem import refinement
+
+    radii = {
+        name: kernels.source_radius(mesh, s.position) for name, s in sources.items()
+    }
+    return refinement._mark(
+        indicators,
+        SimpleNamespace(mesh=mesh),
+        SimpleNamespace(sources=sources),
+        radii,
+        fraction,
+    )
+
+
+def _ramp(mesh):
+    """Distinct indicators 1 to 2, rising along x."""
+    centres = np.asarray(mesh.nodes)[np.asarray(mesh.tetrahedra)].mean(axis=1)
+    return 1.0 + centres[:, 0] / UM
+
+
+@pytest.mark.parametrize("top", [True, False], ids=["largest", "smallest"])
+def test_a_ball_is_marked_whole_with_its_shells_largest_indicator(fine, top):
+    sources = {"a": NEAR}
+    ((ball, shell),) = kernels.ball_shells(fine, sources)
+    indicators = _ramp(fine)
+    indicators[ball] = 0.0
+    # the shell holds the largest indicators, or only the smallest
+    indicators[shell] = 10.0 if top else 1e-3
+    marked = _mark(fine, sources, indicators)
+    assert (marked[ball] == top).all()
+    assert (marked[shell] == top).all()
+
+
+def test_a_ball_enters_the_marking_once(fine):
+    # Dörfler marks the fewest entries holding half the squared indicators;
+    # the ball at the top of the list is one entry, so the tetrahedra outside
+    # are marked as if it were one more of them, not one per its tetrahedra
+    from gfem import refinement
+
+    sources = {"a": NEAR}
+    ((ball, shell),) = kernels.ball_shells(fine, sources)
+    indicators = np.random.default_rng(4).uniform(1.0, 2.0, len(ball))
+    indicators[ball] = 0.0
+    indicators[shell] *= 2  # the largest lie by the dipole
+    marked = _mark(fine, sources, indicators)
+    outside = ~ball
+    entries = np.append(indicators[outside], indicators[shell].max())
+    expected = refinement._dorfler(entries, 0.5)
+    assert expected[-1]
+    assert marked[ball].all()
+    assert np.array_equal(marked[outside], expected[:-1])
+    # a copy on each tetrahedron of the ball would mark fewer outside
+    copies = indicators.copy()
+    copies[ball] = indicators[shell].max()
+    assert refinement._dorfler(copies, 0.5)[outside].sum() < marked[outside].sum()
+
+
+def test_without_dipoles_the_marking_is_dorflers(mesh):
+    from gfem import refinement
+
+    indicators = np.linspace(0.0, 1.0, len(mesh.tetrahedra))
+    assert np.array_equal(
+        _mark(mesh, {}, indicators), refinement._dorfler(indicators, 0.5)
+    )
+
+
 # --- the estimate on a solved model -----------------------------------------
 
 DIPOLE = gfem.ElectricDipole(
@@ -143,9 +243,8 @@ def test_refine_mesh_estimates_every_mesh_on_the_radius_it_fixed(solved, monkeyp
 
     model, problem, _ = solved
     rho = kernels.source_radius(model.mesh, DIPOLE.position)
-    # bisection leaves the tetrahedra of the ball alone (their indicators are
-    # zero), so the refined meshes' own radius would equal the input's; a fixed
-    # radius that is not the mesh's tells the two apart: the loop must use it
+    # a fixed radius that is not the mesh's tells the kept radius from the
+    # refined mesh's own: the loop must use it
     fixed = {"d": 1.5 * rho}
     monkeypatch.setattr(refinement, "_source_radii", lambda *_: fixed)
     ref = gfem.refine_mesh(
@@ -165,6 +264,42 @@ def test_refine_mesh_estimates_every_mesh_on_the_radius_it_fixed(solved, monkeyp
     assert ref.estimate.value == pytest.approx(values[0], rel=1e-10)
     # the mesh's own radius measures another norm
     assert abs(fresh.value / ref.estimate.value - 1) > 1e-3
+
+
+@pytest.mark.filterwarnings("ignore::gfem.errors.MeshRefinementNotConvergedWarning")
+def test_refine_mesh_marks_the_ball_at_its_shells_pace(solved, monkeypatch):
+    from gfem import refinement
+
+    model, problem, result = solved
+    marked_on = []
+
+    def spy(indicators, error_fraction):
+        marked_on.append(np.array(indicators))
+        return dorfler(indicators, error_fraction)
+
+    dorfler = refinement._dorfler
+    monkeypatch.setattr(refinement, "_dorfler", spy)
+    ref = gfem.refine_mesh(
+        model,
+        problem,
+        estimator=gfem.FieldEstimator(),
+        tolerance=1e-4,
+        max_cycles=1,
+        options=OPTIONS,
+    )
+    estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
+    ((ball, shell),) = kernels.ball_shells(model.mesh, result.sources)
+    indicators = np.asarray(estimate.indicators)
+    (entries,) = marked_on
+    # the tetrahedra outside the ball, then the ball once at its shell's
+    # largest; the same estimate of the same solve, its sums in another
+    # order: equal to a few rounding errors, 1e-10 relative with margin
+    expected = np.append(indicators[~ball], indicators[shell].max())
+    assert entries == pytest.approx(expected, rel=1e-10)
+    # the largest indicator lies by the dipole: the ball is bisected
+    assert entries[-1] == entries.max()
+    children = np.bincount(ref.tetrahedron_parents, minlength=len(ball))
+    assert (children[ball] >= 2).all()
 
 
 # --- admission -------------------------------------------------------------

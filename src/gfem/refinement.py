@@ -116,7 +116,9 @@ class FieldEstimator:
     tetrahedra with a vertex in a ball have indicator zero and are left out
     of the energy; `refine_mesh` fixes the radius on its input mesh and keeps
     it through the cycles, so the norm does not move. The error inside the
-    balls is not estimated.
+    balls is not estimated, but the dipole's load on the cells of a ball
+    limits the field outside it: `refine_mesh` marks a ball whole when the
+    largest indicator of the tetrahedra around it would be marked.
 
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
@@ -1001,7 +1003,8 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
             if stop is not None:
                 _cycle_settled(len(cycles) - 1, cycle, reported, stop, row=row)
                 break
-            marked = _dorfler(_marking(estimates, tolerances, above), error_fraction)
+            marking = _marking(estimates, tolerances, above)
+            marked = _mark(marking, current, result, radii, error_fraction)
             cycles[-1] = dataclasses.replace(cycle, marked=int(marked.sum()))
             fine, refinement = bisect(current.mesh, marked)
             if max_tetrahedra is not None and len(fine.tetrahedra) > max_tetrahedra:
@@ -1431,6 +1434,41 @@ def _recovery_cache(radii: dict[str, float] | None = None) -> RecoveryCache:
     from gfem._engine import estimate as kernels
 
     return kernels.RecoveryCache(radii)
+
+
+def _mark(
+    indicators: np.ndarray,
+    model: Model,
+    result: Any,
+    radii: dict[str, float],
+    error_fraction: float,
+) -> np.ndarray:
+    """Dörfler marking (`_dorfler`), each point dipole's source ball one entry.
+
+    A ball's tetrahedra have indicator zero, yet the dipole's load on cells
+    of the ball's size limits the field outside it. Each ball enters the
+    marking once, at its shell's largest indicator, and is marked whole when
+    that entry is: it is refined at its neighbourhood's pace. One entry, not
+    one per tetrahedron: copies on each of its tetrahedra would weigh the
+    ball by its count of them, a count each refinement of it doubles, and
+    leave the field outside it unrefined.
+    """
+    if not radii:
+        return _dorfler(indicators, error_fraction)
+    from gfem._engine import estimate as kernels
+
+    values = np.asarray(indicators, float)
+    pairs = kernels.ball_shells(model.mesh, result.sources, radii)
+    outside = ~np.logical_or.reduce([ball for ball, _ in pairs])
+    shells = [values[shell].max(initial=0.0) for _, shell in pairs]
+    chosen = _dorfler(np.concatenate([values[outside], shells]), error_fraction)
+    count = int(outside.sum())
+    marked = np.zeros(len(values), bool)
+    marked[outside] = chosen[:count]
+    for (ball, _), hit in zip(pairs, chosen[count:], strict=True):
+        if hit:
+            marked |= ball
+    return marked
 
 
 def _source_radii(model: Model, problem: Any) -> dict[str, float]:
