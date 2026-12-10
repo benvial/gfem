@@ -76,6 +76,7 @@ from gfem.results import DrivenResult, EigenmodeResult, ElectrostaticResult
 
 if TYPE_CHECKING:
     from gfem._eigen.rule import ParticipationDual
+    from gfem.mesh import Mesh
 
 __all__ = [
     "FluxRecovery",
@@ -91,6 +92,8 @@ __all__ = [
     "objective_of_s",
     "omega",
     "s_entry",
+    "source_balls",
+    "source_radius",
 ]
 
 
@@ -599,7 +602,11 @@ class RecoveryCache:
     the mesh: it keeps every recovered error alive.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, source_radii: Mapping[str, float] | None = None) -> None:
+        #: Source-ball radii (m) by dipole name fixed beforehand (refinement
+        #: keeps its input mesh's); a dipole not named gets `source_radius`
+        #: on the mesh estimated.
+        self.source_radii: dict[str, float] = dict(source_radii or {})
         self._recoveries: dict[tuple, FluxRecovery] = {}
         self._entries: dict[tuple, Any] = {}
         self._held: list[Any] = []
@@ -865,6 +872,7 @@ def driven(
     """
     cache = cache or RecoveryCache()
     groups: dict[float, list[np.ndarray]] = {}
+    balls = source_balls(model.mesh, result.sources, cache.source_radii)
     with task_manager(threads):
         for (frequency, label), field in zip(result.kept, result.e_fields, strict=True):
             stretch = field_stretch(model, field) if model.pml is not None else None
@@ -882,7 +890,7 @@ def driven(
                 layer_cut=scattered is not None,
             )
             groups.setdefault(frequency, []).append(
-                _wave(recovery, field, cache, scattered)
+                _wave(recovery, field, cache, scattered, balls)
             )
     return list(groups.values())
 
@@ -907,6 +915,7 @@ def _wave(
     field: Field,
     cache: RecoveryCache,
     scattered: Field | None = None,
+    balls: np.ndarray | None = None,
 ) -> np.ndarray:
     """eta_K^2 / energy of one time-harmonic electric field.
 
@@ -926,6 +935,10 @@ def _wave(
     (`FluxRecovery.layer_weights`). With ``scattered`` (an incident field
     and a layer) the layer's tetrahedra read that field and the others
     ``field``.
+
+    ``balls`` flags the tetrahedra of the point dipoles' source balls
+    (`source_balls`): their indicators are zero and they are left out of the
+    energy. The recovery itself is global.
     """
     built = recovery.built
     k = complex(np.asarray(field.omega)) / scipy.constants.c * built.scale
@@ -946,10 +959,68 @@ def _wave(
         eta2 += recovery.element_integrals(
             rc * (recovery.mu * rc)
         ) + k2 * recovery.element_integrals(rf * (flux_weight * rf))
-        energy += recovery.element_integrals(
+        density = recovery.element_integrals(
             curl * (recovery.mu_inverse * curl) + k2 * (gf * (mass_weight * gf))
-        ).sum()
+        )
+        energy += (density if balls is None else density[~balls]).sum()
+    if balls is not None:
+        eta2[balls] = 0.0
     return eta2 / energy
+
+
+#: A tetrahedron with a vertex within this relative slack of a source ball's
+#: radius is in the ball: the vertices' coordinates carry round-off of order
+#: 1e-16 relative to the mesh extent, far under it, and a vertex that is on the
+#: sphere by construction (the radius is itself a vertex distance) must count.
+_BALL_SLACK = 1e-9
+
+
+def source_radius(mesh: Mesh, position: Sequence[float]) -> float:
+    """The source-ball radius (m) of a point on ``mesh``.
+
+    The largest distance from ``position`` to a vertex of the tetrahedra
+    holding it (to `probe.ON_FACE`, barycentric): a point on a face, an edge
+    or a vertex lies in several, and all count.
+    """
+    from gfem._engine.probe import ON_FACE, _barycentric
+
+    nodes = np.asarray(mesh.nodes, float)
+    tets = np.asarray(mesh.tetrahedra)
+    point = np.asarray(position, float)
+    bary = _barycentric(nodes, tets, np.broadcast_to(point, (len(tets), 3)))
+    held = tets[bary.min(axis=1) >= -ON_FACE]
+    if not len(held):
+        raise ValueError(f"Point {tuple(point)} m is outside the mesh.")
+    return float(np.linalg.norm(nodes[held] - point, axis=-1).max())
+
+
+def source_balls(
+    mesh: Mesh,
+    sources: Mapping[str, Any],
+    radii: Mapping[str, float] | None = None,
+) -> np.ndarray | None:
+    """Which tetrahedra lie in a point dipole's source ball, or ``None``.
+
+    A tetrahedron is in the ball of radius ``radii[name]`` (`source_radius`
+    when the name is not in ``radii``) around a dipole when one of its
+    vertices lies within that radius, to `_BALL_SLACK`. Sources that are not
+    point dipoles are skipped.
+    """
+    from gfem._sources import DIPOLES
+
+    dipoles = [s for s in sources.values() if isinstance(s, DIPOLES)]
+    if not dipoles:
+        return None
+    nodes = np.asarray(mesh.nodes, float)
+    tets = np.asarray(mesh.tetrahedra)
+    inside = np.zeros(len(tets), bool)
+    for source in dipoles:
+        rho = (radii or {}).get(source.name)
+        if rho is None:
+            rho = source_radius(mesh, source.position)
+        distance = np.linalg.norm(nodes - np.asarray(source.position, float), axis=1)
+        inside |= (distance[tets] <= rho * (1 + _BALL_SLACK)).any(axis=1)
+    return inside
 
 
 def _modulus_weights(eps: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

@@ -109,6 +109,15 @@ class FieldEstimator:
     lossless Drude term at its plasma frequency, without conductivity) the flux
     has no weight, and `refine_mesh` and `error_estimate` raise `ValueError`.
 
+    A point dipole's field is singular at its position and has no finite
+    energy. Under `gfem.ElectricDipole` or `gfem.MagneticDipole` the estimate
+    is of the error outside each dipole's source ball: the sphere around the
+    dipole through the farthest vertex of the tetrahedra holding it. The
+    tetrahedra with a vertex in a ball have indicator zero and are left out
+    of the energy; `refine_mesh` fixes the radius on its input mesh and keeps
+    it through the cycles, so the norm does not move. The error inside the
+    balls is not estimated.
+
     `refine_mesh` and `error_estimate` raise
     `gfem.MeshRefinementUnsupportedError` at order 1.
     """
@@ -600,8 +609,9 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             permittivity law is zero at a driven frequency.
         MeshRefinementUnsupportedError: The estimator or the result has no
             estimate in this version of gfem (``feature`` names what): an
-            adaptive sweep, a periodic model, a driven result with sources
-            (``feature`` ``"incident field"`` or ``"point dipole"``), a driven
+            adaptive sweep, a periodic model, a driven result with an incident
+            field, a current or a polarization source, or with a point dipole
+            under a `QuantityEstimator`, a driven
             or eigenmode result on a model with a `gfem.PML`, another result
             type, a result
             solved at order 1, a quantity entry with no verified estimate (an S
@@ -765,9 +775,9 @@ def refine_mesh(
         MeshRefinementUnsupportedError: The problem or the estimator has no
             mesh refinement (``feature`` names what): an adaptive sweep, a port
             mode problem, a periodic model or a Bloch wave vector, a driven
-            problem with sources (``feature`` ``"incident field"`` or
-            ``"point dipole"``), a driven or eigenmode problem on a model with
-            a `gfem.PML` (before any solve),
+            problem with an incident field, a current or a polarization source, or
+            with a point dipole under a `QuantityEstimator`, a driven or
+            eigenmode problem on a model with a `gfem.PML` (before any solve),
             ``options.order=1`` (the ``"fast"`` preset), a quantity entry with
             no verified estimate (an S entry read at a lumped port with no
             resistance, whose row is undefined; an S entry or a driven
@@ -936,11 +946,14 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
                 comm=comm,
                 adjoint_loads=duals.loads(tracks),
             )
+        radii = _source_radii(model, problem)  # on the solved input mesh
         current = model
         cycles: list[RefinementCycle] = []
         failure: Exception | None = None
         while True:
-            cache = _recovery_cache()  # this mesh's, dropped before the next solve
+            # this mesh's, dropped before the next solve; the source balls keep
+            # the input mesh's radii, so the norm does not move between meshes
+            cache = _recovery_cache(radii)
             estimates, modes = _estimates(
                 current,
                 result,
@@ -1410,11 +1423,28 @@ def _is_objective(estimator: Any) -> bool:
     return isinstance(estimator, QuantityEstimator) and estimator.objective is not None
 
 
-def _recovery_cache() -> RecoveryCache:
-    """A new `gfem._engine.estimate.RecoveryCache`: one per solved mesh."""
+def _recovery_cache(radii: dict[str, float] | None = None) -> RecoveryCache:
+    """A new `gfem._engine.estimate.RecoveryCache`: one per solved mesh.
+
+    ``radii`` are the point dipoles' source-ball radii it keeps.
+    """
     from gfem._engine import estimate as kernels
 
-    return kernels.RecoveryCache()
+    return kernels.RecoveryCache(radii)
+
+
+def _source_radii(model: Model, problem: Any) -> dict[str, float]:
+    """The source-ball radius (m) of each point dipole of ``problem`` on ``model``."""
+    from gfem._engine import estimate as kernels
+    from gfem._sources import DIPOLES
+
+    if not isinstance(problem, Driven):
+        return {}
+    return {
+        s.name: kernels.source_radius(model.mesh, s.position)
+        for s in problem.sources
+        if isinstance(s, DIPOLES)
+    }
 
 
 def _estimator_mode(estimator: Estimator) -> int | None:

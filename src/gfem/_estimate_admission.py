@@ -24,7 +24,7 @@ from gfem._checks import is_staging, is_traced
 from gfem._domain import physics_of
 from gfem._dual_supply import _adjoint_ports, _excited
 from gfem._floquet import floquet_ports_in
-from gfem._sources import INCIDENT, POLARIZATION
+from gfem._sources import DIPOLES, INCIDENT, POLARIZATION
 from gfem._text import hertz
 from gfem.errors import MeshRefinementUnsupportedError, NonDifferentiableError
 from gfem.mesh import _is_model_mesh
@@ -400,14 +400,19 @@ def _check_sources(subject: str, sources: Iterable[Any], *, field: bool) -> None
     """Raise for the first source the estimate has no path for.
 
     The field estimate reads an incident field's total (and scattered)
-    field, a source-free field in the solve domain, and admits it; a
-    quantity estimate has no verified identity for it. Every other source
-    is refused (`_refuse_source`).
+    field, a source-free field in the solve domain, and admits it; it
+    measures a point dipole's field outside the dipole's source ball. A
+    quantity estimate has no verified identity for either. Every other
+    source is refused (`_refuse_source`).
     """
     for source in sources:
         if isinstance(source, INCIDENT):
             if not field:
                 raise _refuse_quantity(subject, "incident field", source)
+            continue
+        if isinstance(source, DIPOLES):
+            if not field:
+                raise _refuse_dipole_quantity(subject, source)
             continue
         raise _refuse_source(subject, source)
 
@@ -440,6 +445,19 @@ def _check_layer(
         pml,
         problem,
         field=field,
+    )
+
+
+def _refuse_dipole_quantity(
+    subject: str, source: Any
+) -> MeshRefinementUnsupportedError:
+    """The refusal of a quantity estimate on a problem with a point dipole."""
+    return MeshRefinementUnsupportedError(
+        "point dipole",
+        f"{subject} has no verified quantity estimate for the point dipole "
+        f"{source.name!r}: its field is singular at the dipole, and only the "
+        "field estimate, outside a source ball, is verified: "
+        "use gfem.FieldEstimator().",
     )
 
 
