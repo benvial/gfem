@@ -295,7 +295,7 @@ gfem_install = {
     "extra": 'pip install "gfem[{extra}]"',
 }
 # The interim conda channel, in one place: get-started.md's {{ install_conda }}.
-gfem_conda_channel = "https://prefix.dev/gfem"
+gfem_conda_channel = "https://prefix.dev/benvial/gfem"
 # The extras get-started.md installs, in its table's order.
 gfem_extras = (
     "mkl",

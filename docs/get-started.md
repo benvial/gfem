@@ -26,7 +26,7 @@ NGSolve and Netgen builds:
 
 mamba and micromamba take the same arguments. With pixi, run {{ pixi_init }}
 (or list {{ conda_channel }} before `conda-forge` in the workspace channels), then
-`pixi add gfem`. Give the full URL: a bare `-c gfem` looks on anaconda.org, which is a
+`pixi add gfem`. Give the full URL: a bare `-c benvial/gfem` looks on anaconda.org, which is a
 different channel.
 
 The channel has Linux x86_64, macOS (Intel and Apple Silicon) and Windows x86_64
