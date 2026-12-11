@@ -215,9 +215,13 @@ def test_an_unknown_ngsolve_build_counts_as_the_wrapper(definitions, monkeypatch
         _mpi.resolve_comm(Stub(2))
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="only the Linux PyPI wheel of NGSolve is built with MPI",
+)
 def test_the_installed_pypi_wheel_reports_its_mpi_wrapper():
-    # The test environments install NGSolve from PyPI, whose ngcore is built
-    # with the run-time MPI wrapper; the check must see it there.
+    # The test environments install NGSolve from PyPI, whose Linux ngcore is
+    # built with the run-time MPI wrapper; the check must see it there.
     assert _mpi.ngsolve_wraps_mpi()
 
 
