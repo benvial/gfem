@@ -17,6 +17,27 @@ gfem is {{ status }}, and its API may change before 1.0. To keep a project
 working, pin a release (`pip install "gfem==0.2.0"`); the
 {doc}`project/release-notes` list the releases.
 
+### Install with conda
+
+An interim conda channel on [prefix.dev](https://prefix.dev) provides gfem with its
+NGSolve and Netgen builds:
+
+{{ install_conda }}
+
+mamba and micromamba take the same arguments. With pixi, run {{ pixi_init }}
+(or list {{ conda_channel }} before `conda-forge` in the workspace channels), then
+`pixi add gfem`. Give the full URL: a bare `-c benvial/gfem` looks on anaconda.org, which is a
+different channel.
+
+The channel has Linux x86_64, macOS (Intel and Apple Silicon) and Windows x86_64
+builds for Python 3.12, 3.13 and 3.14. The conda package has gfem's core dependencies
+only, not the optional extras. Install their packages separately: `gmsh`, `rich` (for
+`log`) and `mkl` are on conda-forge, and the CUDA extras (`cuda12`, `cuda13`) come from pip.
+
+The channel is temporary. It stays until netgen, ngsolve and gfem are available from
+conda-forge. Then the instructions will use `-c conda-forge` alone, and you should
+remove the prefix.dev channel from your environments and config.
+
 ## A first solve
 
 A parallel-plate line 40 mm long, 6 mm wide and 1 mm high joins two lumped ports
