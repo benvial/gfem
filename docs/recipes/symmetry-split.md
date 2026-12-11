@@ -17,10 +17,53 @@ Sources are dipoles, {py:obj}`gfem.LineCurrent` and
 {py:obj}`gfem.SurfaceCurrent`, each projected on the sectors. An incident
 field or a {py:obj}`gfem.PolarizationSource` is refused.
 
-The results are S, the port waves, `emitted_power`, `port_modes` and
-`offsets`. The fields are not kept: `keep_fields` is refused on a split model.
-Some split solves refuse traced inputs under {py:obj}`jax.grad`; the error says
-which.
+The results are S, the port waves, `emitted_power`, `port_modes`, `offsets`
+and, with `keep_fields`, the fields (below). {py:obj}`gfem.error_estimate` and
+{py:obj}`gfem.refine_mesh` refuse a split model.
+
+## Fields
+
+`result.e_field(f, "p1")` and `h_field` return a {py:obj}`gfem.SplitField`: the
+field on the meshed half as a sum of one {py:obj}`gfem.Field` per parity
+sector. No sector's field is the device's alone, so the parts are not summed
+into one field of the mesh. `parts` holds them in sector order, with the
+drive's weight on each sector already multiplied in. Reading goes through the
+sum:
+
+```python
+field = result.e_field(f, "p1")  # a SplitField
+parts = field.parts  # one Field per sector, weight included
+value = field.at([x, y, z])  # full device's E, either half, V/m
+```
+
+`at`, {py:obj}`gfem.sample`, `to_vtu`, `to_meshio` and `to_pyvista` give the
+full device's field, with the parts unfolded across the planes (the exports
+unfold by default). `recovered()` gives a recovered field of the sum, and the
+2D {py:obj}`gfem.plot.field` draws it. An adaptive sweep keeps the fields in
+full.
+
+## Measurements
+
+The readers below take a split result and give the full device's value, each
+computed part by part and added:
+
+- `power_flow`, `dissipated_power`, `electric_energy`, `region_mean`;
+- `element_mean`, over the meshed elements, the images entering through
+  `parts`;
+- {py:obj}`gfem.purcell_factor`;
+- {py:obj}`gfem.optical_force`, the force and torque on a body, which sum the
+  body and its images;
+- {py:obj}`gfem.far_field`, whose amplitude is summed over the parts, and the
+  outputs derived from it.
+
+## Gradients
+
+Under {py:obj}`jax.grad` a split solve differentiates the frequency, the node
+coordinates and the material and port inputs. A sector that borrows a wave-port
+lead refuses, per input, the frequency, the node coordinates and the inputs on
+the cut port's face: the error names the surface and the remedies. A traced
+frequency works otherwise. Under `jax.jit` a traced frequency or port-face
+input with a cut wave port is refused.
 
 ## Ports
 
@@ -45,5 +88,7 @@ alike.
 
 Split and full models agree to $10^{-15}$ to $4 \times 10^{-14}$ at a relative
 tolerance of $10^{-8}$, on a plate with a dipole, on wave and lumped ports cut
-by one and two planes, on a T splitter with images, and on a 2D slab
-({doc}`../verification`).
+by one and two planes, on a T splitter with images, and on a 2D slab. The kept
+fields, the readers, the optical force, the far field and the gradients agree
+with the full device in the same cases, to the round-off of the sum and the
+finite-difference step ({doc}`../verification`).
