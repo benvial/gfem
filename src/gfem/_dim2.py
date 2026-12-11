@@ -220,8 +220,7 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
     if _moved(model.mesh) and not getattr(problem, "_moves_nodes_2d", False):
         raise _refusal(
             "A mesh whose nodes moved from the imported ones",
-            _GEOMETRY
-            + " gfem.Driven takes moved nodes on a 2D mesh "
+            _GEOMETRY + " gfem.Driven takes moved nodes on a 2D mesh "
             "(and Piezoelectric, MechanicalEigenmode).",
         )
     if eigenmode and (

@@ -290,8 +290,8 @@ def test_node_coordinates_are_refused(mesh):
         )
         return jnp.abs(result.e_field(F, "w").at(np.array([[0.1 * UM, 0.1 * UM]]))[0])
 
-    # traced nodes count as moved at the solve entry
-    with pytest.raises(NotImplementedError, match=r"nodes moved.*2D mesh"):
+    # a source column's load has no node derivative: refused by name
+    with pytest.raises(NonDifferentiableError, match=r"PlaneWave 'w' on a 2D model"):
         jax.grad(objective)(leaves[0])
 
 

@@ -5309,9 +5309,9 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
     Shape gradients treat a lumped port's geometry (its terms, excitation
     and voltage) as frozen: exact for every displacement that holds the
     ports. A wave port's or Floquet port's face is held only where ``waves``
-    names who holds it (``"eigenmode"``, ``"incident"``, ``"reciprocal"`` or ``"line"``):
-    the driven port pass and the Floquet node pass differentiate a moved face
-    (``None``).
+    names who holds it (``"eigenmode"``, ``"incident"``, ``"reciprocal"`` or
+    ``"line"``): the driven port pass and the Floquet node pass differentiate a
+    moved face (``None``).
 
     Raises:
         PortGeometryError: A node of a held port surface has moved.

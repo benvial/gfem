@@ -207,21 +207,6 @@ def test_hz_law_blend_raises(mesh):
         jax.grad(objective)(jnp.full(n, 0.1))
 
 
-def test_node_coordinates_still_raise(mesh):
-    model = line(mesh, gfem.Material(eps_r=2.0))
-    leaves, tree = jax.tree_util.tree_flatten(mesh)
-
-    def objective(nodes):
-        moved = jax.tree_util.tree_unflatten(tree, [nodes])
-        problem = gfem.Driven(F, polarization="Ez")
-        result = gfem.solve(model.replace(mesh=moved), problem, options=OPTIONS)
-        return functional(result.s.values[0])
-
-    # traced nodes count as moved at the solve entry
-    with pytest.raises(NotImplementedError, match=r"nodes moved.*2D mesh"):
-        jax.grad(objective)(leaves[0])
-
-
 def test_ez_lossy_feed_at_the_line_ports_differentiates(mesh):
     # the feed region touches both line ports: its permittivity moves their modes
     rng = np.random.default_rng(6)

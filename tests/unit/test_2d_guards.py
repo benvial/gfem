@@ -216,10 +216,18 @@ def test_a_2d_eigenmode_refuses_a_line_wave_port(mesh):
     )
 
 
-def test_a_solve_on_moved_2d_nodes_refuses_by_name(mesh):
+def test_a_driven_solve_on_moved_2d_nodes_runs_and_the_others_refuse_by_name(mesh):
     moved = jax.tree_util.tree_map(lambda x: 1.01 * x, mesh)
     model = gfem.Model(moved, materials=materials(), boundaries=(gfem.PEC("outer"),))
-    _raises(r"moved.*gmsh", lambda: gfem.solve(model, gfem.Driven(F)))
+    # a Driven solve passes the entry (the strip has no port: the next check
+    # refuses, and a complete solve on moved nodes is tested with the gradients)
+    with pytest.raises(ValueError, match="no ports and the problem no sources"):
+        gfem.solve(model, gfem.Driven(F, polarization="Ez"))
+    remedy = r"moved.*gmsh.*gfem\.Driven takes moved nodes on a 2D mesh"
+    _raises(remedy, lambda: gfem.solve(model, gfem.Eigenmode(F, polarization="Ez")))
+    _raises(
+        remedy, lambda: gfem.solve(model, gfem.Electrostatic(["a"], ground="outer"))
+    )
 
 
 # --- measurements and other entries ----------------------------------------------
