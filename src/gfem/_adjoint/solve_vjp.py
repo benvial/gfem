@@ -29,7 +29,10 @@ host; this module owns everything JAX sees:
   another differentiated solve runs its forward again.
   The backward rebuilds the model and the problem from the residual leaves,
   never from engine state, and re-runs the forward when the entry was
-  evicted or never kept, so eviction costs time, never correctness.
+  evicted or never kept, so eviction costs time, never correctness: an entry
+  records the NGSolve meshes its forward looked up and its backward pins them
+  (``cache.pinned``), because a mesh looked up again would be a rebuilt copy
+  that the kept fields, which live on the forward's, cannot be mixed with.
 - **Backward**: the rule folds the cotangents into field pairs
   (``rule.backward``), and `gfem._engine.sensitivity.sensitivity` contracts
   them per element. The cotangent convention is JAX's: for a real input,
@@ -236,6 +239,8 @@ def solve_vjp(  # noqa: PLR0915
     )
 
     def host_forward(keep: bool, wanted: frozenset, *values: Any) -> tuple:
+        from gfem._engine import cache
+
         comm = getattr(rule, "comm", None)
         host_rule, host_model = rebuild(values)
         with (
@@ -253,12 +258,15 @@ def solve_vjp(  # noqa: PLR0915
             if keep:
                 _free_consumed(comm, rule.options)
             # what the backward will read: a rule may keep less
-            outputs, entry = _forward(
-                host_rule,
-                host_model,
-                keep=keep,
-                request=dataclasses.replace(request, wanted=wanted),
-            )
+            with cache.collecting() as meshes:
+                outputs, entry = _forward(
+                    host_rule,
+                    host_model,
+                    keep=keep,
+                    request=dataclasses.replace(request, wanted=wanted),
+                )
+            if entry is not None:
+                entry.meshes = tuple(meshes)
             key = -1 if entry is None else _keep(entry, rule.options, comm)
         arrays = tuple(
             np.asarray(outputs[n], dtype=s.dtype).reshape(s.shape)
@@ -617,7 +625,7 @@ def _local_cotangents(
     ``explicit_inputs`` values (by input kind) add to the pass values.
     ``request`` is the forward's, for a rerun.
     """
-    from gfem._engine.cache import ENTRIES, retain_budget
+    from gfem._engine.cache import ENTRIES, pinned, retain_budget
     from gfem._engine.runtime import task_manager
     from gfem._engine.sensitivity import sensitivity
 
@@ -635,7 +643,13 @@ def _local_cotangents(
             entry.consumed = True
         # the base handles of other entries go before this one prepares
         ENTRIES.free_bases(comm, keep=entry)
-    try:
+    with contextlib.ExitStack() as stack:
+        if fresh is None:
+            assert entry is not None  # noqa: S101 - every rank agreed it holds one
+            # the kept fields live on the meshes of the entry's forward: every
+            # lookup below must return those, not a rebuilt copy
+            stack.enter_context(pinned(entry.meshes))
+        stack.callback(lambda: fresh is not None and fresh.free())
         pairs = rule.backward(model, entry, cotangents, wanted=wanted)
         # the element passes assemble on the solve's threads
         with task_manager(rule.options.threads, comm):
@@ -674,9 +688,6 @@ def _local_cotangents(
             for k, v in rule.explicit_problem().items():
                 if k in wants:
                     out[k] = out[k] + v if k in out else v
-    finally:
-        if fresh is not None:
-            fresh.free()
     if fresh is not None:
         # as an entry `put` frees: the kept state its forward rebuilt goes down
         # to the budget too (collective, so only once every rank got here)
