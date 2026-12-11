@@ -467,8 +467,8 @@ def test_a3_the_swept_mode_beside_order_1_absorbing_edges_equals_the_frozen_mode
         ref = solve_one(open_guide(open_mesh, frozen(LOSSLESS, GRID[i])), GRID[i])
         want = complex(np.asarray(ref.gamma)[0])
         errors.append(abs(swept[i] - want) / abs(want))
-    # measured on ostau: see the report; bound 1e-10 as the permittivity-law
-    # precedent (round-off 1e-14, the swept pencil's own 1e-10 eigenvalue)
+    # bound 1e-10 as the permittivity-law precedent (measured 1e-15 there):
+    # round-off of the few-term pencil sum 1e-14, the eigenvalue tolerance 1e-10
     assert max(errors) < 1e-10
     # discrimination: the edges frozen at mu_inf move gamma by far more
     inf = open_guide(open_mesh, gfem.Material(eps_r=EPS, mu_r=LOSSLESS.mu_inf))
