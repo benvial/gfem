@@ -7,15 +7,20 @@ section's $\nu_{tt}$ contracted with the traced DOF vector.
 
 Tolerances. The gradients meet the fourth-order central difference of
 `finite_differences` at the step $h=10^{-3}p_0$: truncation
-$(h/\ell)^4/30\le3\times10^{-13}$ for a scale $\ell\ge p_0/30$ (the 30 GHz
-resonance of the law and the guide's cutoff, a factor ten or more from the
-step's input), round-off $1.5\,\epsilon\,|f|/(h|f'|)$ with the direct solves'
-$\epsilon\approx10^{-14}$ and $|f|/(p_0|f'|)\le10^{2}$: $1.5\times10^{-9}$ at
-most. The bound is $10^{-8}$ (measured errors are printed beside it in the
-failure message and recorded in the report). The concrete and traced values
-run the same operations on the same section and differ only by the order of
-the sums and the jit-free JAX contraction: $10^{-12}$ is a few hundred
-$\epsilon$ over the $10^2$ DOFs.
+$(h/\ell)^4/30\le3\times10^{-13}$ for a scale $\ell\ge p_0/30$, round-off
+$1.5\,\epsilon\,|f|/(h|f'|)$ with the direct solves' $\epsilon\approx10^{-14}$
+and $|f|/(p_0|f'|)$ up to $10^2$: up to $1.5\times10^{-9}$. The bound is
+$10^{-8}$. Measured at $h$ and $2h$ (relative error of the gradient):
+the eps of the neighbour, $h=3\times10^{-3}$ and $6\times10^{-3}$: Z_PV
+$1.4\times10^{-11}$ and $1.1\times10^{-10}$ (truncation), Z_PI
+$2.5\times10^{-9}$ and $4.2\times10^{-10}$ (round-off, the largest), Z_VI
+$1.4\times10^{-10}$ and $5.6\times10^{-11}$; the law inside the bend,
+$\le1.5\times10^{-11}$ and $\le3.8\times10^{-11}$; inside the slab's
+stretched cladding, core and layer, $\le1.3\times10^{-9}$ at $h$ and
+$\le3.3\times10^{-9}$ at $2h$. The concrete and traced values run the same
+operations on the same section and differ only by the order of the sums:
+measured $5\times10^{-16}$, bound $10^{-12}$ (a few hundred $\epsilon$ over
+the $10^2$ DOFs).
 """
 
 from __future__ import annotations
