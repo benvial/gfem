@@ -1,6 +1,6 @@
 # Periodic cells
 
-Get the {term}`band diagram <band diagram>` of a structure that repeats along
+Get the {term}`band diagram <band diagram>` of a structure repeating along
 one, two or three directions with {py:func}`gfem.band_diagram` (the
 {doc}`photonic crystal tutorial <../tutorials/photonic-crystal>` works one
 through), or the S-parameters of one phased unit cell, by solving a single cell
@@ -11,8 +11,7 @@ a {term}`Bloch phase`. For plane waves see {doc}`floquet-ports`.
 ## Band diagram of a layered cell
 
 A line of $\varepsilon = 2$ and $\varepsilon = 9$ layers that repeats every
-10 mm along x. gmsh's `setPeriodic` makes the pair of faces that match node for
-node.
+10 mm along x. gmsh's `setPeriodic` matches the paired faces node for node.
 
 ```python
 import numpy as np

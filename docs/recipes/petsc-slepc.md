@@ -2,8 +2,8 @@
 
 gfem can solve with PETSc and SLEPc in place of its built-in solvers:
 `linear_solver="petsc"` gives driven, electrostatic and eigenmode problems an
-exact MUMPS factorization or your own Krylov method, and mechanical eigenmode
-and piezoelectric problems an exact MUMPS factorization; `eigen_solver="slepc"`
+exact MUMPS factorization or your own Krylov method (mechanical and
+piezoelectric problems: the factorization only); `eigen_solver="slepc"`
 finds modes near the target with Krylov-Schur instead of ARPACK. Both need a
 {term}`PETSc stack`, built once from source; neither is a pip extra.
 
@@ -30,9 +30,9 @@ differentiates them and gives Q as after ARPACK.
 - `PYTHON=3.12` picks another target Python; `MAKE_NP` sets the compile jobs.
 - In a uv project use `uv pip install`; a plain `uv sync` removes the four
   packages (use `--inexact`).
-- Rebuild for another Python, a newer PETSc, and a stack from gfem 0.1.0's
-  script, which gfem refuses ({doc}`../project/release-notes`): rerun the script
-  into a new folder, then the install line with `--force-reinstall`.
+- Rebuild for another Python, a newer PETSc, or a refused gfem 0.1.0 stack
+  ({doc}`../project/release-notes`): rerun the script into a new folder, then
+  the install line with `--force-reinstall`.
 
 (petsc-with-mpi)=
 ### With MPI
@@ -87,9 +87,8 @@ modes.frequency, modes.q
 ```
 
 - The two fields are independent; `device="cuda"` with `"petsc"` is refused.
-  `frequency_workers` work, but not for piezoelectric problems, which run their
-  frequencies in one process.
-- gfem checks the stack when the solve starts, so a job naming PETSc can be
+  `frequency_workers` work, except for piezoelectric problems.
+- gfem checks the stack when the solve starts, so a job naming PETSc is
   written anywhere:
 
 ```json
@@ -136,9 +135,8 @@ options = gfem.SolverOptions(
 )
 ```
 
-This pays off over a narrow band, where the iterations stay few. Where GMRES
-does not converge (`ksp_max_it`, default 400), gfem factorizes again there and
-reuses the new factors; lower `ksp_max_it` to refactorize sooner. A solve that
+This pays off over a narrow band. Where GMRES does not converge within
+`ksp_max_it` (default 400), gfem factorizes again and reuses the new factors. A solve that
 still fails raises `gfem.LinearSolverConvergenceError`.
 
 - `tolerance` (`adjoint_tolerance` for adjoint solves) becomes `ksp_rtol`, the
@@ -147,8 +145,7 @@ still fails raises `gfem.LinearSolverConvergenceError`.
 - Driven and eigenmode operators are complex symmetric, not Hermitian: use
   `gmres`, `fgmres`, `bcgs` or `tfqmr`; CG suits only electrostatics.
 - No PETSc Krylov preconditioner suits curl-curl operators: algebraic
-  multigrid does not know the curl's null space (no hypre) and ILU does not
-  converge.
+  multigrid misses the curl's null space and ILU does not converge.
 - Below the low-frequency floor ({py:obj}`gfem.LowFrequencyWarning`) PETSc
   solves are not gauged and lose the capacitive digits of S; `"direct"` on
   one process keeps them.
@@ -186,11 +183,9 @@ How gfem itself is checked on PETSc and SLEPc:
 - CPU and Linux only. The no-MPI stack runs one process ({doc}`distributed-solve`
   for ranks).
 - An electromagnetic eigenmode solve with `"petsc"` differentiates
-  eigenfrequencies only; a gradient through a mode's field raises
-  `gfem.NonDifferentiableError`: use `"direct"` ({doc}`eigenmode-gradient`).
-- Mechanical and piezoelectric problems take exact factorizations only (a Krylov
-  `ksp_type` raises), with gradients of frequencies, fields and admittances;
-  mechanical modes stay on ARPACK (`eigen_solver="slepc"` raises).
+  eigenfrequencies only; use `"direct"` for a mode's field
+  ({doc}`eigenmode-gradient`).
+- Mechanical and piezoelectric problems keep all their gradients; mechanical modes stay on ARPACK (`eigen_solver="slepc"` raises).
 - `"petsc"` ignores `SolverOptions.threads`: set `OPENBLAS_NUM_THREADS`.
 - Never call PETSc from another thread during a gfem solve.
 

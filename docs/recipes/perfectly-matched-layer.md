@@ -290,8 +290,8 @@ How gfem itself is checked: {doc}`../verification`.
 - **No stretch along a periodic axis**: the layer spans the period.
 - **Paths and surfaces in the physical part**: one through the layer raises.
 - **Moved meshes**: device elements may not pass a stretched face.
-- **Iterative solver**: `"pmg_gmres"` at order 1 to 4, also across MPI ranks
-  when you name it; `"bddc_gmres"` raises.
+- **Iterative solver**: `"pmg_gmres"` at order 1 to 4, also across MPI
+  ranks; `"bddc_gmres"` raises.
 - **Thin layers**: under a hundredth of the reference wavelength warns
   {py:obj}`gfem.ThinLayerWarning`.
 

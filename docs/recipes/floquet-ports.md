@@ -349,7 +349,7 @@ k_te = uniaxial.bloch_wave_vector(
   vector's component along the slab.
 - **Which problems.** The uniform driven sweep, on `direct`, `bddc_gmres` or `pmg_gmres`,
   and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
-  MPI ranks (on every solver) and refinement raise.
+  MPI and refinement raise.
 - **Gradients.** The wave vector, angle and stack planes differentiate. So do
   an isotropic half-space's `eps_r` and `mu_r` as a uniform
   `gfem.MaterialField`, and its loss where it absorbs at every frequency. A
