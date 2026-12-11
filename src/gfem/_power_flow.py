@@ -67,10 +67,7 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["LAYER_REMEDY", "NODES_2D_REASON", "balance", "concrete_field", "power_flow"]
-
-#: Why the node coordinates of a 2D measurement have no gradient.
-NODES_2D_REASON = "node-coordinate gradients of 2D measurements are not in this version"
+__all__ = ["LAYER_REMEDY", "balance", "concrete_field", "power_flow"]
 
 #: Why the node coordinates of the power of a 2D incident column have no gradient.
 INCIDENT_2D_REASON = (
