@@ -263,7 +263,10 @@ def test_a_design_off_the_ports_has_the_full_devices_gradient_beside_a_borrowed_
     # the block touches no port face, so nothing the borrowed propagation
     # constant depends on moves: the split gradient is the full device's to
     # the round-off of the two solves, eager and jitted, and the finite
-    # difference agrees to FD_RTOL (bounds printed).
+    # difference agrees to FD_RTOL (bounds printed). Measured split vs full:
+    # 3.7e-15 (S[out,out]), 2.8e-15 (S[out_m,out]), 1.3e-14 (S[p2,p1]);
+    # |fd - f'| / |f'| 1.8e-8, 3.6e-9, 2.0e-8 at h* of 5e-4 to 8e-4
+    # (truncation 1e-11 to 7e-10, round-off 3e-11 to 1.3e-9).
     split_entry, full_entry = GHOST_ENTRIES[name]
     _assert_gradient(
         f"ghost {name}",
@@ -336,7 +339,9 @@ def test_a_port_face_or_frequency_design_on_an_imaged_port_has_the_full_gradient
 ):
     # the port is imaged by the plane, so every sector holds its mode: the
     # rank merge reads values and the solves stay traced (this was a raw
-    # TracerArrayConversionError)
+    # TracerArrayConversionError). Measured split vs full: 1.4e-13
+    # (frequency), 4.5e-14 (fill); |fd - f'| / |f'| 1.8e-7 and 1.4e-7 at
+    # h* = 6.5e-4 and 2.7e-4 (truncation + round-off below 4e-9 of f' 4e-3).
     _assert_gradient(
         f"imaged {design}",
         _entry_loss(imaged["split"], design, ("p1~z", "p1")),
@@ -352,7 +357,8 @@ def test_the_node_gradient_along_a_mirror_symmetric_motion_is_the_full_devices(
     # The nodes move by t * s * (x - c): a stretch about the plate's centre,
     # which keeps the z plane's mirror symmetry (the plane's nodes stay in it).
     # The split and the full derivative are two operation sequences on one
-    # discrete problem, so GRAD_RTOL as for the material designs.
+    # discrete problem, so GRAD_RTOL as for the material designs. Measured
+    # split vs full: 3.1e-13.
     centre = np.array([0.0, D / 2, L / 2])
     stretch = np.array([0.30, 0.15, 0.20])
 
@@ -457,7 +463,10 @@ def test_a_lumped_port_cut_by_split_planes_has_the_full_lines_gradient(
 ):
     # no wave port, so no borrowed lead and no rank merge: the capacitance of
     # a cut port reaches the sector that holds it as a passive sheet, and the
-    # frequency is traced without being read by the plan
+    # frequency is traced without being read by the plan. Measured split vs
+    # full, half and quarter: dielectric 1.9e-13 and 2.2e-13, capacitance
+    # 6.9e-14 and 8.7e-15, frequency 4.6e-14 and 7.6e-14; |fd - f'| / |f'|
+    # at most 2.9e-7 (h* from 1.4e-4 to 2.2e-3).
     _assert_gradient(
         f"lumped {mesh} {design}",
         _line_loss(lines[mesh], planes, design),
