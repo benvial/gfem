@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 import netgen.meshing as ngm
@@ -742,6 +742,19 @@ class PortModeSpace:
             [nu_shift(law, omega) for _, law in self.section.mu_laws], complex
         )
 
+    def mu_theta_slopes(self, omega: complex) -> np.ndarray:
+        r"""``(G,)`` :math:`\mathrm{d}\theta_g/\mathrm{d}\omega` in s/rad.
+
+        The derivative of `mu_thetas`, :math:`-\chi_g'(\omega)/\mu_g(\omega)^2`
+        (the analytic slope of `mu_law_slope` without its :math:`c/s`);
+        ``omega`` complex accepted. Empty without permeability laws.
+        """
+        out = []
+        for _, law in self.section.mu_laws:
+            mu = float(law.mu_inf) + susceptibility(law, omega)
+            out.append(-d_susceptibility(law, omega) / mu**2)
+        return np.array(out, complex)
+
     def _mu_tt_piece(self, g: int) -> ngs.CoefficientFunction:
         """The 2x2 coefficient of permeability law ``g``'s piece of ``nu_tt``."""
         piece = self._mu_piece("mu_law_tt", g)
@@ -1098,23 +1111,49 @@ class PortModeSpace:
         Returns:
             ``h_n`` and ``h_t``, each ``(m, n, 2)`` complex in ``(u, v)``.
         """
+        nu = self._nu_tt_for("magnetic_parts", omega)
+        return self._magnetic_parts_of((nu,), coeffs, local)[0]
+
+    def magnetic_part_pieces(
+        self, coeffs: np.ndarray, local: np.ndarray
+    ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+        r"""`magnetic_parts` of each piece of ``nu_tt`` (`nu_tt_pieces`).
+
+        Piece 0 is the stored ``nu_tt``; the parts at :math:`\omega` are
+        piece 0 plus :math:`\theta_g(\omega)` times piece :math:`1+g`
+        (`mu_thetas`), unconjugated: :math:`H` is not conjugated.
+
+        Returns:
+            One ``(h_n, h_t)`` pair per piece, each ``(m, n, 2)``.
+        """
+        return self._magnetic_parts_of(self.nu_tt_pieces, coeffs, local)
+
+    def _magnetic_parts_of(
+        self,
+        nus: Sequence[ngs.CoefficientFunction],
+        coeffs: np.ndarray,
+        local: np.ndarray,
+    ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+        """`magnetic_parts` of each coefficient ``nu`` of ``nus``."""
         coeffs = np.atleast_2d(coeffs)
         mips = [self.mesh(float(x), float(y)) for x, y in np.asarray(local, float)]
         found = [i for i, mip in enumerate(mips) if mip.nr >= 0]
-        hn = np.zeros((len(coeffs), len(mips), 2), complex)
-        ht = np.zeros_like(hn)
         gf = ngs.GridFunction(self.space)
         et, en = gf.components
-        nu = self._nu_tt_for("magnetic_parts", omega)
-        cf_n, cf_t = nu * ngs.grad(en), nu * et
-        for j, c in enumerate(coeffs):
-            gf.vec.FV().NumPy()[:] = c
-            for i in found:
-                hn[j, i] = cf_n(mips[i])
-                ht[j, i] = cf_t(mips[i])
         # R a = a x n = (a_v, -a_u) in the right-handed frame (u, v, n)
         rot = np.array([[0.0, 1.0], [-1.0, 0.0]])
-        return hn @ rot.T, ht @ rot.T
+        out = []
+        for nu in nus:
+            hn = np.zeros((len(coeffs), len(mips), 2), complex)
+            ht = np.zeros_like(hn)
+            cf_n, cf_t = nu * ngs.grad(en), nu * et
+            for j, c in enumerate(coeffs):
+                gf.vec.FV().NumPy()[:] = c
+                for i in found:
+                    hn[j, i] = cf_n(mips[i])
+                    ht[j, i] = cf_t(mips[i])
+            out.append((hn @ rot.T, ht @ rot.T))
+        return tuple(out)
 
     def _nu_tt_for(self, what: str, omega: complex | None) -> ngs.CoefficientFunction:
         """``nu_tt_at(omega)``; without ``omega`` the stored one (no mu law)."""
@@ -1194,6 +1233,28 @@ class PortModeSpace:
         )
 
 
+def _combine_forms(reduction: Any, omega: complex, order: int) -> Any:
+    r"""The forms of ``reduction`` at ``omega`` (``order`` 1), or their slopes (2).
+
+    Piece 0 plus :math:`\theta_g` times piece :math:`1+g`: :math:`\bar\theta_g`
+    for the two power forms, :math:`\theta_g` for the two gauge vectors. The
+    stored arrays themselves (``None`` for the slopes) without permeability
+    laws.
+    """
+    stored = reduction._g, reduction._t, reduction._ln, reduction._lt  # noqa: SLF001
+    extra = reduction._extra  # noqa: SLF001
+    if not extra:
+        return stored if order == 1 else None
+    space = reduction.space
+    thetas = space.mu_thetas(omega) if order == 1 else space.mu_theta_slopes(omega)
+    weights = [(np.conj(th), np.conj(th), th, th) for th in thetas]
+    out = list(stored) if order == 1 else [0 * x for x in stored]
+    for pieces, ws in zip(extra, weights, strict=True):
+        for k, (piece, wk) in enumerate(zip(pieces, ws, strict=True)):
+            out[k] = out[k] + complex(wk) * piece
+    return tuple(out)
+
+
 @dataclasses.dataclass(eq=False)
 class SectionReduction:
     """A port mode's field basis, power and gauge on a fixed reduced basis.
@@ -1214,21 +1275,41 @@ class SectionReduction:
         w[tangential, :m] = v[tangential]
         w[~tangential, m:] = v[~tangential]
         self.w = w
-        g_form, t_form = space.power_forms
-        self._g, self._t = w.T @ (g_form @ w), w.T @ (t_form @ w)
-        ln, lt = space.gauge_forms
-        self._ln, self._lt = ln @ w, lt @ w
+        # every piece of nu_tt is projected once; a row combines them at its omega
+        power = [(w.T @ (g @ w), w.T @ (t @ w)) for g, t in space.power_pieces]
+        gauge = [(ln @ w, lt @ w) for ln, lt in space.gauge_pieces]
+        self._g, self._t = power[0]
+        self._ln, self._lt = gauge[0]
+        self._extra = tuple(
+            (*power[1 + g], *gauge[1 + g]) for g in range(len(power) - 1)
+        )
         # coordinate k of the field is pencil coordinate `source[k]`, over
         # gamma where `tangential`
         self.source = np.concatenate([np.arange(m), np.arange(m)])
         self.tangential = np.arange(2 * m) < m
 
-    def forms(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """The power forms ``G`` and ``T`` and the gauge ``l_n`` and ``l_t``.
+    def forms(
+        self, omega: complex
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        r"""The power forms ``G`` and ``T`` and the gauge ``l_n`` and ``l_t``.
 
-        On the field coordinates (:math:`w^T G w` and so on).
+        On the field coordinates (:math:`w^T G w` and so on), each permeability
+        law read at ``omega`` (rad/s): the power forms take
+        :math:`\bar\theta_g`, the gauge :math:`\theta_g`. The stored arrays
+        themselves without permeability laws.
         """
-        return self._g, self._t, self._ln, self._lt
+        return _combine_forms(self, omega, 1)
+
+    def form_slopes(
+        self, omega: complex
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+        r"""The :math:`\omega`-derivatives of `forms` (per rad/s).
+
+        :math:`\sum_g\bar\theta_g' G_g` and the same for ``T``,
+        :math:`\sum_g\theta_g' l_g` for the gauge; ``None`` without
+        permeability laws.
+        """
+        return _combine_forms(self, omega, 2)
 
     def coords(self, y: np.ndarray, gamma: complex) -> np.ndarray:
         """The field's coordinates ``(y / gamma, y)`` of a pencil vector's."""
@@ -1239,21 +1320,19 @@ class SectionReduction:
 
         ``omega`` may be complex: :math:`H^*` carries :math:`1/\omega^*`.
         """
+        g, t, _, _ = self.forms(omega)
         return (
             0.5
             * self.space.section.scale
             * 1j
             / (np.conj(omega) * scipy.constants.mu_0)
-            * (
-                z @ (self._g @ z.conj())
-                + gamma.conjugate() * (z @ (self._t @ z.conj()))
-            )
+            * (z @ (g @ z.conj()) + gamma.conjugate() * (z @ (t @ z.conj())))
         )
 
-    def gauge(self, z: np.ndarray, gamma: complex, omega: float) -> complex:
+    def gauge(self, z: np.ndarray, gamma: complex, omega: complex) -> complex:
         """Phase reference (`PortModeSpace.gauge`)."""
-        del omega
-        return -1j * (self._ln @ z + gamma * (self._lt @ z))
+        _, _, ln, lt = self.forms(omega)
+        return -1j * (ln @ z + gamma * (lt @ z))
 
 
 @dataclasses.dataclass(eq=False)
@@ -1276,14 +1355,24 @@ class FullReduction:
         space = self.space
         n = len(space.free)
         self.w = sp.identity(n, format="csr")
-        self._g, self._t = space.power_forms
-        self._ln, self._lt = space.gauge_forms
+        (self._g, self._t), *power = space.power_pieces
+        (self._ln, self._lt), *gauge = space.gauge_pieces
+        self._extra = tuple((*p, *q) for p, q in zip(power, gauge, strict=True))
         self.source = np.arange(n)
         self.tangential = space.free < space.n_t
 
-    def forms(self) -> tuple[Any, Any, np.ndarray, np.ndarray]:
-        """The sparse power forms ``G``, ``T`` and the gauge ``l_n``, ``l_t``."""
-        return self._g, self._t, self._ln, self._lt
+    def forms(self, omega: complex) -> tuple[Any, Any, np.ndarray, np.ndarray]:
+        """The sparse power forms ``G``, ``T`` and the gauge ``l_n``, ``l_t``.
+
+        Each permeability law read at ``omega`` (`SectionReduction.forms`).
+        """
+        return _combine_forms(self, omega, 1)
+
+    def form_slopes(
+        self, omega: complex
+    ) -> tuple[Any, Any, np.ndarray, np.ndarray] | None:
+        r"""The :math:`\omega`-derivatives of `forms` (`SectionReduction.form_slopes`)."""
+        return _combine_forms(self, omega, 2)
 
     def coords(self, y: np.ndarray, gamma: complex) -> np.ndarray:
         """The field ``(y_t / gamma, y_n)`` of a pencil vector."""
@@ -1291,21 +1380,19 @@ class FullReduction:
 
     def power(self, z: np.ndarray, gamma: complex, omega: complex) -> complex:
         """Complex power through the port, W (`SectionReduction.power`)."""
+        g, t, _, _ = self.forms(omega)
         return (
             0.5
             * self.space.section.scale
             * 1j
             / (np.conj(omega) * scipy.constants.mu_0)
-            * (
-                z @ (self._g @ z.conj())
-                + gamma.conjugate() * (z @ (self._t @ z.conj()))
-            )
+            * (z @ (g @ z.conj()) + gamma.conjugate() * (z @ (t @ z.conj())))
         )
 
-    def gauge(self, z: np.ndarray, gamma: complex, omega: float) -> complex:
+    def gauge(self, z: np.ndarray, gamma: complex, omega: complex) -> complex:
         """Phase reference (`PortModeSpace.gauge`)."""
-        del omega
-        return -1j * (self._ln @ z + gamma * (self._lt @ z))
+        _, _, ln, lt = self.forms(omega)
+        return -1j * (ln @ z + gamma * (lt @ z))
 
 
 def _build_mesh(section: PortSection) -> ngs.Mesh:

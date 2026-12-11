@@ -100,6 +100,9 @@ class FormPair:
         weight: The complex weight.
         tag: A label of where the pair came from (``"robin"`` for the Robin
             term), which a report of the node cotangent keeps apart.
+        omega: The angular frequency (rad/s) of the :math:`\nu` the form read,
+            ``None`` for the stored :math:`\nu` (a section without a
+            permeability law).
     """
 
     form: str
@@ -107,6 +110,7 @@ class FormPair:
     right: np.ndarray
     weight: complex
     tag: str = ""
+    omega: float | complex | None = None
 
 
 @dataclasses.dataclass(eq=False)

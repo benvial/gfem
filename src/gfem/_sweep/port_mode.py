@@ -107,7 +107,6 @@ from gfem._port_section import (
     outer_sides,
     port_geometry,
     port_section,
-    refuse_mu_laws,
 )
 from gfem._sweep import port_mode_pass
 from gfem._sweep.port_paths import (
@@ -584,7 +583,6 @@ class PortModeRule:
         if stretch is not None:
             stretch.warn_thin()
         section = port_section(model, lead, stretch, self.problem.bend)
-        refuse_mu_laws(section)
         if isinstance(section, PortSection) and section.bend is not None:
             self._warn_unabsorbed(section)
         with task_manager(self.options.threads, self.comm):
@@ -918,7 +916,6 @@ class PortModeRule:
         lead = lead_port(self._ports)
         stretch = _pml.stretch(concrete, self.problem.frequency)
         section = port_section(concrete, lead, stretch, bend)
-        refuse_mu_laws(section)
         space = mode_space(section, self.options.order, self.problem.polarization)
         assert isinstance(space, PortModeSpace)  # noqa: S101 - a planar port
         return space
