@@ -34,6 +34,11 @@ builds for Python 3.12, 3.13 and 3.14. The conda package has gfem's core depende
 only, not the optional extras. Install their packages separately: `gmsh`, `rich` (for
 `log`) and `mkl` are on conda-forge, and the CUDA extras (`cuda12`, `cuda13`) come from pip.
 
+For a solve across MPI ranks ({doc}`recipes/distributed-solve`), Linux x86_64 also has
+NGSolve and Netgen built with Open MPI. Install them with mpi4py and conda-forge's Open MPI:
+
+{{ install_conda_mpi }}
+
 The channel is temporary. It stays until netgen, ngsolve and gfem are available from
 conda-forge. Then the instructions will use `-c conda-forge` alone, and you should
 remove the prefix.dev channel from your environments and config.
