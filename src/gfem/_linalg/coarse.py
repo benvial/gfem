@@ -1,5 +1,8 @@
 """BDDC's coarse problem across ranks on PETSc MUMPS.
 
+The p-multigrid's direct level under ranks (`gfem._linalg.pmg_ranks`) takes the same
+factorization, labelled as its own.
+
 On rank 0 the coarse factorization holds about a third of a mesh's DOFs in one
 process and every rank waits for its apply. NGSolve lets a registered ``coarsetype``
 take its place, so with the MPI PETSc stack `CoarseMumps` factors the wirebasket
@@ -164,6 +167,9 @@ SCOTCH_WORKSPACE = 120
 
 #: Says what the stack kind leaves to the user, and each set-up's choice.
 _LOGGER = logging.getLogger("gfem.solver")
+
+#: What `CoarseMumps` factors, as the logs and its factorization error name it.
+LABEL = "BDDC's coarse problem"
 #: The kinds of PETSc stack `stack_kind` tells apart: with ParMETIS (`PARMETIS`),
 #: with the cap gfem's build script puts on PT-Scotch's parallel ordering, or
 #: neither.
@@ -614,14 +620,19 @@ class CoarseMumps(ngs.BaseMatrix):
         comm: Any,
         *,
         symmetric: bool,
+        label: str = LABEL,
     ) -> None:
         """Hold what NGSolve gives; nothing is read from it yet.
 
         ``symmetric``: the operator has :math:`A^T = A`, so MUMPS factors it by
-        :math:`L D L^T` on a matrix flagged symmetric; LU otherwise.
+        :math:`L D L^T` on a matrix flagged symmetric; LU otherwise. ``label``
+        names the factored problem in the logs and the factorization error: BDDC's
+        coarse problem, or the p-multigrid's direct level, which this class also
+        factors (`gfem._linalg.pmg_ranks`).
         """
         super().__init__()
         self.symmetric = symmetric
+        self.label = label
         self._source = matrix
         self._freedofs = freedofs
         self._comm = comm
@@ -683,8 +694,8 @@ class CoarseMumps(ngs.BaseMatrix):
             if kind == STOCK:
                 say_stock(ranks, capped_ranks(total, nodes))
             _LOGGER.info(
-                "BDDC's coarse problem: %s on %d of %d ranks, %d DOFs, on a %s "
-                "PETSc stack",
+                "%s: %s on %d of %d ranks, %d DOFs, on a %s PETSc stack",
+                self.label,
                 self._ordering,
                 ranks,
                 comm.size,
@@ -761,7 +772,7 @@ class CoarseMumps(ngs.BaseMatrix):
             if failure not in retried or attempt == MUMPS_RETRIES:
                 infog = failure if self._readable else "unread behind PCTELESCOPE"
                 raise _mpi.AgreedError(
-                    "The factorization of BDDC's coarse problem failed (MUMPS "
+                    f"The factorization of {self.label} failed (MUMPS "
                     f"INFOG(1)={infog}): the "
                     "operator is singular at this frequency, or MUMPS needs more "
                     f"workspace than ICNTL(14) {kept.workspace} gives."

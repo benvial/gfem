@@ -37,17 +37,13 @@ def _one_of(value: object, name: str, choices: tuple[str, ...]) -> None:
 
 
 def _pmg_order(order: int) -> None:
-    """Raise `ValueError` unless ``order`` is one the p-multigrid solves: 2 or 3."""
-    if order == 1:
+    """Raise `ValueError` unless ``order`` is one the p-multigrid solves: 1 to 4."""
+    if order > 4:
         raise ValueError(
-            "linear_solver='pmg_gmres' needs order 2 or 3, got order 1: at order 1 "
-            "its direct level is the whole system. Use linear_solver='direct'."
-        )
-    if order >= 4:
-        raise ValueError(
-            f"linear_solver='pmg_gmres' needs order 2 or 3, got order {order}: its "
-            "vertex-star blocks above order 3 are not verified in this version of "
-            "gfem. Use linear_solver='direct' or 'bddc_gmres'."
+            f"linear_solver='pmg_gmres' needs an order from 1 to 4, got order {order}: "
+            "above order 4 its vertex-star factors take as much memory per unknown "
+            "as the direct solver's factorization, and their setup is slower. Use "
+            "linear_solver='direct' or 'bddc_gmres'."
         )
 
 
@@ -268,11 +264,13 @@ class SolverOptions:
             factorization (estimated at about 48 KiB per unknown, per
             frequency worker, twice that with a Bloch wave vector) fits in
             half the memory the process may use; else ``"pmg_gmres"`` for a
-            3D model at order 2 or 3 with no Bloch wave vector, periodic
-            pair, Floquet port or ``gauge="tree_cotree"``, when its estimate
-            (about 8 KiB per unknown at order 2, 16 KiB at order 3, plus
-            48 KiB per higher-order unknown on its direct set, per frequency
-            worker) fits in all of that memory; else ``"bddc_gmres"``, or
+            3D model at order 2 to 4 (periodic pairs, Bloch wave vectors and
+            Floquet ports included), when its estimate (about 8 KiB per
+            unknown at order 2, 16 KiB at order 3, 32 KiB at order 4, plus 48 KiB per
+            higher-order unknown on its direct set, per frequency worker; 1.5
+            and 2 times those with a Bloch wave vector; twice the per-unknown
+            part where the solve is gauged, see ``gauge``) fits in all of that
+            memory; else ``"bddc_gmres"``, or
             ``"direct"`` with a perfectly matched layer; ``"bddc_gmres"`` for
             electrostatic; ``"direct"`` for eigenmode and for every problem
             type on a GPU (``device``); ``"bddc_gmres"`` for a driven problem
@@ -291,9 +289,16 @@ class SolverOptions:
             model grows in wavelengths, where ``"bddc_gmres"``'s grow with
             the size. At order 2 it needs about a quarter of the direct
             solver's memory, and it is faster than the direct solver from a
-            few million unknowns on. It solves driven problems at order 2 or
-            3 on one process; a Bloch wave vector, periodic pairs, Floquet
-            ports, a GPU and MPI ranks raise. See the "Solve a driven model
+            few million unknowns on. It solves driven problems at orders 1 to 4,
+            periodic, Bloch and Floquet ones included on one process, and
+            across MPI ranks when named, one periodic pair and a Bloch wave
+            vector included (``"auto"`` keeps ``"bddc_gmres"`` there); a GPU
+            raises, and so
+            do orders 5 to 12. At order 1 it
+            is the direct level alone (the direct solver and a few GMRES
+            steps), which ``"auto"`` never picks. Its iterations follow the
+            mesh's cells per wavelength in the material, not the order: refine
+            the mesh, not the order, when they climb. See the "Solve a driven model
             too large for the direct solver" recipe.
             Pick ``"direct"`` explicitly to lift ``"auto"``'s memory guard.
             Pick ``"petsc"`` to use an
@@ -445,7 +450,8 @@ class SolverOptions:
             across MPI ranks, where ``"arpack"`` raises
             `gfem.DistributedUnsupportedError`. gfem refines and
             differentiates the modes the same way after either. Driven and
-            electrostatic solves ignore it. SLEPc this Python cannot use
+            electrostatic solves ignore it; a `gfem.MechanicalEigenmode` solve
+            is ARPACK only and refuses ``"slepc"``. SLEPc this Python cannot use
             raises `gfem.SolverUnavailableError` when the solve starts.
         petsc_options: PETSc and SLEPc option names, without the leading
             ``-`` (``-ksp_type`` raises), and their values, read by
@@ -489,7 +495,8 @@ class SolverOptions:
             vanishes and the system degenerates as
             :math:`k_0 h_{\min} \to 0`. ``"auto"`` (the default) solves
             through the tree-cotree gauge wherever it applies: the linear
-            solver resolves to ``"direct"``, ``device="cpu"``, one process,
+            solver resolves to ``"direct"`` or ``"pmg_gmres"``,
+            ``device="cpu"``, one process,
             and the model has no `gfem.Periodic` pair, Bloch wave vector or
             `gfem.FloquetPort`, and :math:`k_0 h_{\min}` is below the cutoff
             :math:`(k_0 h_{\min})_c = \sqrt{10^{-16}/\mathrm{gauge\_tolerance}}`
@@ -506,8 +513,15 @@ class SolverOptions:
             frequency and raises
             `ValueError` when the solve starts wherever it does not apply
             (`gfem.DistributedUnsupportedError` across MPI ranks), including
-            an ``"auto"`` linear solver that chose an iterative solver; the
-            message names every reason.
+            an ``"auto"`` linear solver that chose ``"bddc_gmres"``; the
+            message names every reason. A gauged ``"pmg_gmres"`` solve builds
+            its p-multigrid on the gauge space and stops GMRES in the field's
+            norm, keeping S, the field and gradients within a few times
+            ``tolerance`` of the gauged direct solve at any
+            :math:`k_0 h_{\min}`; it holds about twice the memory of an
+            ungauged one, which ``linear_solver="auto"`` weighs (``"auto"``
+            runs the p-multigrid ungauged where only that fits, and logs it;
+            ``"tree_cotree"`` raises with the numbers).
             ``"none"`` solves ungauged. The gauge writes the field as
             :math:`x = T y`, :math:`T` square and nonsingular: node potentials
             along a spanning tree, one floating potential per conductor other

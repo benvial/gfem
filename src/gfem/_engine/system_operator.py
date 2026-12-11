@@ -180,9 +180,13 @@ def _in_the_operator(base: KrylovHandle, term: LowRankTerm) -> bool:
     matvec instead, with the preconditioner of ``A``, and solves the excitation
     columns only. A term with an infinite or row-scaled shift (a Floquet order
     near grazing) stays in the capacitance, where a huge shift is exact, not in
-    GMRES's operator.
+    GMRES's operator; so does a row-scaled one on a base other than the
+    p-multigrid's, which stays stable down to a relative distance of
+    $10^{-14}$ from grazing with the Floquet term inside its operator.
     """
-    return base.takes_update and term.infinite is None and not term.row_scaled
+    if not base.takes_update or term.infinite is not None:
+        return False
+    return base.kind == "pmg_gmres" or not term.row_scaled
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -318,8 +322,8 @@ class SystemOperator:
                 system's adjoint solves refactorize one base from the plan
                 pool where they can (`_adjoint_system`).
             gauge: The tree-cotree gauge basis of ``operator``'s space, to
-                solve through it: a serial CPU direct solve of a
-                complex symmetric operator, decided by the driven rule;
+                solve through it: a serial CPU direct or ``pmg_gmres`` solve of
+                a complex symmetric operator, decided by the driven rule;
                 ``None`` solves ungauged.
         """
         if surfaces:
@@ -368,7 +372,10 @@ class SystemOperator:
         if self._gauge is None:
             return pieces
         kinds = [piece.kind for piece in operator.pieces]
-        return GaugedPieces(pieces, self._gauge, kinds)
+        # only the refinement step after a direct solve reads the V pieces
+        return GaugedPieces(
+            pieces, self._gauge, kinds, keep_pieces=linear.kind == "direct"
+        )
 
     def sweep(
         self,
@@ -691,7 +698,12 @@ class SystemOperator:
                 self._gauge,
                 pieces.scaling(self._weights(omega)),
                 ndof=self.operator.space.ndof,
-                residual=functools.partial(pieces.residual, self._weights(omega)),
+                # GMRES converged in the field norm: no step after it
+                residual=(
+                    functools.partial(pieces.residual, self._weights(omega))
+                    if self._linear.kind == "direct"
+                    else None
+                ),
                 borrow=borrow,
             )
         if not self.corrected:

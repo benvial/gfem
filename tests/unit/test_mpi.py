@@ -812,6 +812,23 @@ def test_one_periodic_pair_passes_for_a_driven_solve_plain_or_bloch(tmp_path):
     assert _mpi.refuse(cell, angle, options) is None
 
 
+def test_pmg_on_one_periodic_pair_passes_for_a_driven_solve(tmp_path):
+    cell = mpi_cases._cell(tmp_path)  # one pair
+    options = gfem.SolverOptions(linear_solver="pmg_gmres")
+    assert _mpi.refuse(cell, gfem.Driven(5e9), options) is None
+    bloch = gfem.Driven(5e9, wave_vector=periodic_cases.C1_K)
+    assert _mpi.refuse(cell, bloch, options) is None
+
+
+def test_pmg_on_floquet_ports_keeps_the_floquet_refusal(tmp_path):
+    # no solver runs a Floquet port across ranks, pmg_gmres included
+    model, problem, _ = mpi_cases.refused("floquet_port", tmp_path)
+    options = gfem.SolverOptions(linear_solver="pmg_gmres")
+    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
+        _mpi.refuse(model, problem, options)
+    assert caught.value.feature == "floquet_port"
+
+
 def test_one_periodic_pair_passes_for_a_plain_eigenmode_solve(tmp_path):
     cell = mpi_cases._cell(tmp_path)  # one pair
     options = gfem.SolverOptions(linear_solver="direct")
@@ -842,7 +859,6 @@ SHARED_REFUSALS = {
     "device": gfem.SolverOptions(linear_solver="direct", device="cuda"),
     "bddc_order_1": gfem.SolverOptions(order=1, linear_solver="bddc_gmres"),
     "bddc_order_1_auto": gfem.SolverOptions(order=1),
-    "pmg_gmres": gfem.SolverOptions(linear_solver="pmg_gmres"),
     "petsc_preconditioner": gfem.SolverOptions(
         linear_solver="petsc", petsc_options={"pc_type": "ilu"}
     ),

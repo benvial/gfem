@@ -33,14 +33,18 @@ them.
 from __future__ import annotations
 
 import threading
+import types
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 import ngsolve as ngs
 import numpy as np
+import scipy.sparse as sp_
 
 from gfem._engine.gauge import CURL_KINDS
-from gfem._linalg.base import csr_bytes, host_bytes
+from gfem._engine.runtime import serial_spaces
+from gfem._linalg.base import csr_bytes, free_mask, host_bytes
+from gfem._linalg.gmres import StopNorm
 from gfem._linalg.pieces import (
     AssembledPieces,
     Pieces,
@@ -52,10 +56,10 @@ if TYPE_CHECKING:
     import scipy.sparse as sp
 
     from gfem._engine.gauge import GaugeBasis
-    from gfem._linalg import Handle, Symmetry
+    from gfem._linalg import Handle, Operator, Symmetry
     from gfem._linalg.layout import DofLayout
 
-__all__ = ["GaugedHandle", "GaugedPieces"]
+__all__ = ["GaugedForm", "GaugedHandle", "GaugedPieces"]
 
 
 class GaugedPieces:
@@ -73,13 +77,24 @@ class GaugedPieces:
     prepared on one design sums the next one's values in place.
     """
 
-    def __init__(self, pieces: Pieces, basis: GaugeBasis, kinds: Sequence[str]) -> None:
+    def __init__(
+        self,
+        pieces: Pieces,
+        basis: GaugeBasis,
+        kinds: Sequence[str],
+        *,
+        keep_pieces: bool = True,
+    ) -> None:
         """Wrap ``pieces`` (on the driven space) under the gauge ``basis``.
 
         ``kinds`` holds each piece's kind (`gfem._engine.terms.Piece.kind`):
-        a curl piece is formed on the cotree block only.
+        a curl piece is formed on the cotree block only. ``keep_pieces=False``
+        drops the wrapped pieces once the gauged ones are formed: only the
+        refinement step after a direct solve (`residual`) reads them, and a
+        Krylov solve has none.
         """
         self._inner = pieces
+        self._keep_pieces = keep_pieces
         self._basis = basis
         self._kinds = tuple(kinds)
         # (values, positions in the template) per piece, and the diagonals
@@ -95,6 +110,10 @@ class GaugedPieces:
     def basis(self) -> GaugeBasis:
         """The gauge basis :math:`T`."""
         return self._basis
+
+    def krylov_form(self, operator: Operator) -> GaugedForm:
+        """The form a Krylov handle solves for ``operator`` (see `GaugedForm`)."""
+        return GaugedForm(operator)
 
     @property
     def pattern(self) -> ngs.BaseMatrix:
@@ -308,6 +327,182 @@ class GaugedPieces:
         self._rows = np.repeat(np.arange(len(indptr) - 1), np.diff(indptr))
         self._parts, self._diagonals = parts, diagonals
         self._generation = object()
+        if not self._keep_pieces:
+            # a later use assembles them again; nothing reads them before
+            self._inner.free()
+
+
+class GaugedForm:
+    r"""The gauged piece sum as the form a Krylov handle assembles.
+
+    A stand-in for the `ngs.BilinearForm` of an `Operator` whose piece sum is
+    gauged: ``mat`` is the scaled gauged sum
+    :math:`D (\sum_k \theta_k \hat A_k) D` on :math:`Y`, filled by `Assemble`
+    (a new matrix of the gauge template the first time, the same one summed
+    again after). ``space`` is the part of the driven space a Krylov handle
+    reads: complexness, the gauge space's size and the mesh. `multigrid` gives
+    the p-multigrid its level structure on :math:`Y`; `stop_norm` the norm a
+    GMRES stop reads.
+    """
+
+    def __init__(self, operator: Operator) -> None:
+        """Hold the gauged piece sum of ``operator`` and its driven space."""
+        piece_sum = operator.piece_sum
+        if piece_sum is None or not isinstance(piece_sum.pieces, GaugedPieces):
+            raise TypeError("A gauged form needs a gauged piece sum.")
+        self.piece_sum = piece_sum
+        self.driven = operator.form.space
+        self.basis = piece_sum.pieces.basis
+        self.mat: ngs.BaseMatrix | None = None
+        self.space = types.SimpleNamespace(
+            is_complex=bool(self.driven.is_complex),
+            ndof=self.basis.ndof_y,
+            mesh=self.driven.mesh,
+        )
+        #: No integrators: the matrix is summed, never assembled from integrals.
+        self.integrators: list = []
+
+    def Assemble(self) -> None:  # noqa: N802 - NGSolve's name
+        """Fill ``mat`` with the scaled gauged sum at the form's weights."""
+        if self.mat is None:
+            self.mat = self.piece_sum.pieces.matrix(self.piece_sum.weights)
+        else:
+            self.piece_sum.sum_into(self.mat)
+
+    def stop_norm(self) -> StopNorm:
+        r"""The field norm :math:`\|T (d \circ r)\|` of a Krylov vector of ``mat``."""
+        stop = self.piece_sum.stop_norm
+        if stop is None:  # pragma: no cover - a gauged sum always has one
+            raise RuntimeError("A gauged piece sum has a stop norm.")
+        T, d = stop
+        return StopNorm(T, np.asarray(d), np.asarray(self.basis.y_dofs))
+
+    def multigrid(self, cells, *, symmetric: bool):
+        r"""The p-multigrid's level structure on the gauge space :math:`Y`.
+
+        Returns ``(direct, blocks, twin, free)``: the direct set (a
+        `gfem._linalg.pmg.DirectSet` of :math:`Y`), the smoother's blocks, the
+        symmetric-storage copy of ``mat`` (``None`` where ``symmetric`` is
+        false) and the free-DOF mask of :math:`Y`.
+
+        - Direct set: the Whitney DOFs of the base space (its edges), the
+          vertex potentials, the floating potentials, and the closures of the
+          marked cells (PML and poor ones, `gfem._linalg.pmg.direct_cells`)
+          on both the base and the H1 space. The cotree DOFs above lowest
+          order stay with the smoother.
+        - Blocks: the union of the base space's vertex star and the H1
+          space's of each vertex, on the free DOFs of :math:`Y`.
+        - Without a smoother (the direct set is every free DOF) there are no
+          blocks and no twin.
+        - Twin: a symmetric form on :math:`Y`'s element graph, which holds the
+          gauged pattern, with the values of ``mat``. Python builds no
+          symmetric-storage matrix on an exact pattern.
+
+        Args:
+            cells: The solve domain's cells (`gfem._linalg.pmg.Cells`).
+            symmetric: Whether the smoother takes a symmetric copy.
+        """
+        from gfem._linalg import pmg
+
+        self.Assemble()
+        matrix = self.mat
+        basis = self.basis
+        base = self.driven.GetBaseSpace()  # ty: ignore[unresolved-attribute]
+        _, h1 = base.CreateGradient()
+        n_base, n_h1, n_y = base.ndof, h1.ndof, basis.ndof_y
+        mesh = base.mesh
+        free = free_mask(basis.free, n_y)
+        marked, poor = pmg.direct_cells(cells.nodes, cells.tets, cells.pml)
+        layer = (
+            np.zeros(len(cells.tets), bool)
+            if cells.pml is None
+            else np.asarray(cells.pml, bool)
+        )
+        elements = np.asarray(cells.elements)
+        direct = np.zeros(n_y, bool)
+        # the Whitney DOFs come first in the base space, one per edge
+        direct[: mesh.nedge] = True
+        direct[n_base : n_base + mesh.nv] = True
+        direct[n_base + n_h1 :] = True
+        direct[:n_base] |= pmg._closure(base, elements[marked])  # noqa: SLF001
+        direct[n_base : n_base + n_h1] |= pmg._closure(h1, elements[marked])  # noqa: SLF001
+        on_layer = np.zeros(n_y, bool)
+        on_layer[:n_base] = pmg._closure(base, elements[layer])  # noqa: SLF001
+        on_layer[n_base : n_base + n_h1] = pmg._closure(h1, elements[layer])  # noqa: SLF001
+        direct &= free
+        stars = [
+            np.fromiter(s, np.int64)
+            for s in base.CreateSmoothingBlocks(blocktype="vertexpatch")
+        ]
+        h1_stars = [
+            np.fromiter(s, np.int64)
+            for s in h1.CreateSmoothingBlocks(blocktype="vertexpatch")
+        ]
+        if len(stars) != len(h1_stars):  # pragma: no cover - one block per vertex
+            raise RuntimeError("The base and H1 spaces have different vertex stars.")
+        whole = int(direct.sum()) == int(free.sum())
+        blocks = []
+        for a, b in zip(stars, h1_stars, strict=True):
+            if whole:
+                break
+            dofs = np.unique(np.concatenate([a, n_base + b]))
+            dofs = dofs[free[dofs]]
+            if len(dofs):
+                blocks.append(dofs.tolist())
+        twin = self._twin(base, h1, matrix) if symmetric and not whole else None
+        layer_free = int((on_layer & free).sum())
+        dset = pmg.DirectSet(ngs.BitArray(direct.tolist()), layer_free, poor)
+        return dset, blocks, twin, free
+
+    def _twin(self, base, h1, matrix) -> types.SimpleNamespace:
+        """The symmetric-storage copy of ``matrix`` on the element graph of Y."""
+        basis = self.basis
+        n_y = basis.ndof_y
+        mesh = base.mesh
+        with serial_spaces():
+            numbers = [
+                ngs.NumberSpace(mesh, complex=True) for _ in range(basis.floating)
+            ]
+            y_space = ngs.FESpace([base, h1, *numbers])
+        u, v = y_space.TnT()
+        twin = ngs.BilinearForm(y_space, symmetric=True, symmetric_storage=True)
+        twin += u[0] * v[0] * ngs.dx
+        twin.Assemble()
+        _, cols, rows = twin.mat.CSR()
+        cols, rows = np.asarray(cols), np.asarray(rows, dtype=np.int64)
+        row_of = np.repeat(np.arange(n_y), np.diff(rows))
+        values, a_cols, a_rows = matrix.CSR()
+        values = np.asarray(values)
+        a_cols, a_rows = np.asarray(a_cols), np.asarray(a_rows, dtype=np.int64)
+        filled = _lookup(a_rows, a_cols, values, n_y, rows=row_of, cols=cols)
+        twin.mat.AsVector().FV().NumPy()[:] = filled
+        # the gauged pattern lies in that graph: every stored lower entry was found
+        lower = sp_.tril(sp_.csr_matrix((values, a_cols, a_rows), shape=(n_y, n_y)))
+        missed = abs(lower.data).sum() - abs(filled).sum()
+        if abs(missed) > 1e-12 * abs(lower.data).sum():  # pragma: no cover
+            raise RuntimeError("The gauged pattern leaves the element graph of Y.")
+        return types.SimpleNamespace(mat=twin.mat)
+
+
+def _lookup(
+    indptr: np.ndarray,
+    indices: np.ndarray,
+    values: np.ndarray,
+    n: int,
+    *,
+    rows: np.ndarray,
+    cols: np.ndarray,
+) -> np.ndarray:
+    """The entries ``(rows, cols)`` of a CSR matrix, 0 where it stores none."""
+    keys = np.repeat(np.arange(n, dtype=np.int64), np.diff(indptr)) * n + indices
+    order = np.argsort(keys)
+    keys = keys[order]
+    wanted = rows.astype(np.int64) * n + cols
+    at = np.minimum(np.searchsorted(keys, wanted), len(keys) - 1)
+    hit = keys[at] == wanted
+    out = np.zeros(len(wanted), complex)
+    out[hit] = values[order[at[hit]]]
+    return out
 
 
 class GaugedHandle:

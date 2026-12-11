@@ -41,7 +41,9 @@ jobs:
     # Pinned, not ubuntu-latest: a new image brings a new GCC, and so a new
     # wheelhouse.
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # the whole unit tier runs in one process here: about 2 h on a hosted
+    # runner, so 120 minutes left no margin as the tier grows
+    timeout-minutes: 180
     steps:
     - uses: actions/checkout@v6
     - uses: astral-sh/setup-uv@v6

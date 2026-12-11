@@ -172,13 +172,22 @@ def body(meshes):
         (gfem.SolverOptions(linear_solver="bddc_gmres"), "bddc_gmres"),
         (gfem.SolverOptions(linear_solver="pmg_gmres"), "pmg_gmres"),
         (gfem.SolverOptions(device="cuda"), "device='cuda'"),
-        (gfem.SolverOptions(linear_solver="petsc"), "no PETSc path"),
+        (gfem.SolverOptions(eigen_solver="slepc"), "ARPACK only"),
     ],
 )
 def test_the_numerics_a_body_does_not_have_refuse_by_name(body, options, match):
     problem = gfem.MechanicalEigenmode(3.2e9, clamped=mc.ROLLERS)
     with pytest.raises(NotImplementedError, match=match):
         gfem.solve(body, problem, options=options)
+
+
+def test_a_krylov_petsc_solve_of_a_body_is_refused(body):
+    krylov = gfem.SolverOptions(
+        linear_solver="petsc", petsc_options={"ksp_type": "gmres"}
+    )
+    problem = gfem.MechanicalEigenmode(3.2e9, clamped=mc.ROLLERS)
+    with pytest.raises(ValueError, match="exact factorizations only"):
+        gfem.solve(body, problem, options=krylov)
 
 
 def test_a_body_refuses_a_communicator_in_its_rule(body):

@@ -145,16 +145,17 @@ feature also runs in 2D.
 | Option | Pick it for | Problems | Gradients | Page |
 |---|---|---|---|---|
 | `linear_solver="direct"` | A factorization that fits in memory; optimization loops | All | Yes | {doc}`recipes/s-parameter-gradient` |
-| `linear_solver="pmg_gmres"` | Driven models several wavelengths across | Driven, order 2-3, one CPU process, not periodic | Yes | {doc}`recipes/large-driven-model` |
+| `linear_solver="pmg_gmres"` | Driven models several wavelengths across | Driven, order 1-4, CPU; periodic, Bloch and Floquet models included, and the tree-cotree gauge on the other models, on one process; across MPI ranks, the models a distributed solve takes, one periodic pair and a Bloch wave vector included | Yes | {doc}`recipes/large-driven-model` |
 | `linear_solver="bddc_gmres"` | MPI ranks, periodic and Bloch models, electrostatics | Driven, electrostatic, thermal; no PML | Matrix | {doc}`recipes/distributed-solve` |
-| `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal | n/a | {doc}`recipes/petsc-slepc` |
+| `linear_solver="petsc"`, `eigen_solver="slepc"` | MUMPS, your own PETSc or SLEPc settings | Driven, eigenmode, thermal, mechanical eigenmode, piezoelectric (MUMPS only) | n/a | {doc}`recipes/petsc-slepc` |
 | `device="cuda"` | One NVIDIA GPU, experimental | Driven, direct | n/a | {doc}`recipes/gpu-direct-solver` |
 | Several MPI ranks | Uniform driven sweeps, electrostatic and eigenmode solves, one-axis periodic cells, and the measurements of their fields | Others raise {py:obj}`gfem.DistributedUnsupportedError` | Except mode fields and the electro-optic shift by nodes | {doc}`recipes/distributed-solve` |
 
 `"auto"` picks the direct solver while its factorization fits in half the
 memory, then `"pmg_gmres"`, then `"bddc_gmres"`. Thermal and DC conduction
 problems solve on `"direct"` and accept `"bddc_gmres"` and `"petsc"`; the GPU
-solver and several ranks raise there. Install the `mkl` extra for the fastest
+solver and several ranks raise there. Mechanical eigenmode and piezoelectric
+problems accept `"direct"` and `"petsc"` (MUMPS factorizations only). Install the `mkl` extra for the fastest
 factorization. How large a model each solver has finished is in
 {doc}`project/scaling`.
 
@@ -190,8 +191,8 @@ returning a wrong value:
 | **Low frequency** | Below $k_0 h_\mathrm{min} = 10^{-6}$, ungauged solves lose digits and warn; for capacitance, solve {py:obj}`gfem.Electrostatic` | {py:obj}`gfem.Driven` |
 | **Gyrotropic materials** | Non-symmetric tensors, such as magnetized ferrite, raise `ValueError` | {doc}`recipes/anisotropic-materials` |
 | **Anisotropic materials** | At wave ports, a principal axis must lie along the port normal; second-order absorbing boundaries raise next to them | {doc}`recipes/anisotropic-materials` |
-| **Periodic models** | Bloch needs the direct solver (eigenmode) or direct or BDDC (driven); no adaptive sweep; band diagram eager, one process | {doc}`recipes/periodic-cell` |
-| **Floquet ports** | Uniform driven sweep, direct or BDDC; a homogeneous passive half-space medium, isotropic or transverse-isotropic about the face normal, behind layers of isotropic ones or not; an absorbing one is read, never excited (a kept order, `allow_evanescent`, is the exception). `Eigenmode` reads a homogeneous lossless isotropic half-space, one process, without wave ports; under a wave vector it needs the direct solver. Differentiable: the wave vector and angle, the stack's plane heights, an isotropic medium's `eps_r` and `mu_r` as a uniform field and, where it loses at every frequency, its `tan_delta`, `conductivity` and complex values, and S in `offset`, not the frequency. Not differentiable: a transverse-isotropic medium's principal values, a permittivity law's parameters, the layers' values. Kept ports (`allow_evanescent`): offset 0, no layered exterior; power outputs mask their evanescent rows and refuse an absorbing face; `effective_medium`, `cell_response`, `angle_sweep` and the emissivity refuse them | {doc}`recipes/floquet-ports` |
+| **Periodic models** | Bloch needs the direct solver (eigenmode) or direct, BDDC or p-multigrid (driven); no adaptive sweep; band diagram eager, one process | {doc}`recipes/periodic-cell` |
+| **Floquet ports** | Uniform driven sweep, direct, BDDC or p-multigrid; a homogeneous passive half-space medium, isotropic or transverse-isotropic about the face normal, behind layers of isotropic ones or not; an absorbing one is read, never excited (a kept order, `allow_evanescent`, is the exception). `Eigenmode` reads a homogeneous lossless isotropic half-space, one process, without wave ports; under a wave vector it needs the direct solver. Differentiable: the wave vector and angle, the stack's plane heights, an isotropic medium's `eps_r` and `mu_r` as a uniform field and, where it loses at every frequency, its `tan_delta`, `conductivity` and complex values, and S in `offset`, not the frequency. Not differentiable: a transverse-isotropic medium's principal values, a permittivity law's parameters, the layers' values. Kept ports (`allow_evanescent`): offset 0, no layered exterior; power outputs mask their evanescent rows and refuse an absorbing face; `effective_medium`, `cell_response`, `angle_sweep` and the emissivity refuse them | {doc}`recipes/floquet-ports` |
 | **Periodic surfaces** | No gradient in `angle_sweep`'s angles; power balance needs a port per propagating order; `effective_medium` and `cell_response` refuse an absorbing, layered (`cell_response` reads lossless layers) or transverse-isotropic half-space medium, `angle_sweep` a transverse-isotropic one; aperture fields at normal incidence | {doc}`recipes/diffraction-efficiency` |
 | **Perfectly matched layers** | Box shells only, over any background; driven field error estimates only; refuses `"bddc_gmres"` | {doc}`recipes/perfectly-matched-layer` |
 | **Curved meshes** | 3D, second order, one process. On curved elements, wave ports, lumped ports, Floquet ports, periodic pairs, perfectly matched layers, sheet frames, point reads, incident fields, multipoles, current moments, cross sections, beam coupling, heat inputs, far field and interface participation raise {py:obj}`gfem.CurvedMeshUnsupportedError`, and differentiate along motions that keep their elements straight; optical force raises on any curved mesh | {doc}`recipes/prepare-a-mesh` |
@@ -213,8 +214,8 @@ returning a wrong value:
 | **Thermal problems** | Isotropic properties; temperature laws on thermal and electrical conductivity in steady and electro-thermal solves, direct solver; no radiation or contact resistance; thermo-optic shift is first order | {doc}`recipes/heater-temperature` |
 | **Electro-optic shift** | DC, first order in the field; no 2D model | {doc}`recipes/electro-optic-phase` |
 | **Drift-diffusion problems** | Boltzmann statistics (doping up to $10^{19}\,\mathrm{cm^{-3}}$), 300 K, cross-sections only, direct solver, one process; intrinsic $f_{RC}$ only, no traveling-wave drive; no shape gradients | {doc}`recipes/depletion-phase-shifter` |
-| **Piezoelectric problems** | 2D sections, one process, direct solver; no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
-| **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver; `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
+| **Piezoelectric problems** | 2D sections, one process, direct solver or exact PETSc (MUMPS); no PML; damping frames instead | {doc}`recipes/piezoelectric-admittance` |
+| **Mechanical eigenmodes** | 2D sections and 3D bodies; one process, direct solver or exact PETSc (MUMPS); `group_velocity` NaN in 3D and refused under `jax.grad` | {doc}`recipes/mechanical-modes` |
 | **Layer patterns** | Width and spacing only; a pre-check, not foundry sign-off; layer grids only | {doc}`recipes/fabricable-layout` |
 | **SAX circuits** | Answers inside its band; build outside `jax.jit`; no forward mode | {doc}`recipes/sax-circuit` |
 

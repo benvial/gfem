@@ -54,7 +54,9 @@ Backends:
 - ``"pmg_gmres"``: GMRES on one V-cycle of a two-level p-multigrid
   (`gfem._linalg.pmg`), to the same relative preconditioned residual as
   ``"bddc_gmres"``, with the same preconditioner reuse. Its direct level is
-  factored as ``"direct"`` factors; its smoother needs :math:`A^T = A`. It reads
+  factored as ``"direct"`` factors; its smoother is band :math:`LDL^T` where
+  :math:`A^T = A` and dense block inverses for a general operator (a Bloch
+  phase). It reads
   the solve domain's cells from ``Operator.cells``.
 - ``"cudss"``: the ``direct`` solver on a GPU (``device="cuda"`` or
   ``"cuda:N"``), NVIDIA cuDSS. The host holds all data; the factors stay on
@@ -71,7 +73,8 @@ Backends:
 Under ranks ``"direct"`` and ``"petsc"`` are both `gfem._linalg.petsc.RankPetscHandle`
 on the MPI PETSc stack, whose absence raises `gfem.SolverUnavailableError`.
 ``"bddc_gmres"`` needs no PETSc: with the MPI stack its coarse problem moves off rank
-0 (`gfem._linalg.coarse`).
+0 (`gfem._linalg.coarse`). ``"pmg_gmres"`` runs across ranks too
+(`gfem._linalg.pmg_ranks`), its direct level on the same two routes.
 
 `low_rank_update` wraps a handle of ``A`` into one of ``A + U C Vᵀ``
 (Woodbury, the update never assembled): wave ports' modal corrections.
@@ -147,25 +150,37 @@ DIRECT_BYTES_PER_UNKNOWN = 48 * 2**10
 #: Bytes per unknown of the p-multigrid by order, its direct set's
 #: higher-order DOFs aside: the operator and its symmetric copy, the
 #: vertex-star factors, the Whitney factor and the Krylov vectors, at or
-#: above every measured peak at order 2 (`pmg_estimate`).
-PMG_BYTES_PER_UNKNOWN = {2: 8 * 2**10, 3: 16 * 2**10}
+#: above every measured peak at orders 2 to 4 (`pmg_estimate`), $2^{p+1}$ KiB.
+#: Order 1 is absent: there the p-multigrid is the direct factorization plus
+#: Krylov vectors, and the looser memory bound it is held to would pick it
+#: where the direct solver does not fit at the same cost. Nothing above order 4:
+#: it is refused, its peak at or above the direct solver's. A gauged solve takes
+#: twice that: its measured peaks are 2.4-2.7 times the ungauged ones (11.4 and
+#: 21.6 KiB per unknown), which keeps the margin the ungauged constant has.
+PMG_BYTES_PER_UNKNOWN = {2: 8 * 2**10, 3: 16 * 2**10, 4: 32 * 2**10}
 
 
 class PmgInputs(NamedTuple):
     """What `auto_linear_solver` reads to weigh ``pmg_gmres``.
 
     Attributes:
-        order: The element order, 2 or 3.
+        order: The element order, 2 to 4.
         limit: The memory the process may use, in bytes: the p-multigrid
             pools no factor, so its estimate is held to all of it.
         count: Counts the direct set from the mesh
             (`gfem._linalg.pmg.direct_set_count`); called only where direct
             does not fit.
+        gauged: Whether the solve runs through the tree-cotree gauge, whose
+            p-multigrid takes twice the bytes per unknown.
+        may_ungauge: Whether a gauged solve that does not fit may run
+            ungauged where that fits (``gauge="auto"``).
     """
 
     order: int
     limit: int
     count: Callable[[], DirectSetCount]
+    gauged: bool = False
+    may_ungauge: bool = False
 
 
 class AutoChoice(NamedTuple):
@@ -178,6 +193,8 @@ class AutoChoice(NamedTuple):
         pmg_estimate: The p-multigrid's estimate, in bytes, where the rule
             weighed it; else ``None``.
         direct_set: The direct set's DOFs it counted; else ``None``.
+        ungauged: Whether ``"pmg_gmres"`` is chosen to run ungauged: only the
+            ungauged estimate fits (`PmgInputs.may_ungauge`).
     """
 
     kind: Kind
@@ -185,6 +202,7 @@ class AutoChoice(NamedTuple):
     estimate: int
     pmg_estimate: int | None = None
     direct_set: int | None = None
+    ungauged: bool = False
 
 
 def auto_linear_solver(
@@ -230,38 +248,67 @@ def auto_linear_solver(
     if pmg is not None:
         count = pmg.count()
         direct = count.direct
-        pmg_bytes = pmg_estimate(
-            unknowns,
-            direct=direct,
-            whitney=count.whitney,
-            order=pmg.order,
-            in_flight=in_flight,
-        )
+        sizes: dict[str, Any] = {
+            "unknowns": unknowns,
+            "direct": direct,
+            "whitney": count.whitney,
+            "order": pmg.order,
+            "in_flight": in_flight,
+            "general": general,
+        }
+        pmg_bytes = pmg_estimate(**sizes, gauged=pmg.gauged)
         below = pmg_bytes <= pmg.limit
         why += (
-            f"; p-multigrid est. {pmg_bytes / gib:.1f} GiB (direct set "
+            f"; {'gauged ' if pmg.gauged else ''}p-multigrid est. "
+            f"{pmg_bytes / gib:.1f} GiB (direct set "
             f"{100 * direct / max(unknowns, 1):.1f} %) {'<=' if below else '>'} "
             f"{pmg.limit / gib:.3g} GiB memory"
         )
         if below:
             return AutoChoice("pmg_gmres", why, estimate, pmg_bytes, direct)
+        if pmg.gauged and pmg.may_ungauge:
+            plain = pmg_estimate(**sizes)
+            if plain <= pmg.limit:
+                why += (
+                    "; the gauge's memory does not fit beside pmg_gmres, ungauged "
+                    f"p-multigrid est. {plain / gib:.1f} GiB <= "
+                    f"{pmg.limit / gib:.3g} GiB memory"
+                )
+                return AutoChoice(
+                    "pmg_gmres", why, estimate, plain, direct, ungauged=True
+                )
     if reason is not None:
         why += f"; {reason}"
     return AutoChoice(default, why, estimate, pmg_bytes, direct)
 
 
 def pmg_estimate(
-    unknowns: int, *, direct: int, whitney: int, order: int, in_flight: int
+    unknowns: int,
+    *,
+    direct: int,
+    whitney: int,
+    order: int,
+    in_flight: int,
+    general: bool = False,
+    gauged: bool = False,
 ) -> int:
     r"""Bytes of ``in_flight`` p-multigrid solves of ``unknowns``.
 
     $n\,(c_p N + c_d (D - W))$: `PMG_BYTES_PER_UNKNOWN` $c_p$ of ``order``
     per unknown, and `DIRECT_BYTES_PER_UNKNOWN` $c_d$ per higher-order DOF of
     the ``direct`` set $D$ (its ``whitney`` DOFs $W$ aside), which is a
-    direct factor.
+    direct factor. A ``general`` operator (a Bloch phase) takes $1.5\,c_p$,
+    its smoother's dense block inverses over the band factors (1.5-1.7 times
+    their bytes, measured), and $2\,c_d$, the LU of its direct level
+    (`direct_estimate`). A ``gauged`` solve (the tree-cotree gauge) takes
+    $2 c_p$: the gauge space's operator, its scaled copies and the smoother's
+    larger symmetric copy.
     """
-    per_unknown = PMG_BYTES_PER_UNKNOWN[order]
+    per_unknown = PMG_BYTES_PER_UNKNOWN[order] * (2 if gauged else 1)
     higher = DIRECT_BYTES_PER_UNKNOWN * (direct - whitney)
+    if general:
+        per_unknown = per_unknown * 3 // 2
+        higher *= 2
     return in_flight * (per_unknown * unknowns + higher)
 
 
@@ -646,13 +693,12 @@ def _prepare_on_ranks(
 ) -> Handle:
     """`prepare` across ranks: a backend that takes a layout.
 
-    ``direct`` and ``bddc_gmres`` take an operator without :math:`A^T = A` (MUMPS LU,
-    and BDDC with an LU coarse problem); ``petsc`` refuses it as on one process.
+    ``direct``, ``bddc_gmres`` and ``pmg_gmres`` take an operator without
+    :math:`A^T = A` (MUMPS LU, BDDC with an LU coarse problem, and dense smoother
+    blocks over an LU direct level); ``petsc`` refuses it as on one process.
 
     Raises:
         NotImplementedError: No backend of ``kind``, on every rank.
-        gfem.DistributedUnsupportedError: ``pmg_gmres``, which runs on one
-            process only, on every rank.
         ValueError: ``petsc`` and an operator without :math:`A^T = A`, on every rank.
         gfem.SolverUnavailableError: ``direct`` or ``petsc`` without the MPI PETSc
             stack.
@@ -660,10 +706,6 @@ def _prepare_on_ranks(
     from gfem import _mpi
     from gfem._linalg.bddc import BddcHandle
 
-    if kind == "pmg_gmres":
-        # `gfem._mpi.refuse` stops it before any mesh; a caller below that meets
-        # the same refusal, on every rank
-        _mpi.refuse_feature("pmg_gmres")
     if kind not in KINDS:
         raise _mpi.agreed(_unavailable(kind))
     if kind in ("direct", "petsc"):
@@ -682,7 +724,13 @@ def _prepare_on_ranks(
             options=petsc_options if kind == "petsc" else (),
             reuse=reuse_preconditioner,
         )
-    return BddcHandle(
+    if kind == "pmg_gmres":
+        from gfem._linalg.pmg import PmgHandle
+
+        handle = PmgHandle
+    else:
+        handle = BddcHandle
+    return handle(
         operator,
         symmetry,
         tolerance=tolerance,

@@ -23,31 +23,39 @@ and the solver cannot disagree.
 its preconditioner reuse across a sweep) preconditioned by one symmetric
 V-cycle (`VCycle`) of the two levels. The direct level is the operator
 restricted to the direct set, factored by gfem's direct inverse: MKL PARDISO
-with gfem's flags (`gfem._linalg.pardiso`), sparse Cholesky without it. The
+with gfem's flags (`gfem._linalg.pardiso`), sparse Cholesky without it (UMFPACK
+LU for a general operator). The
 smoother is block Gauss-Seidel over vertex stars (every free DOF on an edge,
 face or cell around a vertex), on a copy of the operator in symmetric
 storage, for which NGSolve factors each block as an unpivoted band
-$L D L^\mathsf{T}$: half the memory of dense inverses, and a faster setup.
-GMRES itself runs on the operator in general storage, whose product is
-faster. Each setup logs one INFO record on ``gfem.solver``
+$L D L^\mathsf{T}$: half the memory of dense inverses, and a faster setup. A
+general operator (a Bloch phase) has dense block inverses on its own matrix.
+Periodic pairs are counted on the identified topology, and the vertices a pair
+identifies share one block. GMRES itself runs on the operator in general
+storage, whose product is faster. Each setup logs one INFO record on ``gfem.solver``
 (`gfem._linalg.report.pmg_build`).
 """
 
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
-from typing import NamedTuple
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, NamedTuple
 
 import ngsolve as ngs
 import numpy as np
+import scipy.sparse
+import scipy.sparse.csgraph
 
 from gfem import _timing
 from gfem._linalg import Operator, Symmetry, report
-from gfem._linalg.base import free_mask, host_bytes
-from gfem._linalg.direct import INVERSE, Factors, UpdateFactors
+from gfem._linalg.base import equals_its_transpose, free_mask, host_bytes, local_matrix
+from gfem._linalg.direct import GENERAL_INVERSE, INVERSE, Factors, UpdateFactors
 from gfem._linalg.krylov_handle import KrylovHandle
 from gfem._linalg.pardiso import PardisoFactors, pardiso_inverse
+
+if TYPE_CHECKING:
+    from gfem._linalg import pmg_ranks
 
 #: Cells of a larger aspect are poor: every DOF of theirs joins the direct set.
 #: Above about 10 a connected layer adds iterations (+3-4 at 20, +9-13 at 50-65);
@@ -57,6 +65,10 @@ POOR_ASPECT = 10.0
 # Vertex pairs of a tetrahedron's six edges and triples of its four faces.
 _EDGES = np.array([[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]])
 _FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
+
+
+#: Periodic node pairs: per pair, the nodes on its first and second surface.
+Pairs = Sequence[tuple[np.ndarray, np.ndarray]]
 
 
 def cell_aspect(nodes: np.ndarray, tets: np.ndarray) -> np.ndarray:
@@ -119,32 +131,112 @@ def direct_cells(
 
 
 def direct_set_count(
-    nodes: np.ndarray, tets: np.ndarray, order: int, pml: np.ndarray | None = None
+    nodes: np.ndarray,
+    tets: np.ndarray,
+    order: int,
+    pml: np.ndarray | None = None,
+    pairs: Pairs = (),
 ) -> DirectSetCount:
     r"""Count the direct set of first-kind Nédélec elements of ``order``.
 
     $D = W + (p-1)E_X + p(p-1)F_X + \tfrac{p(p-1)(p-2)}{2}T_X$ over the
     edges, faces and tetrahedra of the marked cells $X$ (`direct_cells`),
     with $W$ the edges of ``tets``: the size of `direct_set` on a space
-    without fixed DOFs, known before the space exists.
+    without fixed DOFs, known before the space exists. With periodic
+    ``pairs`` the edges and faces are counted as the periodic space
+    identifies them.
 
     Args:
         nodes: Vertex coordinates, ``(n, 3)``.
         tets: The solve domain's tetrahedra, ``(m, 4)``.
         order: The element order $p$.
         pml: As `direct_cells`.
+        pairs: The periodic pairs, as `Cells.pairs`.
     """
     tets = np.asarray(tets)
     marked, poor = direct_cells(nodes, tets, pml)
-    whitney = _distinct(tets[:, _EDGES])
-    x = tets[marked]
+    count = _identified_counts(nodes, tets, marked, order, pairs)
+    return DirectSetCount(count.direct, count.whitney, poor)
+
+
+class _Counts(NamedTuple):
+    direct: int
+    whitney: int
+    ndof: int
+
+
+def _identified_counts(
+    nodes: np.ndarray, tets: np.ndarray, marked: np.ndarray, order: int, pairs: Pairs
+) -> _Counts:
+    """Direct-set size, Whitney count and DOF count of the (periodic) space."""
+    n = max(len(nodes), int(tets.max()) + 1) if len(tets) else len(nodes)
     p = order
-    higher = (
-        (p - 1) * _distinct(x[:, _EDGES])
-        + p * (p - 1) * _distinct(x[:, _FACES])
-        + p * (p - 1) * (p - 2) // 2 * len(x)
+    edges, e_cell = _identify(tets[:, _EDGES], pairs, n)
+    faces, f_cell = _identify(tets[:, _FACES], pairs, n)
+    whitney = int(edges.max()) + 1 if len(tets) else 0
+    n_faces = int(faces.max()) + 1 if len(tets) else 0
+    x_edges = len(np.unique(edges[e_cell].reshape(len(tets), -1)[marked]))
+    x_faces = len(np.unique(faces[f_cell].reshape(len(tets), -1)[marked]))
+    x_cells = int(marked.sum())
+    interior = p * (p - 1) * (p - 2) // 2
+    direct = whitney + (p - 1) * x_edges + p * (p - 1) * x_faces + interior * x_cells
+    ndof = p * whitney + p * (p - 1) * n_faces + interior * len(tets)
+    return _Counts(direct, whitney, ndof)
+
+
+def _identify(
+    rows: np.ndarray, pairs: Pairs, n_nodes: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Class of each distinct simplex of ``rows`` under the periodic ``pairs``.
+
+    The rule is netgen's: a simplex whose vertices all lie on pair $j$'s
+    second surface is the twin of the simplex of their images on its first
+    surface, where that exists. Twins are joined by connected components,
+    which also resolves corners shared by several pairs.
+
+    Args:
+        rows: ``(m, k, j)`` vertex numbers of the simplices of each cell.
+        pairs: As `Cells.pairs`.
+        n_nodes: The number of vertices.
+
+    Returns:
+        The class of each distinct simplex, and the distinct simplex of each
+        flattened row of ``rows``.
+    """
+    flat = np.sort(rows.reshape(-1, rows.shape[-1]), axis=1).astype(np.int64)
+    if len(flat) == 0:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    simplices, inverse = np.unique(flat, axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    if not len(pairs):
+        return np.arange(len(simplices)), inverse
+    key = _key(simplices, n_nodes)  # sorted: np.unique sorts the rows lexicographically
+    left, right = [], []
+    for first, second in pairs:
+        on_second = np.zeros(n_nodes, dtype=bool)
+        on_second[second] = True
+        image = np.arange(n_nodes)
+        image[second] = first
+        chosen = np.flatnonzero(on_second[simplices].all(axis=1))
+        twin = _key(np.sort(image[simplices[chosen]], axis=1), n_nodes)
+        at = np.minimum(np.searchsorted(key, twin), len(key) - 1)
+        found = key[at] == twin
+        left.append(chosen[found])
+        right.append(at[found])
+    left, right = np.concatenate(left), np.concatenate(right)
+    graph = scipy.sparse.coo_matrix(
+        (np.ones(len(left)), (left, right)), shape=(len(simplices),) * 2
     )
-    return DirectSetCount(whitney + higher, whitney, poor)
+    _, label = scipy.sparse.csgraph.connected_components(graph, directed=False)
+    return label, inverse
+
+
+def _key(simplices: np.ndarray, n_nodes: int) -> np.ndarray:
+    """One integer per sorted simplex, in the rows' lexicographic order."""
+    key = np.zeros(len(simplices), dtype=np.int64)
+    for column in range(simplices.shape[1]):
+        key = key * n_nodes + simplices[:, column]
+    return key
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -168,6 +260,8 @@ def direct_set(
     tets: np.ndarray,
     elements: np.ndarray,
     pml: np.ndarray | None = None,
+    *,
+    pairs: Pairs = (),
 ) -> DirectSet:
     """Build the direct set of ``space``.
 
@@ -182,21 +276,19 @@ def direct_set(
             on, once.
         elements: The NGSolve volume element of each row of ``tets``.
         pml: As `direct_cells`.
+        pairs: The periodic pairs, as `Cells.pairs`; ``space`` is then the
+            compressed periodic space, whose Whitney DOFs still come first.
 
     Raises:
         ValueError: ``tets`` are not the cells of ``space`` (its size is not
-            their first-kind Nédélec count).
+            their first-kind Nédélec count, identified across ``pairs``).
     """
     tets = np.asarray(tets)
     elements = np.asarray(elements)
     marked, poor = direct_cells(nodes, tets, pml)
-    whitney = _distinct(tets[:, _EDGES])
     order = space.globalorder
-    expected = (
-        order * whitney
-        + order * (order - 1) * _distinct(tets[:, _FACES])
-        + order * (order - 1) * (order - 2) // 2 * len(tets)
-    )
+    count = _identified_counts(nodes, tets, marked, order, pairs)
+    whitney, expected = count.whitney, count.ndof
     if space.ndof != expected:
         raise ValueError(
             f"The direct set needs the space's own cells: {len(tets)} cells give "
@@ -232,15 +324,6 @@ def _closure(space: ngs.FESpace, elements: np.ndarray) -> np.ndarray:
     return out
 
 
-def _distinct(rows: np.ndarray) -> int:
-    """How many distinct vertex sets the rows of ``(m, k, j)`` vertex numbers hold."""
-    rows = np.sort(rows.reshape(-1, rows.shape[-1]), axis=1)
-    if len(rows) == 0:
-        return 0
-    rows = rows[np.lexsort(rows.T[::-1])]
-    return 1 + int(np.any(rows[1:] != rows[:-1], axis=1).sum())
-
-
 class Cells(NamedTuple):
     """The cells of a solve domain, as `direct_set` reads them.
 
@@ -250,12 +333,17 @@ class Cells(NamedTuple):
         elements: The NGSolve volume element of each row of ``tets``.
         pml: Per row of ``tets``, whether it is a cell of a perfectly
             matched layer; ``None`` for none.
+        pairs: The model's periodic pairs, one ``(first_nodes, second_nodes)``
+            per pair, in the numbering of ``nodes`` (the space's vertex
+            numbering): the nodes of the second surface are the first's
+            translates.
     """
 
     nodes: np.ndarray
     tets: np.ndarray
     elements: np.ndarray
     pml: np.ndarray | None = None
+    pairs: Pairs = ()
 
 
 def mesh_cells(mesh: ngs.Mesh) -> Cells:
@@ -265,19 +353,48 @@ def mesh_cells(mesh: ngs.Mesh) -> Cells:
     return Cells(np.asarray(ngmesh.Coordinates()), tets, np.arange(len(tets)))
 
 
-def vertex_stars(space: ngs.FESpace, free: np.ndarray) -> list[list[int]]:
+def vertex_stars(
+    space: ngs.FESpace, free: np.ndarray, pairs: Pairs = ()
+) -> list[list[int]]:
     """The free DOFs on each vertex star of ``space``, one block per vertex.
 
     A vertex star holds every DOF on an edge, face or cell around the vertex.
-    Vertices without a free DOF give no block.
+    Vertices without a free DOF give no block. The vertices a periodic pair
+    identifies share one block, the union of their stars: left apart, each
+    would smooth half a star at the seam (a quarter at a corner of two
+    pairs), and the V-cycle smooths the seam badly.
+
+    Args:
+        space: The (compressed, possibly periodic) space.
+        free: Per DOF, whether it is free.
+        pairs: The periodic pairs, as `Cells.pairs`.
     """
+    stars = [
+        np.fromiter(star, dtype=np.int64)
+        for star in space.CreateSmoothingBlocks(blocktype="vertexpatch")
+    ]
+    if len(pairs):
+        label = _tie_labels(len(stars), pairs)
+        merged: dict[int, list[np.ndarray]] = {}
+        for vertex, dofs in enumerate(stars):
+            merged.setdefault(int(label[vertex]), []).append(dofs)
+        stars = [np.concatenate(parts) for parts in merged.values()]
     blocks = []
-    for star in space.CreateSmoothingBlocks(blocktype="vertexpatch"):
-        dofs = np.fromiter(star, dtype=np.int64)
-        dofs = np.sort(dofs[free[dofs]])
+    for star in stars:
+        dofs = np.unique(star[free[star]])
         if len(dofs):
             blocks.append(dofs.tolist())
     return blocks
+
+
+def _tie_labels(n_nodes: int, pairs: Pairs) -> np.ndarray:
+    """The class of each vertex under the periodic ``pairs`` (connected components)."""
+    first = np.concatenate([np.asarray(f) for f, _ in pairs])
+    second = np.concatenate([np.asarray(s) for _, s in pairs])
+    graph = scipy.sparse.coo_matrix(
+        (np.ones(len(first)), (first, second)), shape=(n_nodes, n_nodes)
+    )
+    return scipy.sparse.csgraph.connected_components(graph, directed=False)[1]
 
 
 def _band_bytes(blocks: list[list[int]], *, is_complex: bool) -> int:
@@ -290,18 +407,28 @@ def _band_bytes(blocks: list[list[int]], *, is_complex: bool) -> int:
     return int(entry * (sizes * (sizes + 1) // 2).sum())
 
 
+def _dense_bytes(blocks: list[list[int]], *, is_complex: bool) -> int:
+    r"""The bytes of the blocks' dense inverses, $16\sum_b n_b^2$ (complex)."""
+    sizes = np.fromiter((len(b) for b in blocks), dtype=np.int64, count=len(blocks))
+    return int((16 if is_complex else 8) * (sizes**2).sum())
+
+
 def _factor(
     matrix: ngs.BaseMatrix, dofs: ngs.BitArray, symmetry: Symmetry, *, is_complex: bool
 ) -> Factors:
     """The direct level: ``matrix`` on ``dofs``, factored as the direct solver does.
 
-    gfem's PARDISO (`pardiso_inverse`) with the ``mkl`` extra, sparse
-    Cholesky without it. The inverse is zero off ``dofs``.
+    gfem's PARDISO (`pardiso_inverse`, of the operator's symmetry) with the
+    ``mkl`` extra; without it sparse Cholesky where $A^T = A$ and UMFPACK
+    LU for a general operator (a Bloch phase), which Cholesky cannot factor.
+    The inverse is zero off ``dofs``.
     """
     pardiso = (
         pardiso_inverse(symmetry, is_complex=is_complex) if dofs.NumSet() else None
     )
-    inverse = matrix.Inverse(dofs, inverse=pardiso or INVERSE)
+    general = not equals_its_transpose(symmetry, is_complex=is_complex)
+    fallback = GENERAL_INVERSE if general else INVERSE
+    inverse = matrix.Inverse(dofs, inverse=pardiso or fallback)
     if pardiso is None:
         return UpdateFactors(inverse, dofs.NumSet())
     mask = free_mask(dofs, int(matrix.height))
@@ -315,10 +442,14 @@ class VCycle(ngs.BaseMatrix):
     $A y = x$; the residual $r = x - A y$ and the direct correction
     $z = A_{DD}^{-1} r_D$ on the direct set $D$, $y \mathrel{+}= z$; one
     backward sweep on $A y = x$. The cycle is linear in $x$, and complex
-    symmetric when $A$ is.
+    symmetric when $A$ is. For a general operator (a Bloch phase) the
+    smoother's blocks are dense inverses of the operator itself, and the cycle
+    is not symmetric, which GMRES does not need.
 
     Attributes:
         form: The form the cycle was built on: its matrix is the residual's.
+        smoother: Whether the cycle smooths; false where the direct set is
+            every free DOF (order 1, or every cell poor or in a PML).
         direct: DOFs on the direct set.
         pml_dofs: DOFs on the closure of a PML cell.
         poor_cells: Poor cells (`POOR_ASPECT`).
@@ -327,32 +458,46 @@ class VCycle(ngs.BaseMatrix):
     def __init__(
         self,
         form: ngs.BilinearForm,
-        symmetric: ngs.BilinearForm,
+        symmetric: ngs.BilinearForm | None,
         blocks: list[list[int]],
         direct: DirectSet,
         symmetry: Symmetry,
         *,
         is_complex: bool,
     ) -> None:
-        """Factor the direct level and the smoother's blocks of an assembled form.
+        r"""Factor the direct level and the smoother's blocks of an assembled form.
 
         ``symmetric`` is ``form``'s operator assembled in symmetric storage,
-        the smoother's; ``form``'s matrix (general storage) is the residual's
-        and the direct level's.
+        the smoother's (band $L D L^\mathsf{T}$ blocks); ``form``'s matrix
+        (general storage) is the residual's and the direct level's. For a
+        general operator, ``symmetric`` is ``None`` and the smoother's blocks
+        are dense inverses on ``form``'s matrix. Without ``blocks`` (the direct
+        set is every free DOF) there is no smoother, and the cycle is the
+        direct level's inverse: exact, so a Krylov solve takes only the steps
+        the low-rank wave-port part of the operator asks for.
         """
         super().__init__()
         self.form = form
         matrix = self._matrix = form.mat
         self._symmetric = symmetric
         self._complex = is_complex
-        self._smoother = symmetric.mat.CreateBlockSmoother(blocks, parallel=True)
-        self._band = _band_bytes(blocks, is_complex=is_complex)
+        self._smoother = None
+        if not blocks:
+            # the direct set is every free DOF: the direct level alone is exact
+            self._band = 0
+        elif symmetric is None:
+            self._smoother = matrix.CreateBlockSmoother(blocks, parallel=True)
+            self._band = _dense_bytes(blocks, is_complex=is_complex)
+        else:
+            self._smoother = symmetric.mat.CreateBlockSmoother(blocks, parallel=True)
+            self._band = _band_bytes(blocks, is_complex=is_complex)
         self._factors = _factor(matrix, direct.dofs, symmetry, is_complex=is_complex)
+        self.smoother = self._smoother is not None
         self.direct = direct.dofs.NumSet()
         self.pml_dofs = direct.pml_dofs
         self.poor_cells = direct.poor_cells
-        self._r = matrix.CreateColVector()
-        self._z = matrix.CreateColVector()
+        self._r = None if self._smoother is None else matrix.CreateColVector()
+        self._z = None if self._smoother is None else matrix.CreateColVector()
 
     @property
     def mat(self) -> ngs.BaseMatrix:
@@ -377,6 +522,9 @@ class VCycle(ngs.BaseMatrix):
     def Mult(self, x: ngs.BaseVector, y: ngs.BaseVector) -> None:  # noqa: N802
         """``y = M x`` (see the class docstring)."""
         r, z = self._r, self._z
+        if self._smoother is None or r is None or z is None:
+            y.data = self._factors.inverse * x
+            return
         y[:] = 0
         self._smoother.Smooth(y, x)
         r.data = x - self._matrix * y
@@ -386,18 +534,22 @@ class VCycle(ngs.BaseMatrix):
 
     @property
     def nbytes(self) -> int:
-        """Host memory of the symmetric copy, the band factors and the direct level.
+        """Host memory of the symmetric copy, the block factors and the direct level.
+
+        A general operator has no symmetric copy.
 
         The general-storage matrix is the handle's, not counted here.
         """
-        return host_bytes(self._symmetric.mat) + self._band + int(self._factors.nbytes)
+        twin = 0 if self._symmetric is None else host_bytes(self._symmetric.mat)
+        return twin + self._band + int(self._factors.nbytes)
 
 
 class PmgHandle(KrylovHandle):
     r"""GMRES on one V-cycle of the p-multigrid, reused by a solve per right-hand side.
 
-    The operator must equal its transpose: the smoother factors its blocks
-    as $L D L^\mathsf{T}$. The Krylov solve, its initial guess and the
+    A general operator (a Bloch phase) is solved too: its smoother holds dense
+    block inverses, not the band $L D L^\mathsf{T}$ factors of a symmetric
+    operator, and its direct level is an LU. The Krylov solve, its initial guess and the
     preconditioner reuse across a sweep are `KrylovHandle`'s; this handle
     assembles the operator and builds the V-cycle on it (`VCycle`), and logs
     each build (`gfem._linalg.report.pmg_build`).
@@ -429,6 +581,8 @@ class PmgHandle(KrylovHandle):
         """
         self._cells: Callable[[], Cells] | None = operator.cells
         self._freedofs = operator.freedofs
+        # the MUMPS factors of the direct level under ranks, given back at a drop
+        self._coarse = None
         super().__init__(
             operator,
             symmetry,
@@ -439,23 +593,46 @@ class PmgHandle(KrylovHandle):
             solves=solves,
         )
 
-    def _set_up(self, form: ngs.BilinearForm) -> VCycle:
-        """Assemble ``form``, then build the V-cycle on its matrix."""
+    def _set_up(self, form: ngs.BilinearForm) -> VCycle | pmg_ranks.RankVCycle:
+        """Assemble ``form``, then build the V-cycle on its matrix.
+
+        A form with a ``multigrid`` method (the gauged piece sum's,
+        `gfem._linalg.gauge.GaugedForm`) gives the level structure itself, on
+        the gauge space: the V-cycle is otherwise the same.
+        """
+        if self.layout.comm is not None:
+            from gfem._linalg import pmg_ranks
+
+            with self.layout.blas_threads(ngs.GetNumThreads()):
+                cycle, self._coarse = pmg_ranks.set_up(self, form)
+            return cycle
         with _timing.phase("assemble"):
             form.Assemble()
         space = form.space
         is_complex = bool(space.is_complex)
         cells = mesh_cells(space.mesh) if self._cells is None else self._cells()
-        direct = direct_set(space, *cells)
-        symmetric = ngs.BilinearForm(space, symmetric=True, symmetric_storage=True)
-        for integrator in form.integrators:
-            symmetric += integrator
-        symmetric.Assemble()
-        free = free_mask(self._freedofs, int(space.ndof))
+        form_symmetric = equals_its_transpose(self.symmetry, is_complex=is_complex)
+        multigrid = getattr(form, "multigrid", None)
+        if multigrid is not None:
+            direct, blocks, symmetric, free = multigrid(cells, symmetric=form_symmetric)
+        else:
+            direct = direct_set(space, *cells[:4], pairs=cells.pairs)
+            symmetric = None
+            free = free_mask(self._freedofs, int(space.ndof))
+            # the direct level is then exact: no smoother, so no copy or stars
+            whole = direct.dofs.NumSet() == int(free.sum())
+            if form_symmetric and not whole:
+                symmetric = ngs.BilinearForm(
+                    space, symmetric=True, symmetric_storage=True
+                )
+                for integrator in form.integrators:
+                    symmetric += integrator
+                symmetric.Assemble()
+            blocks = [] if whole else vertex_stars(space, free, cells.pairs)
         cycle = VCycle(
             form,
             symmetric,
-            vertex_stars(space, free),
+            blocks,
             direct,
             self.symmetry,
             is_complex=is_complex,
@@ -464,10 +641,17 @@ class PmgHandle(KrylovHandle):
             direct=cycle.direct,
             pml_dofs=cycle.pml_dofs,
             poor_cells=cycle.poor_cells,
+            smoother=cycle.smoother,
             unknowns=int(free.sum()),
             frequency=self._frequency,
         )
         return cycle
+
+    def _drop_setup(self) -> None:
+        """Give the direct level's MUMPS factors back to the pool, on every rank."""
+        if self._coarse is not None:
+            self._coarse.free()
+            self._coarse = None
 
     @property
     def nbytes(self) -> int:
@@ -477,7 +661,8 @@ class PmgHandle(KrylovHandle):
         """
         # read once, without the lock: a concurrent free gives 0 or the old count
         held, pre, form = self._matrix, self._preconditioner, self._form
-        if self._solver is None or held is None or not isinstance(pre, VCycle):
+        if self._solver is None or held is None or pre is None:
             return 0
-        own = 0 if pre.form is form else host_bytes(pre.form.mat)
-        return host_bytes(held) + pre.nbytes + own
+        comm = self.layout.comm
+        own = 0 if pre.form is form else host_bytes(local_matrix(pre.form.mat, comm))
+        return host_bytes(local_matrix(held, comm)) + pre.nbytes + own

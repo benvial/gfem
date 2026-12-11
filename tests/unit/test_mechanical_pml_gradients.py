@@ -339,16 +339,16 @@ def test_a_field_cotangent_costs_one_factorization_per_mode(tmp_path, monkeypatc
     # with a layer the forward of a lossless-or-lossy solve at q = 0 factorizes once
     # (the shift); the filter's left vectors are the right ones there, so the
     # backward of omega alone adds none, and each mode with a field cotangent one
-    from gfem._engine import mechanical_eigen
+    from gfem._linalg import exact
 
     count = [0]
-    real = mechanical_eigen.DirectHandle
+    real = exact.DirectHandle
 
     def counted(*args, **kwargs):
         count[0] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(mechanical_eigen, "DirectHandle", counted)
+    monkeypatch.setattr(exact, "DirectHandle", counted)
     column = ec.leaky_column(tmp_path / "column.msh", 0.2, quality=QUALITY)
     problem = gfem.MechanicalEigenmode(
         column.target, n_modes=2, pml=column.pml, clamped=column.clamped

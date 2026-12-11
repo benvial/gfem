@@ -1,8 +1,8 @@
 """`SolverOptions.gauge`: its resolution, refusals, warnings and logs.
 
-``"auto"`` gauges a one-process CPU direct driven solve without periodic
-pairs, a Bloch wave vector or Floquet ports and runs every other one
-ungauged; ``"tree_cotree"`` refuses where the solve would run ungauged;
+``"auto"`` gauges a one-process CPU ``direct`` or ``pmg_gmres`` driven solve
+without periodic pairs, a Bloch wave vector or Floquet ports and runs every
+other one ungauged; ``"tree_cotree"`` refuses where the solve would run ungauged;
 ``"none"`` is the ungauged path. A gauged solve does not warn below the
 low-frequency floor unless the model has wave ports, whose mode problem is
 not gauged; an ungauged one says why it is.
@@ -20,6 +20,7 @@ import scipy.constants as const
 import structured_meshes as sm
 
 import gfem
+from gfem import _linalg
 from gfem._engine import driven, driven_sweep, driven_system, gauge, workers
 from gfem._engine.driven import DrivenRule
 
@@ -123,13 +124,40 @@ def test_auto_runs_bddc_gmres_ungauged_and_logs_why(line, caplog):
     assert "tree-cotree gauge off (linear_solver='bddc_gmres')" in record.getMessage()
 
 
-def test_auto_runs_auto_s_pmg_gmres_ungauged_and_names_direct(line, monkeypatch):
+def test_auto_gauges_auto_s_pmg_gmres_below_the_cutoff(line, monkeypatch):
     monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
-    rule = DrivenRule(line, gfem.Driven(1e9), gfem.SolverOptions(order=2))
+    problem = gfem.Driven(_below(line, 5e-6))
+    rule = DrivenRule(line, problem, gfem.SolverOptions(order=2))
+    assert rule.linear.kind == "pmg_gmres"
+    assert rule.gauge.on
+
+
+def test_auto_runs_pmg_gmres_ungauged_at_the_cutoff_and_says_why(line, monkeypatch):
+    monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
+    problem = gfem.Driven(_below(line, 2e-5))
+    rule = DrivenRule(line, problem, gfem.SolverOptions(order=2))
     assert rule.linear.kind == "pmg_gmres"
     assert not rule.gauge.on
-    assert rule.gauge.reason == "linear_solver='auto' chose 'pmg_gmres'"
-    assert rule.gauge.clause.endswith("linear_solver='direct' keeps these digits.")
+    assert rule.gauge.reason.startswith("k0*h_min = 2e-05 >= 1e-05")
+
+
+def test_auto_runs_pmg_gmres_ungauged_where_only_that_fits(line, monkeypatch, caplog):
+    monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
+    problem = gfem.Driven(_below(line, 5e-6))
+    options = gfem.SolverOptions(order=2)
+    # the gauged estimate (2 c_p) is above the memory, the ungauged one (c_p) below
+    unknowns = driven.nedelec_unknowns(line.mesh, line._domain, 2)
+    per_unknown = _linalg.PMG_BYTES_PER_UNKNOWN[2]
+    count = driven._direct_set(line, 2)
+    higher = _linalg.DIRECT_BYTES_PER_UNKNOWN * (count.direct - count.whitney)
+    plain = per_unknown * unknowns + higher
+    monkeypatch.setattr(driven, "memory_limit", lambda: plain + 1)
+    with caplog.at_level(logging.INFO, logger="gfem.solver"):
+        rule = DrivenRule(line, problem, options)
+    assert rule.linear.kind == "pmg_gmres"
+    assert not rule.gauge.on
+    assert rule.gauge.reason == "the gauge's memory does not fit beside pmg_gmres"
+    assert "gauge's memory does not fit beside pmg_gmres" in caplog.text
 
 
 def test_auto_runs_a_periodic_model_ungauged(tmp_path):
@@ -192,18 +220,14 @@ def test_a_model_whose_vertices_are_all_on_one_conductor_solves_gauged(tmp_path)
 # --- refusals of an explicit gauge ----------------------------------------------
 
 
+_NEEDS = "gauge='tree_cotree' needs linear_solver='direct' or 'pmg_gmres', "
+
+
 @pytest.mark.parametrize(
     ("linear_solver", "text"),
     [
-        (
-            "bddc_gmres",
-            "gauge='tree_cotree' needs linear_solver='direct', not 'bddc_gmres'",
-        ),
-        pytest.param(
-            "petsc",
-            "gauge='tree_cotree' needs linear_solver='direct', not 'petsc'",
-            marks=pytest.mark.petsc,
-        ),
+        ("bddc_gmres", _NEEDS + "not 'bddc_gmres'"),
+        pytest.param("petsc", _NEEDS + "not 'petsc'", marks=pytest.mark.petsc),
     ],
 )
 def test_tree_cotree_refuses_another_linear_solver(line, linear_solver, text):
@@ -216,26 +240,47 @@ def test_tree_cotree_refuses_another_linear_solver(line, linear_solver, text):
 def test_tree_cotree_refuses_auto_s_iterative_choice_with_its_numbers(
     line, monkeypatch
 ):
+    # neither direct's nor the p-multigrid's estimate fits: auto falls to bddc
     monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
+    monkeypatch.setattr(driven, "memory_limit", lambda: 1)
     options = gfem.SolverOptions(gauge="tree_cotree")
-    with pytest.raises(ValueError, match="linear_solver='auto' chose 'bddc_gmres'"):
+    with pytest.raises(
+        ValueError, match="linear_solver='auto' chose 'bddc_gmres'"
+    ) as err:
         DrivenRule(line, gfem.Driven(1e9), options)
+    assert "gauged p-multigrid est." in str(err.value)
+    assert "linear_solver='direct' or 'pmg_gmres'" in str(err.value)
 
 
-def test_tree_cotree_refuses_auto_s_pmg_gmres_naming_direct():
-    with pytest.raises(ValueError, match=r"auto' chose 'pmg_gmres' \(numbers\)") as err:
+def test_tree_cotree_takes_auto_s_pmg_gmres_gauged(line, monkeypatch):
+    monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
+    options = gfem.SolverOptions(order=2, gauge="tree_cotree")
+    rule = DrivenRule(line, gfem.Driven(1e9), options)
+    assert rule.linear.kind == "pmg_gmres"
+    assert rule.gauge.on
+
+
+def test_resolve_gauge_takes_pmg_gmres_and_refuses_bddc_naming_both():
+    choice = gauge.resolve_gauge(
+        "tree_cotree", linear_solver="pmg_gmres", kind="pmg_gmres", device="cpu"
+    )
+    assert choice.on
+    with pytest.raises(
+        ValueError, match=r"auto' chose 'bddc_gmres' \(numbers\)"
+    ) as err:
         gauge.resolve_gauge(
             "tree_cotree",
             linear_solver="auto",
-            kind="pmg_gmres",
+            kind="bddc_gmres",
             device="cpu",
             auto_reason="numbers",
         )
-    assert "Set linear_solver='direct'" in str(err.value)
+    assert "Set linear_solver='direct' or 'pmg_gmres'" in str(err.value)
 
 
 def test_tree_cotree_names_the_estimate_and_the_remedy(line, monkeypatch):
     monkeypatch.setattr(driven, "default_retain_memory", lambda: 1)
+    monkeypatch.setattr(driven, "memory_limit", lambda: 1)
     options = gfem.SolverOptions(gauge="tree_cotree")
     with pytest.raises(ValueError, match="GiB budget") as err:
         DrivenRule(line, gfem.Driven(1e9), options)
@@ -367,7 +412,7 @@ def test_a_gauged_wave_port_solve_below_the_floor_warns_about_the_port_modes(pla
             gfem.SolverOptions(linear_solver="bddc_gmres"),
             (
                 "The solve is ungauged (linear_solver='bddc_gmres'): "
-                "linear_solver='direct' keeps these digits."
+                "linear_solver='direct' or 'pmg_gmres' keeps these digits."
             ),
         ),
         (

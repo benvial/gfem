@@ -34,8 +34,10 @@ from gfem._engine.cache import ENTRIES
 from gfem._engine.mesh import forced_search
 from gfem._linalg import coarse
 
-#: Relative to the largest one-process entry: 1e-11 on direct, 1e-9 on BDDC.
-GATES = {"bddc_gmres": 1e-9, "direct": 1e-11}
+#: Relative to the largest one-process entry: 1e-11 on direct, 1e-9 on BDDC and the
+#: p-multigrid, whose GMRES stops at the relative preconditioned residual 1e-12
+#: (`_options`) on the forward and the adjoint alike: 1e3 times it.
+GATES = {"bddc_gmres": 1e-9, "pmg_gmres": 1e-9, "direct": 1e-11}
 #: A kept field at points, and a field objective, relative (7.1e-13 measured).
 FIELD_GATE = 1e-10
 #: The Bloch condition across the seam, relative to the largest field (3.4e-16).
@@ -319,6 +321,7 @@ def test_s_on_the_search_paths_matches_one_process(case, solver, ranks, tmp_path
         pytest.param("cellx", "direct", 3, False, marks=needs_stack),
         pytest.param("c1edge", "direct", 4, True, marks=needs_stack),
         ("c1edge", "bddc_gmres", 4, True),
+        ("cellx", "pmg_gmres", 3, False),
         pytest.param("box8", "direct", 8, False, marks=needs_stack),
         pytest.param("cellxangle", "direct", 3, False, marks=needs_stack),
     ],

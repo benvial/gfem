@@ -373,16 +373,16 @@ def test_a_traced_target_or_wavenumber_refuses_by_name(argument):
 def test_a_field_cotangent_costs_one_factorization_per_mode(cantilever, monkeypatch):
     # the forward of a lossless body at q = 0 factorizes once (the shift); a backward
     # of omega alone adds none, one of a mode's field one per mode
-    from gfem._engine import mechanical_eigen
+    from gfem._linalg import exact
 
     count = [0]
-    real = mechanical_eigen.DirectHandle
+    real = exact.DirectHandle
 
     def counted(*args, **kwargs):
         count[0] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(mechanical_eigen, "DirectHandle", counted)
+    monkeypatch.setattr(exact, "DirectHandle", counted)
     model = gfem.Model(
         cantilever.mesh, materials={r: mc.material() for r in cantilever.materials}
     )
