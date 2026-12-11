@@ -202,10 +202,11 @@ LAW = gfem.PermeabilityLaw(
 MENTIONS = r"WavePort 'p1'.*permeability law \(region 'fill'\)"
 
 
-def test_a_driven_solve_with_a_wave_port_on_a_mu_law_face_refuses(mesh):
+def test_a_driven_solve_with_a_wave_port_on_a_mu_law_face_runs(mesh):
+    """The split Robin term reads the law at each frequency (above the cutoff)."""
     model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
-    with pytest.raises(NotImplementedError, match=MENTIONS):
-        gfem.solve(model, gfem.Driven([12e9], excite=["p1"]), options=OPTIONS)
+    result = gfem.solve(model, gfem.Driven([20e9], excite=["p1"]), options=OPTIONS)
+    assert np.isfinite(np.asarray(result.s.values)).all()
 
 
 def test_an_eigenmode_solve_with_a_wave_port_on_a_mu_law_face_refuses(mesh):
