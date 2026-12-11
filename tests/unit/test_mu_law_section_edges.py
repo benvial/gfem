@@ -303,5 +303,6 @@ def test_the_open_guide_s_equals_the_frozen_model_s_at_each_checked_frequency(
     # bound: the sweep reads the same pencil as the frozen model at its own
     # frequency (the edge admittance scales as sqrt(mu_inf / mu) exactly), so
     # the two differ by the port-mode solves and the direct solve only, about
-    # 1e-10 each, as in the closed slab; 1e-8 leaves a margin of two decades
+    # 1e-10 each, as in the closed slab; measured 3.9e-12, so 1e-8 leaves a margin
+    # of three decades
     assert worst < 1e-8, worst
