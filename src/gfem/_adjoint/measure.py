@@ -34,6 +34,8 @@ Each such input has one shape on all ranks, so that every rank runs each callbac
 from __future__ import annotations
 
 import functools
+import hashlib
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
@@ -150,12 +152,47 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
 
 def _forward(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """``kernel.forward``, as a collective call under the kernel's communicator."""
+    from gfem._engine import cache
+
     comm = getattr(kernel, "comm", None)
     with _mpi.section(comm):
         _mpi.check_call(
             comm, f"the forward of {kernel.name}", _replicated(kernel, values)
         )
-        return kernel.forward(values)
+        with cache.collecting() as meshes:
+            out = kernel.forward(values)
+        if meshes:
+            _remember(kernel, values, tuple(meshes))
+        return out
+
+
+#: How many forwards' meshes a kernel keeps for its backwards.
+_KEPT = 8
+
+
+def _digest(values: Mapping[str, np.ndarray]) -> bytes:
+    h = hashlib.blake2b(digest_size=16)
+    for n in sorted(values):
+        v = np.ascontiguousarray(values[n])
+        h.update(n.encode())
+        h.update(str((v.dtype, v.shape)).encode())
+        h.update(v.tobytes())
+    return h.digest()
+
+
+def _remember(kernel: Any, values: Mapping[str, np.ndarray], meshes: tuple) -> None:
+    """Keep the NGSolve meshes a forward looked up, for the backward of its inputs.
+
+    A backward reads the kernel's kept fields, which live on the forward's
+    meshes; a mesh looked up again after the discretization cache evicted it
+    would be a rebuilt copy those fields cannot be mixed with.
+    """
+    kept = kernel.__dict__.setdefault("_forward_meshes", OrderedDict())
+    key = _digest(values)
+    kept[key] = meshes
+    kept.move_to_end(key)
+    while len(kept) > _KEPT:
+        kept.popitem(last=False)
 
 
 def _replicated(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -182,7 +219,11 @@ def _host_backward(
             f"the backward of {kernel.name}",
             _replicated(kernel, values) | cotangent,
         )
-        grads = kernel.backward(values, cts, tuple(names[i] for i in wanted))
+        from gfem._engine import cache
+
+        held = kernel.__dict__.get("_forward_meshes", {}).get(_digest(values), ())
+        with cache.pinned(held):
+            grads = kernel.backward(values, cts, tuple(names[i] for i in wanted))
     out = []
     for i in wanted:
         leaf = values[names[i]]
