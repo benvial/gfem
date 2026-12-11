@@ -1,4 +1,4 @@
-"""The sensitivity kernel: field pairs contracted against dA/dp.
+r"""The sensitivity kernel: field pairs contracted against dA/dp.
 
 Every differentiated solve ends here. A rule's backward pass turns the
 output cotangents into **field pairs** ``(left, right)``: the gradient of
@@ -49,17 +49,20 @@ curl term), on the pinned rule like its forward form:
   (C cu . cv) I``;
 - gradient (H1), ``int (C grad u) . grad v``: the value tensor of the
   gradients;
-- value of an H1 scalar on a 2D mesh, ``int c u v``: ``T = c u v I`` (a
-  scalar is transported unchanged, only the measure moves), and the gradient
-  tensor above with ``I`` of the mesh's dimension.
+- value of an H1 scalar on a 2D mesh, :math:`\int c\,u\,v`:
+  :math:`T = c\,u\,v\,I` (a scalar is transported unchanged, only the
+  measure moves), and the gradient tensor above with :math:`I` of the mesh's
+  dimension.
 
 Surface terms of the two shapes the operators have, tangential traces
 ``int c u_t . v_t`` and normal curls ``int c (n . curl u)(n . curl v)``,
 use the same kind of hand-written transport on their faces (see
-`_trace_shape`; on a 2D mesh the line terms ``int c u v`` and ``int c
-grad_t u . grad_t v`` change by ``int c u v tr Gs`` and ``-int c grad_t u .
-grad_t v tr Gs``): on gsim meshes the metal shells carry as many faces as the
-volume has elements, so they are not cheap. Any other surface form is
+`_trace_shape`; on a 2D mesh the line terms :math:`\int c\,u\,v` and
+:math:`\int c\,\nabla_t u\cdot\nabla_t v` change by
+:math:`\int c\,u\,v\,\mathrm{tr}\,G_s` and
+:math:`-\int c\,\nabla_t u\cdot\nabla_t v\,\mathrm{tr}\,G_s`): on gsim
+meshes the metal shells carry as many faces as the volume has elements, so
+they are not cheap. Any other surface form is
 differentiated by NGSolve's ``DiffShape``, on the real Lagrangian
 ``Re(theta a(l, r))`` written with real fields only (``DiffShape``
 mistreats an H(curl) field multiplied by a complex number before its dot
@@ -285,8 +288,9 @@ class Term:
     Attributes:
         name: The term's key in the pairs' `FieldPair.weights`.
         kind: ``"gradient"`` (``int (C grad u) . grad v``, H1), ``"value"``
-            (``int (C u) . v``, H(curl) or an H1 scalar), ``"curl"`` (``int (C curl u) .
-            curl v``), ``"trace"`` (``int c u_t . v_t`` on a surface),
+            (:math:`\int (C u)\cdot v`, H(curl) or an H1 scalar), ``"curl"``
+            (``int (C curl u) . curl v``), ``"trace"``
+            (``int c u_t . v_t`` on a surface),
             ``"curl trace"`` (``int c (n . curl u)(n . curl v)``),
             ``"tangential gradient"`` (``int c grad_t u . grad_t v`` on a
             line of a 2D mesh, H1; node-differentiable like the traces), or
@@ -1426,10 +1430,11 @@ def _law_integral(
 
 
 def _transport(term: Term, u: Any, v: Any, dim: int) -> Any:
-    """The transport tensor of ``term`` for fields ``u``, ``v`` (module doc).
+    r"""The transport tensor of ``term`` for fields ``u``, ``v`` (module doc).
 
     ``dim`` is the mesh dimension: the identity is ``Id(dim)``, and the value
-    term of an H1 scalar (``u.dim == 1``) moves only its measure, ``c u v I``.
+    term of an H1 scalar (``u.dim == 1``) moves only its measure,
+    :math:`c\,u\,v\,I`.
     """
     c = term.coefficient
     tensor = len(c.dims) == 2
@@ -1580,7 +1585,7 @@ def _field_shape(
 
 
 def _trace_shape(terms: Sequence[tuple[Term, complex]], pair: FieldPair, w: Any) -> Any:
-    """The surface transport of the trace terms, on the pair's fields as they are.
+    r"""The surface transport of the trace terms, on the pair's fields as they are.
 
     With ``Gs`` the surface gradient of the displacement (``grad W`` times
     the tangential projector) a tangential trace ``u_t`` of an H(curl) field
@@ -1592,9 +1597,10 @@ def _trace_shape(terms: Sequence[tuple[Term, complex]], pair: FieldPair, w: Any)
       ``-int c (n . curl u)(n . curl v) tr Gs``.
 
     On a 2D mesh the lines carry H1 scalars, which are transported unchanged:
-    ``int c u v`` changes by ``int c u v tr Gs``, and the tangential gradient
-    ``int c d_t u d_t v`` (``d_t`` the derivative along the segment) by
-    ``-int c d_t u d_t v tr Gs``.
+    :math:`\int c\,u\,v` changes by :math:`\int c\,u\,v\,\mathrm{tr}\,G_s`,
+    and the tangential gradient :math:`\int c\,\partial_t u\,\partial_t v`
+    (:math:`\partial_t` the derivative along the segment) by
+    :math:`-\int c\,\partial_t u\,\partial_t v\,\mathrm{tr}\,G_s`.
 
     Raises:
         NonDifferentiableError: A trace term has a tensor coefficient (an
