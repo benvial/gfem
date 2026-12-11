@@ -75,7 +75,7 @@ from gfem._linalg import Handle, Operator, ResolvedLinearSolver, Symmetry
 from gfem._linalg.base import free_mask, host_bytes
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
 from gfem._linalg.petsc import FreeNumbering
-from gfem._materials import PermittivityLaw
+from gfem._materials import PermeabilityLaw, PermittivityLaw
 from gfem._periodic import bloch_phases
 from gfem._pml import Stretch, layer_tetrahedra
 from gfem.model import Model
@@ -95,6 +95,7 @@ __all__ = [
     "law_axis_scale",
     "law_scale",
     "layer_energy",
+    "magnetic_parts",
     "matvec",
     "principal_energy",
     "projector",
@@ -127,13 +128,14 @@ class EigenPort:
         term: Its Robin scalar and modal correction at complex wavenumbers
             (a wave port surface's), or its order operator (a Floquet
             surface's, `FloquetTerm`).
-        piece: Its Robin term, a nonpolynomial driven piece of ``kind``
-            ``"port"`` (`PortTerm.robin_piece`), or a Floquet surface's
-            (linear in ``k``: it lands in the damping).
+        pieces: Its Robin term's pieces, nonpolynomial driven pieces of
+            ``kind`` ``"port"`` (`PortTerm.robin_pieces`: one, and one more per
+            permeability law on the face), or a Floquet surface's one (linear
+            in ``k``: it lands in the damping).
     """
 
     term: PortTerm | FloquetTerm
-    piece: terms.Piece
+    pieces: tuple[terms.Piece, ...]
 
     def seed_order(self, sigma: complex) -> Literal[0, 1]:
         r"""How the seed freezes this surface's terms at ``sigma``.
@@ -331,9 +333,9 @@ class FloquetTerm:
         """``(n,)`` the power each declared port's column carries out, W."""
         return self.column_powers(k, x, pair)[list(self.columns)]
 
-    def robin_piece(self, model: Model, built: Any, order: int) -> terms.Piece:  # noqa: ARG002
+    def robin_pieces(self, model: Model, built: Any, order: int) -> list[terms.Piece]:  # noqa: ARG002
         """The face's Robin term (`gfem._engine.floquet_ports.floquet_piece`)."""
-        return floquet_piece(built, order, self.table)
+        return [floquet_piece(built, order, self.table)]
 
 
 def floquet_eigen_ports(
@@ -364,7 +366,7 @@ def floquet_eigen_ports(
     out = []
     for coupling, orders in zip(couplings, table.values(), strict=True):
         term = FloquetTerm(coupling, orders, op.built.scale)
-        out.append(EigenPort(term, coupling.piece))
+        out.append(EigenPort(term, (coupling.piece,)))
     return tuple(out)
 
 
@@ -396,7 +398,8 @@ def eigen_ports(
         stretch=stretch,
     )
     return tuple(
-        EigenPort(term, term.robin_piece(model, op.built, op.order)) for term in found
+        EigenPort(term, tuple(term.robin_pieces(model, op.built, op.order)))
+        for term in found
     )
 
 
@@ -424,9 +427,9 @@ def eigen_operator(
     (`gfem._engine.fields.one_process_dofs`).
     """
     space, scale = op.space, op.built.scale
-    robin = [p.piece for p in ports]
+    robin = [piece for p in ports for piece in p.pieces]
     pieces = [*op.pieces, *robin]
-    seed_orders = {p.piece.name: p.seed_order(sigma) for p in ports}
+    seed_orders = {piece.name: p.seed_order(sigma) for p in ports for piece in p.pieces}
     classes = split(pieces, scale, sigma)
     powers = classes.powers
     # the constant θ of polynomial law pieces (lossless Drude), out of the
@@ -501,10 +504,10 @@ def eigen_operator(
         ),
         low_rank=tuple(
             LowRank(
-                p.piece.name,
+                p.pieces[0].name,
                 p.term,
                 free,
-                seed_order=seed_orders[p.piece.name],
+                seed_order=seed_orders[p.pieces[0].name],
             )
             for p in ports
         ),
@@ -967,15 +970,12 @@ def curl_energy(
     The mode energy weighs it per law region
     (`gfem._engine.dispersion.mu_energy_weight`).
     """
-    regions = dispersion.mu_law_regions(model)
-    if not regions:
+    masks = _mu_law_masks(model)
+    if not masks:
         return None
     mask = np.zeros(len(model.mesh.volume_elements), bool)
-    for mlr in regions:
-        mask |= mlr.mask
-    layer = layer_tetrahedra(model.mesh, model.pml)
-    if layer is not None:
-        mask &= ~layer
+    for _, inside in masks:
+        mask |= inside
     built = op.built
     indicator = coefficient(built, mask.astype(float))
     gf = ngs.GridFunction(op.space)
@@ -994,6 +994,19 @@ def curl_energy(
         return values.NumPy()
 
     return density
+
+
+def _mu_law_masks(model: Model) -> list[tuple[dispersion.MuLawRegion, np.ndarray]]:
+    """Each permeability-law region and its tetrahedra the mode energy counts.
+
+    The region's tetrahedra on the solve domain, out of a perfectly matched
+    layer (the energies count the physical regions only).
+    """
+    regions = dispersion.mu_law_regions(model)
+    if not regions:
+        return []
+    layer = layer_tetrahedra(model.mesh, model.pml)
+    return [(mlr, mlr.mask if layer is None else mlr.mask & ~layer) for mlr in regions]
 
 
 class EnergyPart:
@@ -1044,6 +1057,33 @@ class EnergyPart:
         (self._op.layout or ONE_PROCESS).mark_state(source)
         self._form.Apply(source, target)
         return target.FV().NumPy().copy()
+
+
+class CurlEnergyPart(EnergyPart):
+    r"""One permeability-law region's curl form of the mode energy.
+
+    :math:`\int C\,\nabla\times u\cdot\nabla\times v`, ``C`` (``values``)
+    the region's indicator on the tetrahedra `curl_energy` integrates (out of
+    a perfectly matched layer), zero elsewhere: the mode energy weighs its
+    integral by :math:`W_\mu(\omega)/k_0^2`
+    (`gfem._engine.dispersion.mu_energy_weight`).
+    """
+
+    def _integrand(self, u: Any, v: Any) -> Any:
+        return (self.coefficient * ngs.curl(u)) * ngs.curl(v)
+
+
+def magnetic_parts(
+    model: Model, op: DrivenOperator
+) -> list[tuple[str, PermeabilityLaw, CurlEnergyPart]]:
+    """Each permeability-law region, its law and its curl form, in model order.
+
+    Empty without a permeability law. The forms add up to `curl_energy`'s.
+    """
+    return [
+        (mlr.region, mlr.law, CurlEnergyPart(op, inside.astype(float), inside))
+        for mlr, inside in _mu_law_masks(model)
+    ]
 
 
 class GradientEnergyPart(EnergyPart):

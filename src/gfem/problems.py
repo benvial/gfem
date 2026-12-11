@@ -1537,9 +1537,10 @@ class PortMode:
     ``Z_PV`` and the field's values (`PortModeField.at`) differentiate with
     respect to every input the problem reads that the same model
     differentiates elsewhere: the material values and `gfem.MaterialField`
-    designs of the regions on the port face, permittivity-law parameters, the
-    fill of a sheet field and the R, L, C of an `Impedance` on an edge of the
-    section, and the node coordinates of the face (not through ``at``).
+    designs of the regions on the port face, permittivity- and
+    permeability-law parameters, the fill of a sheet field and the R, L, C of
+    an `Impedance` on an edge of the section, and the node coordinates of the
+    face (not through ``at``).
     ``residual`` and the group index and dispersion (``n_g``, ``beta_2``,
     ``beta_3``, ``D``) raise `gfem.NonDifferentiableError`, and a thermal
     property gets an exact zero. ``gamma`` alone adds no solve to the backward
@@ -1552,6 +1553,10 @@ class PortMode:
     ``bend.radius`` (the derivative of the 2D forms by the inverse radius, one
     2D solve more for a field or ``Z_PV`` objective); its ``outward`` and
     ``at`` are fixed numbers.
+
+    A `gfem.PermeabilityLaw` region on the port face runs: the law is read at
+    each frequency, so ``n_eff`` follows $\mu_r(\omega)$. A pole, $\mu_r=0$
+    or $\mathrm{Re}\,\mu_r\le0$ in the cross-section raises `ValueError`.
     """
 
     port: str

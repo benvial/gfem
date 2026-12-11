@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -79,6 +79,7 @@ from gfem._engine.port_mode_sensitivity import (
     SectionCotangents,
     SectionKernel,
     law_cotangents,
+    mu_law_cotangents,
     section_inputs,
 )
 from gfem._engine.port_mode_shape import ShapeForm, chain_to_nodes, voltage_eulerian
@@ -133,6 +134,13 @@ class FaceForms:
         free_t: The Nédélec DOF of each tangential free DOF.
         images: The copies that make the full port (the section's); the
             pairing is the full port's, the coupling forms the meshed face's.
+        pieces: ``(G, T)`` of each piece of :math:`\nu_{tt}` (the stored one,
+            then one per permeability law), empty without permeability laws.
+        thetas: With laws, the pieces' weights :math:`\theta_g(\omega)`
+            (``omega`` in rad/s), else ``None``.
+        theta_slopes: With laws, their :math:`\omega`-derivatives.
+        omega: The angular frequency the forms were read at (`at`), ``None``
+            for the stored forms.
     """
 
     coupling: sp.csr_matrix
@@ -144,6 +152,10 @@ class FaceForms:
     excited: Sequence[int]
     free_t: np.ndarray
     images: int = 1
+    pieces: tuple[tuple[sp.csr_matrix, sp.csr_matrix], ...] = ()
+    thetas: Callable[[float], np.ndarray] | None = None
+    theta_slopes: Callable[[float], np.ndarray] | None = None
+    omega: float | None = None
 
     @classmethod
     def of(
@@ -154,7 +166,9 @@ class FaceForms:
         excited: Sequence[int],
     ) -> FaceForms:
         """The forms of ``space``, whose lead port is ``lead``-th of its modes."""
-        g_form, t_form = space.coupling_forms
+        pieces = space.coupling_pieces
+        g_form, t_form = pieces[0]
+        laws = bool(space.section.mu_laws)
         tangential = space.free < space.n_t
         positions = np.flatnonzero(tangential)
         free_t = space.free[tangential]
@@ -172,7 +186,52 @@ class FaceForms:
             excited=list(excited),
             free_t=free_t,
             images=space.section.images,
+            pieces=pieces if laws else (),
+            thetas=space.mu_thetas if laws else None,
+            theta_slopes=space.mu_theta_slopes if laws else None,
         )
+
+    def at(self, omega: float) -> FaceForms:
+        r"""The forms with each permeability law read at ``omega`` (rad/s).
+
+        ``self`` without laws. The stored pieces hold :math:`1/\mu_\infty` on a
+        law's triangles; piece :math:`g` adds :math:`\theta_g(\omega)`.
+        """
+        if self.thetas is None:
+            return self
+        g_form, t_form = self._combine(self.thetas(omega))
+        return dataclasses.replace(
+            self,
+            coupling=sp.csr_matrix(t_form + g_form),
+            robin=sp.csr_matrix(t_form),
+            omega=omega,
+        )
+
+    def slope(self, omega: float) -> dict[str, sp.csr_matrix] | None:
+        r"""The :math:`\omega`-derivatives of the coupling forms, by form name.
+
+        :math:`\sum_g\theta_g'(\omega)\,F_g` for ``"coupling_g"`` and
+        ``"coupling_t"`` (per rad/s); ``None`` without permeability laws.
+        """
+        if self.theta_slopes is None:
+            return None
+        g_form, t_form = self._combine(self.theta_slopes(omega), stored=False)
+        return {"coupling_g": g_form, "coupling_t": t_form}
+
+    def _combine(
+        self, weights: np.ndarray, *, stored: bool = True
+    ) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """``(G, T)`` of ``stored * piece 0 + sum_g weights[g] piece 1+g``."""
+        terms = list(zip(weights, self.pieces[1:], strict=True))
+        if stored:
+            g_form, t_form = self.pieces[0]
+        else:
+            w, (g_form, t_form) = terms.pop(0)
+            g_form, t_form = complex(w) * g_form, complex(w) * t_form
+        for w, (g_g, t_g) in terms:
+            g_form = g_form + complex(w) * g_g
+            t_form = t_form + complex(w) * t_g
+        return sp.csr_matrix(g_form), sp.csr_matrix(t_form)
 
     def embed(self, trace: np.ndarray) -> np.ndarray:
         """Traces ``(n_t, width)`` as vectors on the free DOFs (tangential part)."""
@@ -229,7 +288,7 @@ def pullback_row(  # noqa: PLR0915
         modes: Its modes at the frequency.
         row: The frequency's traces and cotangents.
         explicit: Also return the :math:`\nu` cotangents of the coupling and
-            Robin forms (`RowBars.pairs`).
+            Robin forms (`RowBars.pairs`), tagged with ``forms.omega``.
     """
     tang = forms.tangential
     field, gam = modes.field, modes.gamma
@@ -337,14 +396,16 @@ def pullback_row(  # noqa: PLR0915
     gamma_bar[lead] += gam0_bar
     pairs: list[FormPair] = []
     if explicit:
+        # the forms read each permeability law at the row's frequency
+        at = forms.omega
         for k in range(n_modes):
             pairs += [
-                FormPair("coupling_t", h_bar[:, k], x[:, k], 1.0),
-                FormPair("coupling_g", h_bar[:, k], x[:, k], 1.0),
-                FormPair("coupling_t", s_bar[:, k], field[:, k], 1.0),
+                FormPair("coupling_t", h_bar[:, k], x[:, k], 1.0, omega=at),
+                FormPair("coupling_g", h_bar[:, k], x[:, k], 1.0, omega=at),
+                FormPair("coupling_t", s_bar[:, k], field[:, k], 1.0, omega=at),
             ]
         pairs += [
-            FormPair("coupling_t", a[:, j], u_free[:, j], -gam0, tag=ROBIN)
+            FormPair("coupling_t", a[:, j], u_free[:, j], -gam0, tag=ROBIN, omega=at)
             for j in range(a.shape[1])
         ]
     return RowBars(field_bar, gamma_bar, voltage_bar, phase_bar, pairs, omega_bar)
@@ -478,7 +539,7 @@ class PortPass:
             )
         self.rows: dict[int, Row] = {}
         self.wants_mu = wanted is None or any(
-            k[0] == "material" and k[2] == "mu_r" for k in wanted
+            (k[0] == "material" and k[2] == "mu_r") or k[0] == "mu_law" for k in wanted
         )
         #: Whether the frequencies are wanted: their term per row (`_face`).
         self.wants_frequency = wanted is None or FREQUENCY_KIND in wanted
@@ -800,8 +861,14 @@ class PortPass:
                 gamma=row.gamma[face.index],
                 impedance=row.impedance[face.index],
             )
+            forms = face.forms.at(row.omega)
             bars = pullback_row(
-                face.forms, modes, inputs, explicit=self.wants_mu or self.wants_nodes
+                forms,
+                modes,
+                inputs,
+                explicit=self.wants_mu
+                or self.wants_nodes
+                or (self.wants_frequency and bool(section.mu_laws)),
             )
             pairs = list(bars.pairs)
             material_pairs = list(pairs) if self.wants_mu else []
@@ -842,11 +909,11 @@ class PortPass:
             if material_pairs:
                 cot.add(kernel_row.explicit(material_pairs))
             total.add(cot)
-            if len(section.laws):
-                for key, value in law_cotangents(section, cot, row.omega).items():
-                    laws[key] = laws.get(key, 0.0) + value
+            _add_laws(laws, section, cot, row.omega)
             if self.wants_frequency:
-                omega_bar[n] = _frequency_term(space, k0, bars, norms, triples)
+                omega_bar[n] = _frequency_term(
+                    space, k0, bars, norms, triples, slope=forms.slope(row.omega)
+                )
         points = {tag: form.result() for tag, form in shapes.items()}
         if points:
             points[REST] = points[REST] + eulerian
@@ -945,12 +1012,31 @@ class _Context:
     rules: list[tuple[np.ndarray, np.ndarray] | None]
 
 
+def _add_laws(
+    laws: dict[tuple, float], section: Any, cot: SectionCotangents, omega: float
+) -> None:
+    r"""Add one row's law-parameter cotangents (``omega`` in rad/s) to ``laws``.
+
+    A row has one frequency, so its permeability :math:`\nu` cotangents map
+    through :math:`\mu(\omega)` row by row (`mu_law_cotangents`).
+    """
+    found = {}
+    if len(section.laws):
+        found.update(law_cotangents(section, cot, omega))
+    if section.mu_laws:
+        found.update(mu_law_cotangents(section, cot, omega))
+    for key, value in found.items():
+        laws[key] = laws.get(key, 0.0) + value
+
+
 def _frequency_term(
     space: PortModeSpace,
     k0: float,
     bars: RowBars,
     norms: Sequence[Any],
     triples: Sequence[tuple[np.ndarray, np.ndarray, complex]],
+    *,
+    slope: Mapping[str, sp.csr_matrix] | None = None,
 ) -> float:
     r"""One row's :math:`\bar\omega` on one surface, its modes' pairs pulled back.
 
@@ -959,7 +1045,10 @@ def _frequency_term(
     :math:`\theta_j'` the pencil's real-axis slopes (`Pencil.taylor`) and
     :math:`s/c = \mathrm{d}k_0/\mathrm{d}\omega` (:math:`k_0` per file unit);
     plus the pairing's (``bars.omega``) and each normalization's explicit
-    terms.
+    terms. With permeability laws (``slope``, `FaceForms.slope`), the
+    coupling pairs of ``bars`` (the Robin term, with its weight
+    :math:`-\gamma_0`, included) add :math:`\operatorname{Re}\,w\,\ell^\mathsf{T}
+    (\sum_g\theta_g' F_g)\,r`: the forms move with :math:`\theta_g(\omega)`.
     """
     slopes = space.pencil.taylor(k0)[:, 1]
     rate = space.section.scale / scipy.constants.c
@@ -969,6 +1058,12 @@ def _frequency_term(
             total += float(nv.omega[0])
         c = scalar_cotangents(space.pencil, lam, q, x)
         total += float((c @ slopes).real) * rate
+    if slope is not None:
+        for pair in bars.pairs:
+            if pair.form in slope and pair.left is not None:
+                total += complex(
+                    pair.weight * (pair.left @ (slope[pair.form] @ pair.right))
+                ).real
     return total
 
 

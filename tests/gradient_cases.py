@@ -39,6 +39,9 @@ pytest ``tmp_path_factory.mktemp`` directory).
   (`EIGEN_LAWS`), for the eigenmode law cells.
 - `junction_law_line`: fixture J whose cover holds a lossy Lorentz law
   (`JUNCTION_LAW`), for the mode-field cells beside a law.
+- `junction_mu_line`: fixture J whose cover holds a lossy Lorentz
+  permeability law (`JUNCTION_MU_LAW`), for the mode-field cells of a
+  permeability-law model.
 """
 
 import math
@@ -891,6 +894,13 @@ COVER_LAW = gfem.PermittivityLaw(
     terms=[gfem.Lorentz(delta_eps=1.0, resonance_frequency=40 * GHZ, damping=2 * GHZ)],
 )
 
+#: A permeability Lorentz law (Re mu is about 2.3 at 24 GHz, far from its 40 GHz
+#: pole) for the cells that differentiate a face's permeability law.
+MU_COVER_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40 * GHZ, damping=2 * GHZ)],
+)
+
 #: The ends of the blend cells: a constant dielectric and a
 #: gold-like Drude metal (eps = -14.4 - 3.1j at 5 GHz), at 5 and 12 GHz.
 BLEND_DIELECTRIC = gfem.Material(eps_r=2.0)
@@ -1018,6 +1028,46 @@ def junction_law_line(
     )
 
 
+#: Fixture J's cover as a lossy Lorentz magnetic medium: its pole at 6 GHz
+#: above J's 2.87 GHz mode, so the mode energy's magnetic term (the weight
+#: $W_\mu = \mathrm{Re}[-(\omega/2)\,\mathrm{d}(1/\mu)/\mathrm{d}\omega]
+#: = 0.061$ on the cover's curl form) is 7 % of the energy.
+JUNCTION_MU_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.2,
+    terms=[gfem.Lorentz(delta_eps=0.8, resonance_frequency=6 * GHZ, damping=0.3 * GHZ)],
+)
+#: The cover's permittivity beside `JUNCTION_MU_LAW`.
+JUNCTION_MU_COVER_EPS = 3.0
+
+
+def junction_mu_line(
+    mesh: gfem.Mesh,
+    sub=None,
+    cover_eps=JUNCTION_MU_COVER_EPS,
+    inductance: float = JUNCTION_L,
+) -> gfem.Model:
+    """Fixture J with a resistive port "r" and `JUNCTION_MU_LAW` on its cover.
+
+    ``sub``: the sub layer's per-element eps_r (`junction_values`' ramp by
+    default); ``cover_eps``: the cover's permittivity, a scalar;
+    ``inductance``: the junction's (H).
+    """
+    if sub is None:
+        sub = junction_values(mesh)["sub"]["eps_r"]
+    return gfem.Model(
+        mesh,
+        materials={
+            "sub": gfem.MaterialField(eps_r=sub),
+            "cover": gfem.Material(eps_r=cover_eps, mu_r=JUNCTION_MU_LAW),
+        },
+        boundaries=[gfem.PEC("bottom"), gfem.PEC("top")],
+        ports=[
+            gfem.LumpedPort("jj", "port1", "+z", inductance=inductance),
+            gfem.LumpedPort("r", "port2", "+z", impedance=JUNCTION_R),
+        ],
+    )
+
+
 # --- eigenmode with wave ports ------------------------------------------------------
 
 #: WR-90's cross-section, mm.
@@ -1119,6 +1169,9 @@ FACE_LEADS = {
     "face_lossy": "lossy",
     "face_path": "lossy",
     "face_absorbing": "lossy",
+    "face_mu": "lossy",
+    "face_mu_lossy": "lossy",
+    "face_mu_absorbing": "lossy",
 }
 
 
@@ -1128,8 +1181,13 @@ def face_line(mesh: gfem.Mesh, variant: str) -> gfem.Model:
     ``"face_lossless"`` and ``"face_lossy"`` are the two lead materials;
     ``"face_path"`` adds a voltage path on p1 (so ``Z_PV`` and ``z_ref`` of p1
     are defined), ``"face_absorbing"`` first-order absorbing side walls.
+    The ``"face_mu"`` variants put `MU_COVER_LAW` in the lower layer, which
+    touches both faces; ``"face_mu_absorbing"`` adds the absorbing side walls,
+    so the faces' absorbing edges border the law.
     """
     model = wave_line(mesh, FACE_LEADS[variant])
+    if variant.startswith("face_mu"):
+        model = model.with_material("lo", gfem.Material(mu_r=MU_COVER_LAW))
     if variant == "face_path":
         d1, d2 = WAVE_OFFSETS["lossy"]
         model = model.replace(
@@ -1138,7 +1196,7 @@ def face_line(mesh: gfem.Mesh, variant: str) -> gfem.Model:
                 gfem.WavePort("p2", "port2", offset=d2),
             ]
         )
-    if variant == "face_absorbing":
+    if variant in ("face_absorbing", "face_mu_absorbing"):
         model = model.replace(
             boundaries=[*model.boundaries, gfem.Absorbing("side", order=1)]
         )

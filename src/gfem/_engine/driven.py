@@ -2814,8 +2814,9 @@ class DrivenRule:
         """
         if self.comm is None or self.problem.wave_vector is None:
             return None
-        if kind[0] == "law":
-            what = "gradients with respect to a permittivity law's parameters"
+        if kind[0] in ("law", "mu_law"):
+            noun = "permittivity" if kind[0] == "law" else "permeability"
+            what = f"gradients with respect to a {noun} law's parameters"
         elif kind == ("nodes",) and self.port_design.groups:
             what = "gradients with respect to the node coordinates of a wave port face"
         elif self.port_design.reading(kind):
@@ -6252,12 +6253,17 @@ class PortDesign:
     sheets: dict[int, tuple[str, ...]]
     #: The wave ports whose face shares an edge with an `Absorbing` surface.
     absorbing: frozenset[str] = frozenset()
+    #: The wave ports whose face holds a region with a permeability law.
+    mu_law: frozenset[str] = frozenset()
 
     @classmethod
     def of(cls, model: Model, *, sheets: bool = True) -> PortDesign:
         """The port design of ``model``; without ``sheets``, no sheet map."""
+        regions = _port_regions(model)
+        laws = {lr.region for lr in dispersion.mu_law_regions(model)}
         return cls(
-            regions=_port_regions(model),
+            regions=regions,
+            mu_law=frozenset(p for p, rs in regions.items() if laws.intersection(rs)),
             groups={
                 p.name: group
                 for group in wave_port_surfaces(model.ports).values()
@@ -6276,7 +6282,7 @@ class PortDesign:
             return tuple(self.regions)
         if (is_lumped(kind) and kind[0] == "boundary") or is_sheet(kind):
             return self.sheets.get(kind[1], ())
-        if kind[0] not in ("material", "law"):
+        if kind[0] not in ("material", "law", "mu_law"):
             return ()
         return tuple(p for p, regions in self.regions.items() if kind[1] in regions)
 
@@ -6326,8 +6332,9 @@ class PortDesign:
             )
         region = kind[1]
         leaf = (
-            f"the permittivity law of model.materials[{region!r}]"
-            if kind[0] == "law"
+            f"the {'permittivity' if kind[0] == 'law' else 'permeability'} law of "
+            f"model.materials[{region!r}]"
+            if kind[0] in ("law", "mu_law")
             else f"model.materials[{region!r}].{kind[2]}"
         )
         raise PortGeometryError(

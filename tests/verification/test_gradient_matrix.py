@@ -138,6 +138,7 @@ from gradient_cases import (  # the port mode cells
     LUMPED,
     LUMPED_TARGET,
     MIRRORED_TARGET,
+    MU_COVER_LAW,
     OMEGA_WEIGHT,
     PORT_MODE_FREQUENCIES,
     PORT_MODE_POLARITY,
@@ -172,6 +173,7 @@ from gradient_cases import (  # the port mode cells
     junction_law_line,
     junction_line,
     junction_mesh,
+    junction_mu_line,
     junction_values,
     kinetic_cavity,
     layered_line,
@@ -555,7 +557,11 @@ def _eigen_wave_cells() -> list[Cell]:
     ``eigenmode_wave_shared``: case C's TE20 root, one port surface carrying
     TE10 and TE20 (its modal correction live), omega and both ports'
     coupling Q. ``eigenmode_wave_lossy``: case L, a lossy anisotropic port
-    section, omega and the coupling Q.
+    section, omega and the coupling Q. The ``"mu_face"`` variant: case A
+    with the air layer, which touches the port face, holding `MU_COVER_LAW`;
+    omega in the dielectric's permittivity and in the nodes of the interface
+    off the face; ``"mu_face_q"`` adds the wave port's coupling Q, which reads
+    the law region's magnetic energy, in the same two inputs.
     """
     return [
         *(
@@ -563,6 +569,10 @@ def _eigen_wave_cells() -> list[Cell]:
             for name in ("eps_r", "nodes", "lumped")
         ),
         Cell("eigenmode_wave", "eps_r", "direct", variant="a4"),
+        Cell("eigenmode_wave", "eps_r", "direct", variant="mu_face"),
+        Cell("eigenmode_wave", "nodes", "direct", variant="mu_face"),
+        Cell("eigenmode_wave", "eps_r", "direct", variant="mu_face_q"),
+        Cell("eigenmode_wave", "nodes", "direct", variant="mu_face_q"),
         Cell("eigenmode_wave_shared", "eps_r", "direct"),
         Cell("eigenmode_wave_lossy", "eps_r", "direct"),
     ]
@@ -608,6 +618,17 @@ def _law_cells() -> list[Cell]:
             for name in ("eps_r", "lumped", "nodes")
         ),
         Cell("eigenmode_field", "eps_r", "direct", variant="lorentz"),
+        # beside the cover's lossy Lorentz permeability law: the mode energy's
+        # magnetic term (its weight per mode, its kappa slope, its node
+        # transport) in fixture J's ratios and a probed field
+        *(
+            Cell("eigenmode_participation", name, "direct", variant="mu_law")
+            for name in ("eps_r", "lumped", "nodes")
+        ),
+        *(
+            Cell("eigenmode_field", name, "direct", variant="mu_law")
+            for name in ("eps_r", "nodes")
+        ),
         *_adaptive_law_cells(),
     ]
 
@@ -653,6 +674,9 @@ FACE_INPUTS = {
     ),
     "face_path": ("eps_r", "nodes"),
     "face_absorbing": ("eps_r", "law"),
+    "face_mu": ("nodes",),
+    "face_mu_lossy": ("mu_law",),
+    "face_mu_absorbing": ("mu_law",),
     "face_shared": ("eps_r", "nodes"),
 }
 
@@ -937,6 +961,11 @@ def _port_mode_cells() -> list[Cell]:
         # the face stretches in its plane; the strip's nodes inside the layer
         Cell("port_mode", "nodes", "direct"),
         Cell("port_mode", "nodes", "direct", variant="pml"),
+        # a permeability law on the face: its parameters, a frozen one beside
+        # the eps_r design, the nodes of a face that holds one
+        Cell("port_mode", "mu_law", "direct"),
+        Cell("port_mode", "eps_r", "direct", variant="mu_beside"),
+        Cell("port_mode", "nodes", "direct", variant="mu"),
         # the sheet's fill and the Impedance's R, L, C beside the face
         Cell("port_mode", "fill", "direct", variant="conductor"),
         Cell("port_mode", "fill", "direct", variant="impedance"),
@@ -1464,6 +1493,11 @@ CELL_STEPS = {
     # (delta 1e-13, |J| / (h |J'|) 4.7e6 at 5e-6; 7.2e-7 measured there with and
     # without MKL): the optimum is 5 h0, E = 9.5e-9 + 9e-8 at 4 h0
     "eigenmode_participation-nodes-chi-direct": 4e-5,
+    # the probe cell's step beside the cover's permeability law: on one
+    # direction 4.3e-9 at 2e-6, 2.3e-10 at 8e-6 and 2.1e-11 at 1.6e-5, the
+    # round-off's 1 / h fall (T below 2e-11 even at 1.6e-5, against the probe
+    # cell's T = 2.4e-8 there, 5.8e-12 x 8^4)
+    "eigenmode_field-nodes-mu_law-direct": 1.6e-5,
 }
 #: The transient cells' step in the thermal conductivity, 8x `STEPS`'s: T =
 #: 5.6e-12 at 1e-2 for theta and 3.7e-12 for TR-BDF2 (9.4e-5 and 6.2e-5 at
@@ -2216,11 +2250,18 @@ def _eigen_wave(d: Designs, cell: Cell, options, seed: int) -> Case:
 
 
 def _eigen_wave_a(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """Case A with an inductive lumped port, in its permittivity, nodes or L, C."""
+    """Case A with an inductive lumped port, in its permittivity, nodes or L, C.
+
+    The ``"mu_face"`` variant gives the air layer, which touches the port
+    face, a permeability law and reads omega alone; ``"mu_face_q"`` adds the
+    wave port's coupling Q (a mode-field output, whose mode energy holds the
+    law region's magnetic term).
+    """
     mesh = d.wave_a
     rng = np.random.default_rng(seed)
     problem = gfem.Eigenmode(target=11.6e9, n_modes=4)
     eps0 = ramp(mesh, "dielectric", 3.8, 4.2)
+    mu_face = cell.variant in ("mu_face", "mu_face_q")
 
     def model(eps, t=0.0, mesh=mesh):
         inductance, capacitance = jnp.asarray(WAVE_LUMPED) * (1 + t)
@@ -2231,12 +2272,21 @@ def _eigen_wave_a(d: Designs, cell: Cell, options, seed: int) -> Case:
             ),
         ]
         design = {"dielectric": gfem.MaterialField(eps_r=eps)}
+        if mu_face:
+            design["air"] = gfem.Material(mu_r=MU_COVER_LAW)
         return wave_resonator(mesh, WAVE_A_SPLIT, design, ports)
 
     j = _wave_mode(model(eps0), problem, options, WAVE_A_ROOT)
 
     def read(model):
         result = gfem.solve(model, problem, options=options)
+        if cell.variant == "mu_face":
+            return jnp.real(result.omega[j] * OMEGA_WEIGHT)
+        if cell.variant == "mu_face_q":
+            return (
+                jnp.real(result.omega[j] * OMEGA_WEIGHT)
+                + WAVE_Q_WEIGHT / result.q_port["p1"][j]
+            )
         return (
             jnp.real(result.omega[j] * OMEGA_WEIGHT)
             + WAVE_Q_WEIGHT / result.q_port["p1"][j]
@@ -3467,7 +3517,10 @@ FACE_SHEET_VALUES = LUMPED[2:]
 
 #: The face cells' grids where they are not `WAVE_FREQUENCIES`: the line with
 #: absorbing side walls has its first mode's cutoff at 18 GHz.
-FACE_FREQUENCIES = {"face_absorbing": (24e9, 30e9)}
+FACE_FREQUENCIES = {
+    "face_absorbing": (24e9, 30e9),
+    "face_mu_absorbing": (24e9, 30e9),
+}
 #: The loss tangent of the face cells' shared surface.
 FACE_SHARED_TAN_DELTA = 0.02
 
@@ -3612,6 +3665,24 @@ def _face_law(d: Designs, cell: Cell, options, seed: int) -> Case:
     return _law_case(objective, COVER_LAW, seed)
 
 
+def _face_mu_law(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """S, gamma and Z_PV in the law parameters of the lower layer (`MU_COVER_LAW`).
+
+    The layer's permeability is the law; ``face_mu_absorbing`` has the
+    first-order absorbing side walls, so the faces' absorbing edges border it.
+    """
+    options = _face_options(options)
+    _, model, problem, rows, paths = _face_problem(d, cell)
+    functional = _face_objective(rows, paths, shared=False)
+
+    def objective(t):
+        m = model.with_material("lo", gfem.Material(mu_r=scaled_law(MU_COVER_LAW, t)))
+        m = m.replace(mesh=jax.lax.stop_gradient(m.mesh))
+        return functional(gfem.solve(m, problem, options=options))
+
+    return _law_case(objective, MU_COVER_LAW, seed)
+
+
 def _face_sheet_line(mesh, sheet):
     """The glued line with wave ports at both ends: the sheet meets both faces."""
     return gfem.Model(
@@ -3681,7 +3752,7 @@ FACE_BUILDERS = {
         ("driven_wave", name, variant): _face_material
         for variant, names in FACE_INPUTS.items()
         for name in names
-        if name not in ("law", "nodes")
+        if name not in ("law", "mu_law", "nodes")
     },
     **{
         ("driven_wave", "nodes", variant): _face_nodes
@@ -3691,6 +3762,10 @@ FACE_BUILDERS = {
     **{
         ("driven_wave", "law", variant): _face_law
         for variant in ("face_lossy", "face_absorbing")
+    },
+    **{
+        ("driven_wave", "mu_law", variant): _face_mu_law
+        for variant in ("face_mu_lossy", "face_mu_absorbing")
     },
     ("driven_wave", "fill", "face_sheet_conductor"): _face_sheet,
     ("driven_wave", "fill", "face_sheet_impedance"): _face_sheet,
@@ -3810,18 +3885,24 @@ def _junction_beside_law(d: Designs, cell: Cell, options, seed: int) -> Case:
 
     Ratios (`_law_ratios`) in the sub layer's eps_r, the junction's L (scaled
     by ``1 + t``) or the interface's nodes; the probed field (`_probe`, the
-    phase rule's multiplier nonzero) in the sub layer's eps_r.
+    phase rule's multiplier nonzero) in the sub layer's eps_r. The
+    ``"mu_law"`` variant: the cover a lossy Lorentz permeability law instead
+    (`junction_mu_line`), whose curl form carries 7 % of the mode energy, the
+    probed field in the nodes too. A cover's own eps_r has no traced form
+    beside a law (a `gfem.MaterialField` holds none), so the material input
+    is the sub layer's.
     """
     mesh = d.junction
     problem = gfem.Eigenmode(target=JUNCTION_TARGET)
     read = _probe if cell.problem == "eigenmode_field" else _law_ratios
+    line = junction_mu_line if cell.variant == "mu_law" else junction_law_line
 
     def solve(model):
         return read(gfem.solve(model, problem, options=options))
 
     rng = np.random.default_rng(seed)
     if cell.input == "nodes":
-        model = junction_law_line(mesh)
+        model = line(mesh)
         morph = boundary_morph(model, "sub__cover", grows="sub")
         return Case(
             lambda t: solve(model.replace(mesh=morph(t))),
@@ -3833,16 +3914,14 @@ def _junction_beside_law(d: Designs, cell: Cell, options, seed: int) -> Case:
         )
     if cell.input == "lumped":
         return Case(
-            lambda t: solve(
-                junction_law_line(mesh, inductance=JUNCTION_L * (1 + t[0]))
-            ),
+            lambda t: solve(line(mesh, inductance=JUNCTION_L * (1 + t[0]))),
             jnp.zeros(1),
             rng,
             step=1e-3,
             taylor=1e-1,
         )
     return Case(
-        lambda p: solve(junction_law_line(mesh, p)),
+        lambda p: solve(line(mesh, p)),
         junction_values(mesh)["sub"]["eps_r"],
         rng,
         step=STEPS["eps_r"],
@@ -4909,6 +4988,12 @@ def _port_mode_lower(d: Designs, cell: Cell, options, seed: int) -> Case:
     def objective(p):
         field = gfem.MaterialField(**{**others, name: p}, axes=axes)
         model = port_mode_line(mesh, field, path=polarity is None, polarity=polarity)
+        if cell.variant == "mu_beside":
+            # a frozen permeability law in the layer beside the design: a
+            # MaterialField holds no law, so it sits on "hi"
+            model = model.with_material(
+                "hi", gfem.Material(eps_r=2.0, mu_r=MU_COVER_LAW)
+            )
         result = gfem.solve(model, problem, options=options)
         return port_mode_functional(result, PORT_MODE_FREQUENCIES)
 
@@ -5056,12 +5141,32 @@ def _port_mode_law(
     return _law_case(objective, COVER_LAW, seed)
 
 
+def _port_mode_mu_law(d: Designs, cell: Cell, options, seed: int) -> Case:  # noqa: ARG001
+    """The lower layer's permeability-law parameters, normalized (`MU_COVER_LAW`)."""
+    options = _port_mode_tight(options)
+    mesh = d.wave_mesh
+    problem = gfem.PortMode("p1", PORT_MODE_FREQUENCIES)
+
+    def objective(t):
+        lower = gfem.Material(eps_r=2.5, mu_r=scaled_law(MU_COVER_LAW, t))
+        result = gfem.solve(port_mode_line(mesh, lower), problem, options=options)
+        return port_mode_functional(result, PORT_MODE_FREQUENCIES)
+
+    return _law_case(objective, MU_COVER_LAW, seed)
+
+
 def _port_mode_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """Gamma and Z_PV of p1 as the side walls move, with the faces sliding."""
+    """Gamma and Z_PV of p1 as the side walls move, with the faces sliding.
+
+    Variant ``mu``: the lower layer holds a frozen permeability law.
+    """
     if cell.variant == "pml":
         return _port_mode_pml_nodes(d, cell, options, seed)
     options = _port_mode_tight(options)
-    model = port_mode_line(d.wave_mesh, gfem.Material(eps_r=4.0, tan_delta=0.05))
+    lower = gfem.Material(eps_r=4.0, tan_delta=0.05)
+    if cell.variant == "mu":
+        lower = gfem.Material(eps_r=4.0, tan_delta=0.05, mu_r=MU_COVER_LAW)
+    model = port_mode_line(d.wave_mesh, lower)
     problem = gfem.PortMode("p1", PORT_MODE_FREQUENCIES)
     morph = boundary_morph(model, "side", sliding_ports=("p1", "p2"))
 
@@ -5143,6 +5248,7 @@ PORT_MODE_BUILDERS = {
         for name in ("eps_r", "conductivity", "tan_delta", "mu_r", "eps_r_axes")
     },
     ("port_mode", "law"): _port_mode_law,
+    ("port_mode", "mu_law"): _port_mode_mu_law,
     ("port_mode", "fill"): _port_mode_sheet,
     ("port_mode", "lumped"): _port_mode_sheet,
 }
@@ -5442,6 +5548,12 @@ VARIANT_BUILDERS = {
         for name in ("eps_r", "lumped", "nodes")
     },
     ("eigenmode_field", "eps_r", "lorentz"): _junction_beside_law,
+    **{
+        ("eigenmode_participation", name, "mu_law"): _junction_beside_law
+        for name in ("eps_r", "lumped", "nodes")
+    },
+    ("eigenmode_field", "eps_r", "mu_law"): _junction_beside_law,
+    ("eigenmode_field", "nodes", "mu_law"): _junction_beside_law,
     ("electric_energy_eigenmode", "eps_r", "lorentz"): _energy_eigen,
 }
 
@@ -5487,7 +5599,7 @@ def _unsplit(cells):
 def test_gradient_matrix_matches_central_differences(designs, cell):
     case = _case(designs, cell, production=False)
     grad = jax.grad(case.objective)(case.p)
-    if cell.input == "law":
+    if cell.input in ("law", "mu_law"):
         # every normalized law parameter moves the objective; on the
         # electrostatic problem, every one its static permittivity reads, and
         # the frequency parameters are exact zeros

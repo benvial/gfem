@@ -27,6 +27,7 @@ from gfem._port_section import PLANE_RTOL, PortSection
 
 __all__ = [
     "current_functionals",
+    "current_pieces",
     "impedance",
     "layer_regions",
     "path_current",
@@ -317,11 +318,21 @@ def path_current(
     ``gamma[i]`` (1/m) and ``frequency[i]`` (Hz). ``name`` is the wave port
     the field belongs to and ``subject`` what reads it, for messages.
     """
-    ln, lt = current_functionals(space, basis, path, name, subject)
     s = space.section.scale
     omega = 2 * math.pi * np.asarray(frequency, float)
     g = np.asarray(gamma) * s  # per local unit
-    return 1j / (omega * scipy.constants.mu_0 * s) * (coords @ ln + g * (coords @ lt))
+    if not space.section.mu_laws:
+        ln, lt = current_functionals(space, basis, path, name, subject)
+        return (
+            1j / (omega * scipy.constants.mu_0 * s) * (coords @ ln + g * (coords @ lt))
+        )
+    # nu_tt = piece 0 + sum_g theta_g(omega_f) piece 1+g, read at each row's own
+    # frequency; H is not conjugated, so theta is not either
+    ln, lt = current_pieces(space, basis, path, name, subject)
+    thetas = np.array([space.mu_thetas(w) for w in omega])  # (n, G)
+    weights = np.concatenate([np.ones((len(omega), 1)), thetas], axis=1)
+    amps = (coords @ ln.T + g[:, None] * (coords @ lt.T)) * weights
+    return 1j / (omega * scipy.constants.mu_0 * s) * amps.sum(axis=1)
 
 
 def path_rows(
@@ -372,6 +383,28 @@ def current_functionals(
     hn, ht = space.magnetic_parts(basis.T, pts)
     ln = np.einsum("kpc,pc->k", hn, wts[:, :2])
     lt = np.einsum("kpc,pc->k", ht, wts[:, :2])
+    return ln, lt
+
+
+def current_pieces(
+    space: PortModeSpace,
+    basis: np.ndarray,
+    path: np.ndarray,
+    name: str,
+    subject: str = "WavePort",
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""`current_functionals` of each piece of ``nu_tt``, one point evaluation each.
+
+    ``l_n`` and ``l_t`` of shape ``(1 + G, k)``: piece 0 is the stored
+    :math:`\nu_{tt}` (:math:`1/\mu_\infty` on a permeability law's region),
+    piece :math:`1+g` the region of law :math:`g`. The functionals at
+    :math:`\omega` are piece 0 plus :math:`\theta_g(\omega)` times piece
+    :math:`1+g` (`PortModeSpace.mu_thetas`).
+    """
+    pts, wts = path_rule(space.section, path, name, "current_path", subject)
+    parts = space.magnetic_part_pieces(basis.T, pts)
+    ln = np.array([np.einsum("kpc,pc->k", hn, wts[:, :2]) for hn, _ in parts])
+    lt = np.array([np.einsum("kpc,pc->k", ht, wts[:, :2]) for _, ht in parts])
     return ln, lt
 
 

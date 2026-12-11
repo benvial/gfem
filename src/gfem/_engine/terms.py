@@ -85,7 +85,6 @@ from gfem._engine.coefficients import (
     element_axes,
     element_tensors,
     element_values,
-    mu_law_message,
     per_axis_elements,
     principal_values,
     surface_coefficient,
@@ -122,6 +121,7 @@ __all__ = [
     "law_faces",
     "lumped_ports",
     "mass_derivatives",
+    "mu_law_faces",
     "pieces",
     "polynomial_law",
     "port_vectors",
@@ -130,7 +130,7 @@ __all__ = [
     "surface_impedance_slope",
     "susceptibility_pieces",
     "wave_port_coefficients",
-    "wave_port_piece",
+    "wave_port_pieces",
     "wavenumber",
 ]
 
@@ -903,7 +903,7 @@ def conductivity_piece(
     )
 
 
-def pieces(
+def pieces(  # noqa: PLR0915
     model: Model,
     built: EngineMesh,
     order: int,
@@ -1026,11 +1026,12 @@ def pieces(
         _refuse_absorbing_blends(model)
         surfaces, owner = absorbing_faces(model, order=1)
         admittance, curl = absorbing_coefficients(model, surfaces, owner)
-        # the faces a permittivity law owns leave the shared pieces
-        # (coefficient and owner) for their law's face pieces
+        # the faces a permittivity or permeability law owns leave the shared
+        # pieces (coefficient and owner) for their law's face pieces
         laws = law_faces(model, surfaces, owner)
+        mu_laws = mu_law_faces(model, surfaces, owner)
         on_law = np.zeros(len(owner), bool)
-        for _, lf in laws:
+        for _, lf in (*laws, *mu_laws):
             on_law |= lf
         form = _tangential(built, surfaces, order, tris)
         y_cf = surface_coefficient(built, admittance)
@@ -1083,6 +1084,19 @@ def pieces(
                     faces=faces,
                 )
             )
+        if mu_laws:
+            out.extend(
+                _mu_law_absorbing_pieces(
+                    model,
+                    built,
+                    order,
+                    laws=mu_laws,
+                    absorbing=(surfaces, second, owner),
+                    form=form,
+                    tris=tris,
+                    faces=faces,
+                )
+            )
 
     for index, b in enumerate(model.boundaries):
         if isinstance(b, Conductor):
@@ -1097,7 +1111,11 @@ def pieces(
 
 
 def absorbing_coefficients(
-    model: Model, surfaces: tuple[str, ...], owner: np.ndarray
+    model: Model,
+    surfaces: tuple[str, ...],
+    owner: np.ndarray,
+    *,
+    at_infinity: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-triangle coefficients of the absorbing terms.
 
@@ -1106,6 +1124,11 @@ def absorbing_coefficients(
     behind it (`anisotropic_elements`) takes the admittance tensor
     `anisotropy.admittance` instead: the first coefficient is then ``(n,
     3, 3)``, holding ``sqrt(e / m)`` times the identity on the other faces.
+
+    The faces behind a permittivity law or a permeability law are zero: they
+    take their law's face pieces. With ``at_infinity`` the permeability-law
+    faces keep their coefficient at mu_inf, which `_mu_law_absorbing_pieces`
+    scales by its theta.
 
     Raises:
         ValueError: The admittance of an anisotropic face is undefined.
@@ -1119,7 +1142,11 @@ def absorbing_coefficients(
     e = np.real(
         element_values(model, "eps_r", per_axis=1.0, law=1.0) * (1.0 - 1j * tan)
     )
-    m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
+    # mu_inf on a permeability-law region (`dispersion.high_frequency_mu`)
+    m = np.array(np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0)))
+    mu_laws = mu_law_faces(model, surfaces, owner)
+    for mlr in dispersion.mu_law_regions(model):
+        m[model.mesh.elements(mlr.region)] = float(mlr.law.mu_inf)
     values = np.stack([_absorbing(e, m, 1), _absorbing(e, m, 2)], axis=1)
     out = np.zeros((len(owner), 2))
     ok = owner >= 0
@@ -1132,21 +1159,28 @@ def absorbing_coefficients(
     mesh = model.mesh
     tensor = ok & anisotropic_elements(model)[np.maximum(owner, 0)]
     tensor &= np.isin(mesh.triangle_tags, [mesh.region(s).tag for s in surfaces])
-    if not tensor.any():
-        return first, curl
-    eps = _tensors(np.real(dispersion.high_frequency_eps(model)))
-    mu = _tensors(np.real(element_tensors(model, "mu_r", mu_law=1.0)))
-    normals = _face_normals(mesh)
-    y = first[:, None, None] * np.eye(3)
-    for surface in surfaces:
-        on = tensor & (mesh.triangle_tags == mesh.region(surface).tag)
-        if on.any():
-            y[on] = anisotropy.admittance(
-                eps[owner[on]],
-                mu[owner[on]],
-                normals[on],
-                where=f"Absorbing {surface!r}",
-            )
+    y: np.ndarray = first
+    if tensor.any():
+        eps = _tensors(np.real(dispersion.high_frequency_eps(model)))
+        mu = _tensors(np.real(dispersion.high_frequency_mu(model)))
+        normals = _face_normals(mesh)
+        y = first[:, None, None] * np.eye(3)
+        for surface in surfaces:
+            on = tensor & (mesh.triangle_tags == mesh.region(surface).tag)
+            if on.any():
+                y[on] = anisotropy.admittance(
+                    eps[owner[on]],
+                    mu[owner[on]],
+                    normals[on],
+                    where=f"Absorbing {surface!r}",
+                )
+    # after the tensor branch: it writes the admittance of an anisotropic
+    # permeability-law face too, which would otherwise count twice (here and
+    # in the law's piece)
+    if not at_infinity:
+        for _, lf in mu_laws:
+            y[lf] = 0.0
+            curl[lf] = 0.0
     return y, curl
 
 
@@ -1173,26 +1207,46 @@ def check_absorbing(model: Model, *, dispersive: bool = False) -> None:
 
     Structural: it reads which materials are anisotropic or dispersive,
     never values. ``dispersive`` admits a face behind a permittivity law's
-    region: the driven problem's face pieces read sqrt(Re eps(omega)), which
-    is not analytic in omega, so the eigenmode problem refuses it.
-    Whether Re eps > 0 there is checked per frequency
+    or a permeability law's region: the driven problem's face pieces read
+    sqrt(Re eps(omega)) or 1 / sqrt(Re mu(omega)), which are not analytic in
+    omega, so the eigenmode problem refuses them. Whether Re eps > 0 and
+    Re mu > 0 there is checked per frequency
     (`gfem._engine.dispersion.check_frequencies`).
 
     Raises:
         NotImplementedError: A second-order `Absorbing` surface has an
             anisotropic element behind a face (`anisotropic_elements`);
             without ``dispersive``, an `Absorbing` surface has an element of
-            a permittivity law's region behind a face (an absorbing boundary
-            on a dispersive region); an `Absorbing` surface has a face on a
-            permeability-law region.
+            a permittivity law's or a permeability law's region behind a
+            face (an absorbing boundary on a dispersive region); an
+            `Absorbing` surface has a face on a region with both laws.
     """
     dispersion.refuse_tensor_absorbing(model)
-    # the admittance and the second-order term read mu_r as a number
-    for region, surfaces in dispersion.absorbing_surfaces(
+    behind = dispersion.absorbing_surfaces(
         model,
         dispersion.mu_law_regions(model),  # ty: ignore[invalid-argument-type]
-    ).items():
-        raise NotImplementedError(mu_law_message(f"Absorbing {surfaces[0]!r}", region))
+    )
+    # one law key per piece: a region with both laws has no face piece
+    both = {lr.region for lr in dispersion.law_regions(model)}
+    for region, surfaces in behind.items():
+        if region in both:
+            raise NotImplementedError(
+                f"Absorbing {surfaces[0]!r} lies on region {region!r}, whose "
+                "material has both a permittivity law and a permeability law: "
+                "its absorbing face piece would carry two laws, which is not "
+                "supported. Put a constant-material layer between the region "
+                "and the boundary."
+            )
+    if not dispersive:
+        for region, surfaces in behind.items():
+            raise NotImplementedError(
+                f"Absorbing {surfaces[0]!r} lies on region {region!r}, whose "
+                "mu_r is a permeability law: an absorbing boundary on a "
+                "dispersive region is not supported by the eigenmode problem "
+                "(its admittance sqrt(eps / Re mu(omega)) is not analytic in "
+                "omega). Put a constant-permeability layer between the region "
+                "and the boundary, or solve a gfem.Driven sweep."
+            )
     if not dispersive:
         for region, surfaces in dispersion.absorbing_surfaces(model).items():
             raise NotImplementedError(
@@ -1273,6 +1327,29 @@ def law_faces(
     return out
 
 
+def mu_law_faces(
+    model: Model, surfaces: tuple[str, ...], owner: np.ndarray
+) -> list[tuple[dispersion.MuLawRegion, np.ndarray]]:
+    """The faces of ``surfaces`` behind each permeability law region.
+
+    The `law_faces` of the permeability laws: one boolean per gfem triangle
+    for each region with such a face.
+    """
+    laws = dispersion.mu_law_regions(model)
+    if not laws or not surfaces:
+        return []
+    mesh = model.mesh
+    tags = mesh._topology.surface_tags  # noqa: SLF001 - either dimension's faces
+    on = np.isin(tags, [mesh.region(s).tag for s in surfaces])
+    on &= owner >= 0
+    out = []
+    for mlr in laws:
+        lf = on & mlr.mask[np.maximum(owner, 0)]
+        if lf.any():
+            out.append((mlr, lf))
+    return out
+
+
 def _law_absorbing_pieces(
     model: Model,
     built: EngineMesh,
@@ -1299,6 +1376,8 @@ def _law_absorbing_pieces(
     """
     surfaces, second, owner = absorbing
     scale = built.scale
+    # a permittivity-law face holds no permeability law (`check_absorbing`),
+    # so the placeholder mu_r is never a law's here
     m = np.real(element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))[
         np.maximum(owner, 0)
     ]
@@ -1394,6 +1473,139 @@ def _law_absorbing_pieces(
     return out
 
 
+def _mu_law_absorbing_pieces(
+    model: Model,
+    built: EngineMesh,
+    order: int,
+    *,
+    laws: list[tuple[dispersion.MuLawRegion, np.ndarray]],
+    absorbing: tuple[tuple[str, ...], tuple[str, ...], np.ndarray],
+    form: Any,
+    tris: Any,
+    faces: np.ndarray | None,
+) -> list[Piece]:
+    r"""The absorbing face pieces of each permeability law.
+
+    On the faces a law region owns (``laws``, from `mu_law_faces`): order 1
+    :math:`\theta_1 = i k_0 \sqrt{\mu_\infty/\mathrm{Re}\,\mu(\omega)}` with
+    the shared coefficient at :math:`\mu_\infty` (:math:`\sqrt{e/\mu_\infty}`, or
+    the admittance tensor of an anisotropic permittivity), and on the
+    second-order surfaces
+    :math:`\theta_2 = (\mu_\infty/\mathrm{Re}\,\mu)^{3/2}/(2 i k_0)` with
+    coefficient :math:`1/(\mu_\infty\sqrt{e\mu_\infty})`: the products are the
+    shared pieces' coefficients at :math:`\mu = \mathrm{Re}\,\mu(\omega)`.
+    The real part makes :math:`\theta` non-analytic, so these serve the driven
+    problem only (`check_absorbing`); ``d_theta`` is the slope along real
+    :math:`\omega`. A law's parameters are its law key
+    (:math:`\mu_\infty` included: the explicit :math:`\sqrt{\mu_\infty}` of
+    theta cancels the coefficient's); the material leaves are not traced, so
+    no piece holds ``derivatives``. Probed at `_LAW_PROBE`;
+    :math:`\mathrm{Re}\,\mu > 0` at the output frequencies is
+    `gfem._engine.dispersion.check_frequencies`' check. ``absorbing`` is
+    ``(surfaces, second-order surfaces, owner)``.
+    """
+    surfaces, second, owner = absorbing
+    scale = built.scale
+    first_inf, curl_inf = absorbing_coefficients(
+        model, surfaces, owner, at_infinity=True
+    )
+    first_owner = _owned(model, surfaces, owner, faces)
+    mesh = model.mesh
+    on_second = np.isin(mesh.triangle_tags, [mesh.region(s).tag for s in second])
+    if second:
+        region = boundary_region(built, second)
+        ds = quadrature.ds(order, definedon=region, definedonelements=tris)
+        second_owner = _owned(model, second, owner, faces)
+
+    def k(w: complex) -> complex:
+        return w * scale / const.c
+
+    out = []
+    for mlr, lf in laws:
+        law = mlr.law
+        mu_inf = float(law.mu_inf)
+
+        def mu(w: complex, law: Any = law, mu_inf: float = mu_inf) -> float:
+            """The real part of mu at ω (of its continuation off the real axis)."""
+            return mu_inf + dispersion.susceptibility(law, w).real
+
+        def theta(w: complex, mu: Any = mu, mu_inf: float = mu_inf) -> complex:
+            return 1j * k(w) * cmath.sqrt(mu_inf / mu(w))
+
+        def d_theta(
+            w: complex, theta: Any = theta, mu: Any = mu, law: Any = law
+        ) -> complex:
+            # d/dω [i k sqrt(m_inf / m)] = θ (1 / ω - m' / (2 m))
+            slope = dispersion.d_susceptibility(law, w).real
+            return theta(w) * (1 / w - slope / (2 * mu(w)))
+
+        def by_parameter(
+            w: complex, theta: Any = theta, mu: Any = mu, law: Any = law
+        ) -> dict[tuple, complex]:
+            # d/dp [i k sqrt(e / Re mu)] per unit coefficient sqrt(e / mu_inf)
+            # = -θ Re(d mu/dp) / (2 Re mu), mu_inf included
+            factor = -theta(w) / (2 * mu(w))
+            return {p: factor * d.real for p, d in dispersion.d_mu(law, w).items()}
+
+        y = np.where(lf[:, None, None] if first_inf.ndim == 3 else lf, first_inf, 0.0)
+        y_cf = surface_coefficient(built, y)
+        out.append(
+            Piece(
+                f"absorbing mu {mlr.region}",
+                theta,
+                lambda u, v, y_cf=y_cf: form(u, v, y_cf),
+                kind="trace",
+                coefficient=y_cf,
+                region=form.region,
+                frequency_class="nonpolynomial",
+                d_theta=d_theta,
+                owner=np.where(lf, first_owner, -1),
+                probe=_LAW_PROBE,
+                law=(mlr.key, by_parameter),
+            )
+        )
+        curl = lf & on_second
+        if not curl.any():
+            continue
+
+        def theta2(w: complex, mu: Any = mu, mu_inf: float = mu_inf) -> complex:
+            return (mu_inf / mu(w)) ** 1.5 / (2j * k(w))
+
+        def d_theta2(
+            w: complex, theta2: Any = theta2, mu: Any = mu, law: Any = law
+        ) -> complex:
+            # d/dω [(m_inf / m)^(3/2) / (2 i k)] = -θ2 (1 / ω + 3 m' / (2 m))
+            slope = dispersion.d_susceptibility(law, w).real
+            return -theta2(w) * (1 / w + 3 * slope / (2 * mu(w)))
+
+        def by_parameter2(
+            w: complex, theta2: Any = theta2, mu: Any = mu, law: Any = law
+        ) -> dict[tuple, complex]:
+            # per unit coefficient: -3/2 θ2 Re(d mu/dp) / Re mu
+            factor = -1.5 * theta2(w) / mu(w)
+            return {p: factor * d.real for p, d in dispersion.d_mu(law, w).items()}
+
+        c_cf = surface_p0(built, np.where(curl, curl_inf, 0.0))
+        out.append(
+            Piece(
+                f"absorbing order 2 mu {mlr.region}",
+                theta2,
+                lambda u, v, c_cf=c_cf: (
+                    c_cf * ngs.curl(u).Trace() * ngs.curl(v).Trace() * ds
+                ),
+                kind="curl trace",
+                coefficient=c_cf,
+                region=region,
+                frequency_class="nonpolynomial",
+                d_theta=d_theta2,
+                owner=np.where(curl, second_owner, -1),
+                probe=_LAW_PROBE,
+                law=(mlr.key, by_parameter2),
+            )
+        )
+    return out
+
+
 def absorbing_shape_unsupported(model: Model) -> str | None:
     """Why shape gradients of ``model`` are unavailable here, or None.
 
@@ -1461,6 +1673,9 @@ def absorbing_derivatives(
     ``sqrt(m / e)`` and ``1 / (e sqrt(e m))``.
     """
 
+    # a permeability-law face has owner -1 in the shared pieces, and a
+    # permittivity-law face holds no permeability law: the placeholder mu_r is
+    # never read where it differs from the material
     def em() -> tuple[np.ndarray, np.ndarray]:
         e = np.real(
             element_values(model, "eps_r", per_axis=1.0, law=1.0) * _loss(model)
@@ -1520,6 +1735,9 @@ def _absorbing_axis_derivatives(
         eps = principal_values(model, "eps_r")
         tan = np.real(principal_values(model, "tan_delta"))
         e = np.real(eps * (1.0 - 1j * tan))[behind]
+        # a face with a tensor admittance behind a permeability law has owner
+        # -1 in the shared pieces, and an eps-law face holds no mu law, so the
+        # placeholder is never read where it differs from the material
         m = np.real(principal_values(model, "mu_r", mu_law=1.0))[behind]
         by_e, by_m = anisotropy.admittance_derivatives(
             e,
@@ -1824,22 +2042,37 @@ def _impedance(
     return _rlc(label, built.scale, [sheet], "trace", index, inputs=inputs)
 
 
-def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
-    """Per-triangle coefficient of a wave port's Robin term on ``surface``.
+def wave_port_coefficients(
+    model: Model, surface: str, law: dispersion.MuLawRegion | None = None
+) -> np.ndarray:
+    r"""Per-triangle coefficient of a wave port's Robin term on ``surface``.
 
     ``1 / mu_r`` of the solve-domain element behind each face (`face_owner`),
-    zero off the surface. When an anisotropic element is behind a face
-    (`anisotropic_elements`: structural, never on values), the coefficient
-    is ``(n, 3, 3)``: the port's tangential inverse-permeability tensor ``A
-    = N mu_r^-1 N^T`` (`anisotropy.tangential_inverse_permeability`, the
-    absorbing boundary's ``A``) on those faces and ``1 / mu_r`` times the
-    identity on the others. On a port cross-section (transverse-anisotropic)
-    ``A`` is the section's ``nu_tt`` in the global frame.
+    zero off the surface; ``1 / mu_inf`` on a permeability-law face (the
+    law's remainder is `wave_port_pieces`' piece of that law). When an
+    anisotropic element is behind a face (`anisotropic_elements`:
+    structural, never on values), the coefficient is ``(n, 3, 3)``: the
+    port's tangential inverse-permeability tensor ``A = N mu_r^-1 N^T``
+    (`anisotropy.tangential_inverse_permeability`, the absorbing boundary's
+    ``A``) on those faces and ``1 / mu_r`` times the identity on the others.
+    On a port cross-section (transverse-anisotropic) ``A`` is the section's
+    ``nu_tt`` in the global frame.
+
+    With ``law``, the coefficient of that law's piece: the permeability is
+    one on the law's tetrahedra and the coefficient zero on every other
+    face, so that the law's :math:`\theta_g` multiplies a unit
+    :math:`A` (1, or the projector :math:`N N^\mathsf{T}` of a tensor face).
     """
     mesh = model.mesh
     owner = face_owner(model)
     on = mesh.triangle_tags == mesh.region(surface).tag
-    mu = element_tensors(model, "mu_r", mu_law=1.0)
+    if law is None:
+        mu = dispersion.high_frequency_mu(model)
+    else:
+        mu = np.ones_like(element_tensors(model, "mu_r", mu_law=1.0))
+        if mu.ndim == 3:
+            mu = np.where(np.eye(3, dtype=bool), mu, 0.0)
+        on = on & (owner >= 0) & law.mask[np.maximum(owner, 0)]
     tensor = on & (owner >= 0) & anisotropic_elements(model)[np.maximum(owner, 0)]
     scalar = mu if mu.ndim == 1 else mu[:, 0, 0]
     values = np.zeros(len(owner), np.result_type(mu, float))
@@ -1854,16 +2087,17 @@ def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
     return out
 
 
-def wave_port_piece(
+def wave_port_pieces(
     model: Model,
     built: EngineMesh,
     order: int,
     *,
     port: str,
     surface: str,
-    theta: Tabulated,
+    gamma0: np.ndarray,
+    omegas: np.ndarray,
     stretch: Stretch | None = None,
-) -> Piece:
+) -> list[Piece]:
     r"""The Robin term of a wave port, :math:`\theta\int (A E_t)\cdot v_t`.
 
     The integral runs over the port's surface.
@@ -1877,12 +2111,44 @@ def wave_port_piece(
     :math:`(\det J)^{-1} P A P^\mathsf{T}` for a tensor :math:`A`, and
     :math:`(N\Lambda^{-1}N^\mathsf{T})\,A` for a scalar one, as the port
     section's: the port stays exact for its own mode.
+
+    The first piece, ``"waveport {port}"``, has :math:`\theta = \gamma_0`
+    and :math:`A` at :math:`1/\mu_\infty` on a face behind a permeability
+    law. Each law with a face on the surface adds ``"waveport {port} mu
+    {region}"``: :math:`\theta = \gamma_0(\omega)\,(1/\mu_g(\omega) -
+    1/\mu_{\infty,g})` (`gfem._engine.dispersion.nu_shift`) times the same
+    form at unit permeability on the law's tetrahedra. The pieces sum to the
+    constant-permeability term at each frequency, and stay affine in the
+    sweep. A law with no face on the surface adds none.
+
+    Args:
+        gamma0: ``(n_freq,)`` the Robin :math:`\gamma_0` per file unit.
+        omegas: ``(n_freq,)`` the angular frequencies of ``gamma0``, rad/s.
     """
     form = _tangential(built, (surface,), order)
-    coef = surface_coefficient(built, wave_port_coefficients(model, surface))
-    if stretch is not None:
-        coef = _stretched_trace(model, built, surface, stretch, coef)
-    return Piece(f"waveport {port}", theta, lambda u, v: form(u, v, coef), kind="port")
+
+    def piece(name: str, coefficient: np.ndarray, theta: np.ndarray) -> Piece:
+        coef = surface_coefficient(built, coefficient)
+        if stretch is not None:
+            coef = _stretched_trace(model, built, surface, stretch, coef)
+        return Piece(
+            name,
+            Tabulated(omegas, theta),
+            lambda u, v: form(u, v, coef),
+            kind="port",
+        )
+
+    out = [piece(f"waveport {port}", wave_port_coefficients(model, surface), gamma0)]
+    for lr, _ in mu_law_faces(model, (surface,), face_owner(model)):
+        shift = np.array([dispersion.nu_shift(lr.law, w) for w in omegas], complex)
+        out.append(
+            piece(
+                f"waveport {port} mu {lr.region}",
+                wave_port_coefficients(model, surface, lr),
+                gamma0 * shift,
+            )
+        )
+    return out
 
 
 def _stretched_trace(

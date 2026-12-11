@@ -151,6 +151,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         ("driven", ["permeability", "loss tangent"], 6),
         ("driven", ["lumped values"], 5),
         ("driven", ["permittivity-law parameters"], 10),
+        ("driven", ["permeability-law parameters"], 2),
         ("driven", ["density of a metal-dielectric blend"], 3),
         ("eigenmode", ["permeability", "loss tangent"], 2),
         ("eigenmode", ["lumped values"], 3),
@@ -159,6 +160,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         ("port_mode", ["permeability", "loss tangent"], 2),
         ("port_mode", ["lumped values"], 1),
         ("port_mode", ["permittivity-law parameters"], 2),
+        ("port_mode", ["permeability-law parameters"], 1),
         ("driven_periodic_plain", ["permittivity-law parameters"], 1),
         # eps_r and mu_r of the half-spaces behind the faces of the Floquet cell
         (
@@ -175,7 +177,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             ["permittivity and permeability of a Floquet port's half-spaces"],
             2,
         ),
-        ("eigenmode_participation", ["lumped values"], 7),
+        ("eigenmode_participation", ["lumped values"], 8),
         ("eigenmode_field", ["lumped values"], 1),
         ("electric_energy", ["loss tangent"], 1),
         ("electric_energy", ["permittivity-law parameters"], 1),
@@ -212,6 +214,10 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             "(direct solver, uniform and adaptive sweep)"
         ),
         (
+            "Driven with respect to the permeability-law parameters "
+            "(direct solver, uniform sweep)"
+        ),
+        (
             "Driven with respect to the density of a metal-dielectric blend "
             "(direct solver, uniform sweep)"
         ),
@@ -229,6 +235,10 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
         "Port mode problem with respect to the lumped values (direct solver)",
         (
             "Port mode problem with respect to the permittivity-law parameters "
+            "(direct solver)"
+        ),
+        (
+            "Port mode problem with respect to the permeability-law parameters "
             "(direct solver)"
         ),
         (

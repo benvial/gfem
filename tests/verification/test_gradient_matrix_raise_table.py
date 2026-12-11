@@ -176,11 +176,13 @@ PORT_FACE_CASES = (
     "driven_wave_shared_face",
     "driven_wave_face_sheet",
     "driven_wave_face_law",
+    "driven_wave_face_mu_law",
 )
 PORT_FACE_NAMES = (
     "port_mode",
     "port_mode_bend",
     "port_mode_law",
+    "port_mode_mu_law",
     "port_mode_sheet",
     "port_mode_lumped",
     *PORT_FACE_CASES,
@@ -470,6 +472,19 @@ FACE_LAW_KINDS = [
     ("law", "dielectric", "eps_inf"),
     *(("law", "dielectric", 0, f.name) for f in dataclasses.fields(FACE_LAW.terms[0])),
 ]
+#: The law of the face region of `driven_wave_face_mu_law`: a lossy Lorentz term
+#: with Re mu > 0 at 20 GHz.
+FACE_MU_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40e9, damping=2e9)],
+)
+FACE_MU_LAW_KINDS = [
+    ("mu_law", "dielectric", "mu_inf"),
+    *(
+        ("mu_law", "dielectric", 0, f.name)
+        for f in dataclasses.fields(FACE_MU_LAW.terms[0])
+    ),
+]
 FACE_SHEET_KINDS = [
     ("boundary", 2, "fill", "fill"),
     *(("boundary", 2, v) for v in ("resistance", "inductance", "capacitance")),
@@ -482,6 +497,7 @@ FACE_KINDS = {
     "driven_wave_shared_face": [("nodes",), ("material", "fill", "eps_r")],
     "driven_wave_face_sheet": [("nodes",), *FACE_SHEET_KINDS],
     "driven_wave_face_law": [("nodes",), *FACE_LAW_KINDS],
+    "driven_wave_face_mu_law": [("nodes",), *FACE_MU_LAW_KINDS],
 }
 
 
@@ -491,7 +507,11 @@ def _face_outcome(name, out, kind):
         return ZERO
     leaf = out.rsplit(".", 1)[-1]
     # p1 has a voltage path on the lone-port line
-    path = name in ("driven_wave_face", "driven_wave_face_law")
+    path = name in (
+        "driven_wave_face",
+        "driven_wave_face_law",
+        "driven_wave_face_mu_law",
+    )
     if out == "s.values" or leaf == "gamma":
         return GRADIENT
     if out == "s.z_ref" or leaf == "Z_PV":
@@ -1222,6 +1242,25 @@ EXPECTED |= {
     ("port_mode_law", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
     for kind in [("nodes",), *PORT_MODE_LAW_KINDS]
+}
+
+# A permeability law in a wave port's cross-section: every law parameter
+# differentiates gamma and Z_PV, as a permittivity law's do. One Lorentz term,
+# with Re mu > 0 at 10 GHz.
+PORT_MODE_MU_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40e9, damping=2e9)],
+)
+PORT_MODE_MU_LAW_KINDS = [
+    ("mu_law", "fill", "mu_inf"),
+    ("mu_law", "fill", 0, "delta_eps"),
+    ("mu_law", "fill", 0, "resonance_frequency"),
+    ("mu_law", "fill", 0, "damping"),
+]
+EXPECTED |= {
+    ("port_mode_mu_law", out, kind): _port_mode_outcome(out, kind, path=True)
+    for out in PORT_MODE_OUTPUTS
+    for kind in [("nodes",), *PORT_MODE_MU_LAW_KINDS]
 }
 
 # The stack with a permittivity law on its nitride: the table's
@@ -2113,6 +2152,10 @@ def driven_port_face_cases(tmp_path_factory, sheet_mesh):
             line(gfem.Material(eps_r=FACE_LAW)),
             gfem.Driven(frequency=20e9),
         ),
+        "driven_wave_face_mu_law": (
+            line(gfem.Material(eps_r=2.0, mu_r=FACE_MU_LAW)),
+            gfem.Driven(frequency=20e9),
+        ),
     }
 
 
@@ -2798,6 +2841,7 @@ CASE_GROUPS = {
         "driven_wave_shared_face",
         "driven_wave_face_sheet",
         "driven_wave_face_law",
+        "driven_wave_face_mu_law",
     ),
     "sheet_cases": ("driven_sheet", "eigenmode_sheet", "port_mode_sheet"),
     "lumped_cases": (
@@ -2831,7 +2875,7 @@ CASE_GROUPS = {
 BARE_CASES = ("eigen_pml_case", "planewave_case")
 
 
-def _port_model(*, law):
+def _port_model(*, law, mu_law=False):
     mesh = gfem.Mesh.from_gmsh(DATA / "parallel_plate.msh", length_unit="um")
     path = ((20e-6, 0.0, 0.0), (20e-6, 10e-6, 0.0))
     port_model = gfem.Model(
@@ -2846,6 +2890,10 @@ def _port_model(*, law):
     if law:
         port_model = port_model.with_material(
             "fill", gfem.Material(eps_r=PORT_MODE_LAW)
+        )
+    if mu_law:
+        port_model = port_model.with_material(
+            "fill", gfem.Material(eps_r=2.5, mu_r=PORT_MODE_MU_LAW)
         )
     return port_model, gfem.PortMode("p1", 10e9)
 
@@ -2872,6 +2920,7 @@ SINGLE_CASES = {
     ),
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
+    "port_mode_mu_law": lambda _: _port_model(law=False, mu_law=True),
     "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
@@ -2988,12 +3037,14 @@ OFFSET_PORTS = {
     "driven_wave": (0, 1),
     "driven_wave_face": (0, 1),
     "driven_wave_face_law": (0, 1),
+    "driven_wave_face_mu_law": (0, 1),
     "driven_wave_face_sheet": (0, 1),
     "driven_wave_shared": (0, 1, 2, 3),
     "driven_wave_shared_face": (0, 1, 2, 3),
     "eigenmode_wave": (0,),
     "port_mode": (0, 1),
     "port_mode_law": (0, 1),
+    "port_mode_mu_law": (0, 1),
     "port_mode_sheet": (0, 1),
     "port_mode_bend": (0,),
     "port_mode_lumped": (0,),
@@ -3044,7 +3095,7 @@ FREQUENCY_RAISES = ("port_residual",)
 #: the real part, an exact zero.
 WAVE_FREQUENCY_CASES = (*LOSSLESS_WAVE_CASES, *PORT_FACE_CASES)
 #: The port-face cases whose p1 has a voltage path.
-PATH_CASES = ("driven_wave_face", "driven_wave_face_law")
+PATH_CASES = ("driven_wave_face", "driven_wave_face_law", "driven_wave_face_mu_law")
 
 
 def _wave_frequency_cell(name: str, out: str) -> str:

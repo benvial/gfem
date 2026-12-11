@@ -264,6 +264,37 @@ def mu_at(law: PermeabilityLaw, omega: complex) -> complex:
     return float(law.mu_inf) + susceptibility(law, omega)
 
 
+def nu_shift(law: PermeabilityLaw, omega: complex) -> complex:
+    r""":math:`1/\mu(\omega) - 1/\mu_\infty` of a permeability law, ``omega`` in rad/s.
+
+    Written as :math:`-\chi/(\mu_\infty\,\mu)`: the difference of two nearly
+    equal numbers loses the relative accuracy of a weak law (about
+    :math:`\varepsilon_\text{mach}/|\chi|`), the quotient does not.
+    Non-finite (never raising) on a lossless pole.
+    """
+    mu_inf = float(law.mu_inf)
+    chi = susceptibility(law, omega)
+    return -chi / (mu_inf * (mu_inf + chi))
+
+
+def mu_is_zero(law: PermeabilityLaw, omega: complex) -> bool:
+    r"""Whether :math:`\mu(\omega)` of ``law`` vanishes within round-off.
+
+    :math:`|\mu|` at most `_MU_ZERO` times the sum of the magnitudes of
+    :math:`\mu_\infty` and of the terms, the test `check_frequencies` makes.
+    ``False`` on a lossless pole.
+    """
+    scale = float(law.mu_inf)
+    chi = 0j
+    try:
+        for value, _ in _terms(law, omega):
+            chi += value
+            scale += abs(value)
+    except ZeroDivisionError:
+        return False
+    return bool(abs(float(law.mu_inf) + chi) <= _MU_ZERO * scale)
+
+
 def d_mu(law: PermeabilityLaw, omega: complex) -> dict[tuple, complex]:
     """D mu / dp at ``omega`` (rad/s) by each parameter of ``law``.
 
@@ -879,9 +910,13 @@ def susceptibility_taylor(law: PermittivityLaw, omega: float) -> np.ndarray:
 
 
 def _derivatives(
-    law: PermittivityLaw, omega: float
+    law: PermittivityLaw | PermeabilityLaw, omega: float
 ) -> tuple[complex, complex, complex]:
-    """``(eps, omega eps', omega^2 eps'')`` of ``law`` at real ``omega`` (rad/s)."""
+    """``(eps, omega eps', omega^2 eps'')`` of ``law`` at real ``omega`` (rad/s).
+
+    Of a permeability law, ``(mu, omega mu', omega^2 mu'')``: its terms are a
+    permittivity law's, on its high-frequency value mu_inf.
+    """
     f = omega / _TWO_PI
     with np.errstate(all="ignore"):
         try:
@@ -890,7 +925,8 @@ def _derivatives(
         except ZeroDivisionError:
             nan = complex(math.nan, math.nan)
             return nan, nan, nan
-    eps = complex(law.eps_inf) + sum(chi for chi, _ in pairs)
+    high = law.mu_inf if isinstance(law, PermeabilityLaw) else law.eps_inf
+    eps = complex(high) + sum(chi for chi, _ in pairs)
     # omega d/d omega = f d/d f
     return eps, f * sum(d for _, d in pairs), f * f * second
 
@@ -954,6 +990,25 @@ def mu_energy_weight(law: PermeabilityLaw, omega: float) -> float:
     """
     _, slope = _inverse_mu(law, omega)
     return float((-0.5 * omega * slope).real)
+
+
+def d_mu_energy_weight(law: PermeabilityLaw, omega: float) -> float:
+    r"""The slope of `mu_energy_weight` in the frequency, per rad/s, at ``omega``.
+
+    :math:`W_\mu' = \mathrm{Re}[-\tfrac12\nu' - \tfrac{\omega}{2}\nu'']` with
+    :math:`\nu = 1/\mu`, :math:`\nu' = -\mu'/\mu^2` and
+    :math:`\nu'' = -\mu''/\mu^2 + 2\mu'^2/\mu^3`: what the mode energy's
+    magnetic term adds to its slope in the frequency. Non-finite (never
+    raising) on a lossless pole and at a zero of mu.
+    """
+    mu, slope, curve = _derivatives(law, omega)
+    # omega W' = Re[(omega mu') / (2 mu^2) + (omega^2 mu'') / (2 mu^2)
+    #             - (omega mu')^2 / mu^3]
+    try:
+        value = (slope + curve) / (2 * mu**2) - slope**2 / mu**3
+    except ZeroDivisionError:
+        return math.nan
+    return float(value.real) / omega
 
 
 def brillouin_eps(law: PermittivityLaw, omega: float) -> float:
@@ -1051,8 +1106,13 @@ def check_frequencies(
     # a traced law is checked on the host, on its concrete values
     regions = [lr for lr in law_regions(model) if not is_traced(lr.law)]
     _check_law_frequencies(model, frequencies, regions, absorbing=absorbing)
+    mu_regions = [m for m in mu_law_regions(model) if not is_traced(m.law)]
     _check_mu_frequencies(
-        frequencies, [m for m in mu_law_regions(model) if not is_traced(m.law)]
+        frequencies,
+        mu_regions,
+        behind=absorbing_surfaces(model, mu_regions)  # ty: ignore[invalid-argument-type]
+        if absorbing and mu_regions
+        else {},
     )
     if reader is not None:
         warn_fitted_range(model, frequencies, reader, comm=comm)
@@ -1114,11 +1174,15 @@ def _check_mu_frequencies(
     frequencies: list[float],
     regions: list[MuLawRegion],
     what: str = "Driven frequency",
+    *,
+    behind: dict[str, tuple[str, ...]] | None = None,
 ) -> None:
-    """`check_frequencies` on the concrete permeability-law regions ``regions``.
+    r"""`check_frequencies` on the concrete permeability-law regions ``regions``.
 
     ``what`` names the frequency in the messages (a driven frequency, or an
-    eigenmode's target or mode).
+    eigenmode's target or mode). ``behind`` maps a region to the `Absorbing`
+    surfaces with a face on it (`absorbing_surfaces`): there Re mu > 0 is
+    needed too, as the face piece reads :math:`1/\sqrt{\mathrm{Re}\,\mu}`.
     """
     for f in frequencies:
         for mlr in regions:
@@ -1150,6 +1214,16 @@ def _check_mu_frequencies(
                     "curl-curl coefficient, is infinite there. Give the law a "
                     "damping (a lossy law has no zero on the real axis), or "
                     "leave this frequency out."
+                )
+            surfaces = (behind or {}).get(mlr.region, ())
+            if surfaces and not mu.real > 0:
+                raise ValueError(
+                    f"The Absorbing surface {surfaces[0]!r} lies on region "
+                    f"{mlr.region!r}, whose permeability law gives Re mu = "
+                    f"{mu.real:.3g} at {f:g} Hz. An absorbing boundary needs a "
+                    "propagating medium behind it (Re mu > 0): put the "
+                    "boundary on a layer of constant material, or leave this "
+                    "frequency out."
                 )
 
 

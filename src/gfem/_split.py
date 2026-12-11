@@ -804,7 +804,7 @@ def plan_ports(
     from gfem import _pml
     from gfem._boundaries import lead_port, wave_port_surfaces
     from gfem._engine.line_mode import mode_space
-    from gfem._port_section import port_section
+    from gfem._port_section import port_section, refuse_mu_laws
     from gfem._sweep.port_mode import lowest_modes
 
     wave = wave_port_surfaces(model.ports)
@@ -848,6 +848,7 @@ def plan_ports(
                 section = port_section(
                     sector, lead_port(group), _pml.stretch(sector, grid)
                 )
+                refuse_mu_laws(section)
                 space = mode_space(section, options.order, problem.polarization)
                 lam, n_propagating, shift = lowest_modes(
                     space, min(grid), wanted, ports=list(group)

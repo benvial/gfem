@@ -264,7 +264,7 @@ class PortSurfaceCoupling:
             with the smallest ``mode`` is the lead.
         extra: Further Robin pieces of a line port whose weight ``w``
             depends on the frequency (`line_robin_pieces`); empty on a 3D
-            port.
+            port, or one per permeability law on a 3D port's face.
         trace: The face trace maps that built ``vectors`` from the 2D
             columns, kept so a pass over the face reads the same maps.
         gamma0: ``(n_freq,)`` the Robin ``gamma_0`` per file unit, when it is
@@ -700,13 +700,14 @@ def wave_port_couplings(
                 )
             )
             continue
-        piece = terms.wave_port_piece(
+        piece, *extra = terms.wave_port_pieces(
             model,
             built,
             order,
             port=lead.name,
             surface=lead.surface,
-            theta=terms.Tabulated(omegas, gamma0),
+            gamma0=gamma0,
+            omegas=omegas,
             stretch=section.stretch,
         )
         out.append(
@@ -715,6 +716,7 @@ def wave_port_couplings(
                 vectors,
                 reaction,
                 tuple(ports),
+                extra=tuple(extra),
                 trace=trace,
                 gamma0=gamma0,
                 ghost=ghost is not None,
@@ -753,16 +755,19 @@ def _robin_only(
         return PortSurfaceCoupling(
             piece, vectors, reaction, (), extra=tuple(extra), gamma0=gamma0, ghost=True
         )
-    piece = terms.wave_port_piece(
+    piece, *extra = terms.wave_port_pieces(
         model,
         built,
         order,
         port=lead.name,
         surface=lead.surface,
-        theta=terms.Tabulated(omegas, gamma0),
+        gamma0=gamma0,
+        omegas=omegas,
         stretch=stretch,
     )
-    return PortSurfaceCoupling(piece, vectors, reaction, (), gamma0=gamma0, ghost=True)
+    return PortSurfaceCoupling(
+        piece, vectors, reaction, (), extra=tuple(extra), gamma0=gamma0, ghost=True
+    )
 
 
 def face_trace(
