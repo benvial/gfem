@@ -579,12 +579,12 @@ class SplitField:
     concrete wall (PMC or PEC) of its sector on every split plane. No sector
     field is the device's field alone: a reading of the device's field is the
     sum of the readings of the parts, each unfolded across the planes with its
-    own signs. A `SplitField` holds the parts and does that sum, so that `at`
+    own signs. A `SplitField` holds the parts and does that sum, so that ``at``
     and the exports give the full device's field as they do for any `Field`.
     The parts are in sector order: split planes by axis, PMC before PEC,
     :math:`x` the most significant.
 
-    It is what `gfem.DrivenResult.e_field` and `h_field` return on such a
+    It is what `gfem.DrivenResult.e_field` and ``h_field`` return on such a
     model. It holds no coefficients of its own: a part's are
     ``parts[k].coefficients``, and their sum is not a field of the mesh.
 

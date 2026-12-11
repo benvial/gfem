@@ -182,7 +182,7 @@ def sample(
     as `Field.at` documents. Collective under ranks, as `Field.at` is.
 
     Args:
-        field: A `gfem.Field` or `gfem.SplitField` (read as its `at` reads it)
+        field: A `gfem.Field` or `gfem.SplitField` (read as its `Field.at` reads it)
             of a 3D or 2D mesh, a `gfem.RecoveredField` (the
             smoothed field of `Field.recovered`; its jumps between regions are
             kept, and so is NaN off the support), or a `gfem.PortModeResult`
