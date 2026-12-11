@@ -61,7 +61,9 @@ NODES_REASON = (
     "nodes, and the derivative of that by the nodes is not available"
 )
 
-_VECTOR = jax.ShapeDtypeStruct((3,), jnp.float64)
+
+def _vector(n: int) -> jax.ShapeDtypeStruct:
+    return jax.ShapeDtypeStruct((n,), jnp.float64)
 
 
 def evaluate(
@@ -103,6 +105,7 @@ def evaluate(
         model_def=model_def,
         body=body,
         order=field.order,
+        dim=field.mesh.dim,
     )
     out = measure(kernel, inputs)
     return out["force"], out["torque"], out["centroid"]
@@ -145,7 +148,6 @@ class _OpticalForceKernel(RoleKernel):
 
     pieces = frozenset({"coefficients"})
     name = "gfem.optical_force"
-    output_specs = {"force": _VECTOR, "torque": _VECTOR, "centroid": _VECTOR}  # noqa: RUF012
 
     def __init__(
         self,
@@ -156,7 +158,16 @@ class _OpticalForceKernel(RoleKernel):
         model_def: tuple[Any, tuple[str, ...]],
         body: SideSpec,
         order: int,
+        dim: int = 3,
     ) -> None:
+        # a 2D body: the force and the centroid are in the plane, the torque
+        # is the scalar about z
+        self.dim = dim
+        self.output_specs = {
+            "force": _vector(dim),
+            "torque": jax.ShapeDtypeStruct((), jnp.float64) if dim == 2 else _vector(3),
+            "centroid": _vector(dim),
+        }
         self.comm = comm
         self.roles = roles
         self.field_def = field_def
@@ -198,8 +209,16 @@ class _OpticalForceKernel(RoleKernel):
         where, stress, model, e = self._host(values)
         omega = float(np.asarray(values["omega"]).real)
         force, torque = of.evaluate(stress, model, where, e, omega)
-        force = np.where(where.valid[:3], force, np.nan)
-        torque = np.where(where.valid[3:], torque, np.nan)
+        d = self.dim
+        force = np.where(where.valid[:d], force, np.nan)
+        torque = np.where(where.valid[d:], torque, np.nan)
+        if d == 2:
+            # no symmetry planes on a 2D mesh (refused): nothing to scale
+            return {
+                "force": force,
+                "torque": torque.reshape(()),
+                "centroid": where.centroid,
+            }
         # the full body's values: a component the planes cancel is exactly 0,
         # whatever the meshed part's sliding rule says of it
         f_scale, t_scale = of.parity_scales(model)
@@ -218,12 +237,16 @@ class _OpticalForceKernel(RoleKernel):
         of = engine("optical_force")
         where, stress, model, e = self._host(values)
         omega = float(np.asarray(values["omega"]).real)
-        zero = np.zeros(3)
-        f_scale, t_scale = of.parity_scales(model)
-        # the output is linear in the meshed part's: the cotangent carries the
-        # same factors, and a cancelled component none
-        force = f_scale * np.asarray(cotangents.get("force", zero), float)
-        torque = t_scale * np.asarray(cotangents.get("torque", zero), float)
+        if self.dim == 2:
+            force = np.asarray(cotangents.get("force", np.zeros(2)), float)
+            torque = np.asarray(cotangents.get("torque", 0.0), float).reshape(1)
+        else:
+            zero = np.zeros(3)
+            f_scale, t_scale = of.parity_scales(model)
+            # the output is linear in the meshed part's: the cotangent carries
+            # the same factors, and a cancelled component none
+            force = f_scale * np.asarray(cotangents.get("force", zero), float)
+            torque = t_scale * np.asarray(cotangents.get("torque", zero), float)
         grad_e, grad_omega = of.pullback(
             stress, model, where, e, omega=omega, force=force, torque=torque
         )

@@ -2123,6 +2123,9 @@ class Driven:
     _rule: ClassVar[str] = "gfem._engine.driven:DrivenRule"
     #: The rule on a 2D mesh: the scalar field normal to the plane.
     _rule_2d: ClassVar[str] = "gfem._engine.driven2d:Driven2DRule"
+    #: A 2D `Driven` solves on moved nodes; its rule refuses the traced nodes
+    #: it cannot differentiate input by input.
+    _moves_nodes_2d: ClassVar[bool] = True
 
     def __init__(
         self,

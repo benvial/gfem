@@ -59,7 +59,6 @@ from gfem._field_kernels import (
     padded_piece,
     rebuild,
 )
-from gfem._probe import NODES_REASON
 from gfem.mesh import _at_imported_nodes
 
 if TYPE_CHECKING:
@@ -68,10 +67,14 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["LAYER_REMEDY", "NODES_2D_REASON", "balance", "concrete_field", "power_flow"]
+__all__ = ["LAYER_REMEDY", "balance", "concrete_field", "power_flow"]
 
-#: Why the node coordinates of a 2D measurement have no gradient.
-NODES_2D_REASON = "node-coordinate gradients of 2D measurements are not in this version"
+#: Why the node coordinates of the power of a 2D incident column have no gradient.
+INCIDENT_2D_REASON = (
+    "the load pairing of an incident column on a 2D model has no node derivative "
+    "in this version: read the plain power flow of the scattered part, or wrap "
+    "the node coordinates in jax.lax.stop_gradient"
+)
 
 #: How to keep a design out of the surface's element layer (the measure
 #: wrapper adds jax.lax.stop_gradient as the other way out).
@@ -200,7 +203,9 @@ def balance(
         inputs,
         roles,
         lambda name: (
-            _nodes_role("field", model) if name == "nodes" else field_role(name, field)
+            _nodes_role("field", model, mode)
+            if name == "nodes"
+            else field_role(name, field)
         ),
     )
     model_def, _ = model_inputs(
@@ -208,7 +213,7 @@ def balance(
         inputs,
         roles,
         lambda kind: (
-            _nodes_role("model", model)
+            _nodes_role("model", model, mode)
             if kind[0] == "nodes"
             else _model_role(kind, model, where)
         ),
@@ -233,11 +238,23 @@ def balance(
     return measure(kernel, inputs)
 
 
-def _nodes_role(owner: str, model: Model) -> Role:
-    """The role of the node coordinates of the field or of the model."""
+def _nodes_role(owner: str, model: Model, mode: str) -> Role:
+    """The role of the node coordinates of the field or of the model.
+
+    On a 2D model the plain power is differentiated (unless the model's own
+    node refusals apply); an incident column's load pairing is not.
+    """
     described = f"the mesh node coordinates ({owner}.mesh.nodes)"
     if model.mesh.dim == 2:
-        return Role("read", NODES_2D_REASON, described)
+        if mode != "power":
+            return Role("read", INCIDENT_2D_REASON, described)
+        return Role(
+            "read",
+            importlib.import_module("gfem._engine.driven2d").nodes_unsupported_2d(
+                model
+            ),
+            described,
+        )
     terms = importlib.import_module("gfem._engine.terms")
     return Role("read", terms.absorbing_shape_unsupported(model), described)
 
@@ -245,12 +262,6 @@ def _nodes_role(owner: str, model: Model) -> Role:
 def _model_role(kind: tuple[Any, ...], model: Model, where: Surface) -> Role:
     """The role of a model leaf, by its `input_kind`."""
     mesh = model.mesh
-    if kind[0] == "nodes":
-        return Role(
-            "read",
-            NODES_2D_REASON if mesh.dim == 2 else NODES_REASON,
-            "the mesh node coordinates (model.mesh.nodes)",
-        )
     if kind[0] == "material":
         region = kind[1]
         described = f"model.materials[{region!r}].{kind[2]}"
@@ -379,7 +390,13 @@ class _PowerFlowKernel(RoleKernel):
         """The flux's node cotangent at fixed coefficients, the same on every rank."""
         model = rebuild(self.model_def, values)
         return engine("power_flow").node_pullback(
-            flux, model, self.where, e, omega, comm=self.comm
+            flux,
+            model,
+            e,
+            omega,
+            elements=self.where.layer,
+            faces=self.where.faces,
+            comm=self.comm,
         )
 
     def _incident_nodes(

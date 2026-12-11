@@ -49,11 +49,13 @@ def test_a_sector_model_counts_its_fixed_planes_only():
     np.testing.assert_array_equal(t, [1, 1, 1])
 
 
-def test_the_force_of_a_2d_split_model_is_refused_as_2d():
-    # the 2D refusal runs before the type and the split checks, on the mesh alone
+def test_the_force_of_a_2d_split_model_is_refused_by_its_planes():
+    # a 2D field that is no plain Field (a split one) of a model with planes is
+    # refused by the planes before the type and the split checks read it
     field = SimpleNamespace(mesh=SimpleNamespace(dim=2))
-    with pytest.raises(NotImplementedError, match="optical_force"):
-        gfem.optical_force(field, "core", model=SimpleNamespace())
+    model = SimpleNamespace(symmetry_planes=(gfem.SymmetryPlane("x", "both"),))
+    with pytest.raises(NotImplementedError, match=r"optical_force.*symmetry planes"):
+        gfem.optical_force(field, "core", model=model)
 
 
 @dataclasses.dataclass(frozen=True)

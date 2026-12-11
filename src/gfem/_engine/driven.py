@@ -5275,6 +5275,13 @@ _WAVE_HOLDERS = {
             "unless sliding_ports names them)."
         ),
     ),
+    "line": (
+        "a 2D model",
+        (
+            "Keep every node of a line port's line at its imported position: "
+            "gfem.shape.boundary_morph holds them."
+        ),
+    ),
     "reciprocal": (
         "Driven(source_fields=False)",
         (
@@ -5289,6 +5296,8 @@ _WAVE_HOLDERS = {
 def _reason(waves: str | None, port: Any) -> str:
     """Why a moved wave or Floquet port face is refused, held by ``waves``."""
     holder, remedy = _WAVE_HOLDERS[waves or "eigenmode"]
+    if waves == "line":
+        return f"{holder} holds its line ports' lines. {remedy}"
     if isinstance(port, FloquetPort):
         return f"{holder} holds Floquet port faces. {_FLOQUET_REMEDY}"
     return f"{holder} holds wave port faces. {remedy}"
@@ -5300,9 +5309,9 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
     Shape gradients treat a lumped port's geometry (its terms, excitation
     and voltage) as frozen: exact for every displacement that holds the
     ports. A wave port's or Floquet port's face is held only where ``waves``
-    names who holds it (``"eigenmode"``, ``"incident"`` or ``"reciprocal"``):
-    the driven port pass and the Floquet node pass differentiate a moved face
-    (``None``).
+    names who holds it (``"eigenmode"``, ``"incident"``, ``"reciprocal"`` or
+    ``"line"``): the driven port pass and the Floquet node pass differentiate a
+    moved face (``None``).
 
     Raises:
         PortGeometryError: A node of a held port surface has moved.
@@ -5317,7 +5326,7 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
         if wave and waves is None:
             continue
         for surface in surfaces_of(port):
-            on = mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag]
+            on = mesh.surface_elements[mesh.elements(surface)]
             off = np.unique(on)[moved[np.unique(on)]]
             if len(off):
                 distance = np.linalg.norm(

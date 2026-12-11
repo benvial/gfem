@@ -251,11 +251,21 @@ The gradient agrees with a finite difference of the solves. A design of the
 body's material (a {py:obj}`gfem.MaterialField`) gets its gradient; the node
 coordinates and the materials of the stress shell do not.
 
+## On a 2D model
+
+The field is the $E_z$ or $H_z$ of a {py:obj}`gfem.Driven` solve fed through a
+line port ({doc}`2d-models`), and the body a set of triangles. The force is
+per metre along z, `force` in N/m with two components, `torque` the scalar
+$xF_y - yF_x$ in N. A mirror across the port reads $F_x = 2P/c$ per metre,
+with $P$ in W/m. The body's material and the frequency differentiate; the node
+coordinates do not.
+
 ## Limits
 
 - **A 3D electric field**: the complex phasor of a {py:obj}`gfem.Driven` or
-  {py:obj}`gfem.Eigenmode` solve; a magnetic, static or real field and a 2D
-  model are refused.
+  {py:obj}`gfem.Eigenmode` solve; a magnetic, static or real field is refused.
+  On a 2D model, the $E_z$ or $H_z$ of a driven line-port column: an eigenmode,
+  a source column, symmetry planes and an adaptive sweep are refused.
 - **The field's own model**: `model=` is the model the field was solved with.
 - **A body with a shell**: the body selects an element and is not the whole
   solve domain.

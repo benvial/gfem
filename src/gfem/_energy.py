@@ -55,6 +55,7 @@ from gfem._field_kernels import (
     rebuild,
 )
 from gfem._materials import PermittivityLaw, _is_law_tuple
+from gfem._temperature_law import TemperatureLaw
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -158,24 +159,30 @@ def _entry_weight(entry: Any, omega: jax.Array) -> jax.Array:
 
 
 def _electric_energy_2d(field: Field, model: Model) -> dict[str, jax.Array]:
-    """`electric_energy` of an Ez or Hz field of a 2D model, J per metre along z.
+    r"""`electric_energy` of an Ez or Hz field of a 2D model, J per metre along z.
+
+    The kernel gives each region's integral at weight :math:`\mathrm{Re}\,
+    \varepsilon_r` (Ez) or :math:`\mathrm{Re}(1/\varepsilon_c)` (Hz) and,
+    differentiated, its explicit terms; JAX multiplies in the Hz factor
+    :math:`1/(4\omega^2\varepsilon_0)` and, on a permittivity law's region
+    (weight 1 in the kernel), the Brillouin weight :math:`b` (Ez), or
+    :math:`b/(4\omega^2\varepsilon_0|\varepsilon_c|^2)` with
+    :math:`\varepsilon_c = \varepsilon(f) - i\sigma/(\omega\varepsilon_0)` (Hz).
 
     Raises:
-        NotImplementedError: Hz with a permittivity law region.
-        NonDifferentiableError: A permittivity of the model, or the
-            frequency of a conductive Hz region, is traced.
+        NonDifferentiableError: A permittivity-law parameter is traced, or
+            the frequency of a conductive Hz region.
     """
     from gfem._dim2 import refuse_anisotropic
-    from gfem._materials import Blend
-    from gfem.errors import NonDifferentiableError
 
-    energy, power_flow, e2d = engine("energy"), engine("power_flow"), engine("energy2d")
+    energy, power_flow = engine("energy"), engine("power_flow")
+    e2d, driven2d = engine("energy2d"), engine("driven2d")
     concrete = not is_traced((field.mesh.nodes, model.mesh.nodes))
-    support = (
-        power_flow.check_field(field, model)
-        if concrete
-        else power_flow.check_support(field, model)
-    )
+    if concrete:
+        support = power_flow.check_field(field, model)
+    else:
+        support = power_flow.check_support(field, model)
+        power_flow.check_nodes_at_values(field, model)
     refuse_anisotropic(model)
     hz = field.quantity == "Hz"
     names = energy.regions(model, support)
@@ -184,47 +191,123 @@ def _electric_energy_2d(field: Field, model: Model) -> dict[str, jax.Array]:
         law = getattr(material, "eps_r", None)
         if isinstance(law, PermittivityLaw):
             laws[region] = law
-    if hz and laws:
-        raise NotImplementedError(
-            f"electric_energy of an Hz field on a 2D model cannot weigh the "
-            f"permittivity law of region(s) {sorted(laws)} (the dispersive "
-            "energy of the magnetic field is not implemented): read the energy "
-            "in the Ez polarization or on the slab (gfem.Mesh."
-            "from_gmsh_cross_section)."
-        )
-    read = ("eps_r", "tan_delta", "conductivity") if hz else ("eps_r",)
-    for region, material in model.materials.items():
-        for attribute in read:
-            value = getattr(material, attribute, None)
-            if value is None or isinstance(value, PermittivityLaw | Blend):
-                continue
-            if is_traced(value):
-                raise NonDifferentiableError(
-                    f"gfem cannot differentiate gfem.electric_energy with respect "
-                    f"to {attribute} of region {region!r} on a 2D model: the "
-                    "material share of the 2D energy is not in this version. "
-                    "Differentiate with respect to the field's coefficients, or "
-                    "wrap the value in jax.lax.stop_gradient."
-                )
     omega = jnp.asarray(field.omega)
-    concrete_omega = None if is_traced(omega) else float(np.real(np.asarray(omega)))
-    weight = e2d.weights(model, field.quantity, concrete_omega)
-    if laws and concrete_omega is not None:
+    if laws and not is_traced((model, omega)):
         engine("dispersion").check_energy(
-            model, concrete_omega / (2 * math.pi), "field at", brillouin=True
+            model,
+            float(np.real(np.asarray(omega))) / (2 * math.pi),
+            "field at",
+            brillouin=True,
         )
-    kernel = e2d.EnergyKernel2D(field, names, support, weight)
-    inputs = {"coefficients": field.coefficients, "nodes": field.mesh.nodes}
+    nodes_reason = driven2d.nodes_unsupported_2d(model)
+    reads_omega = hz and _conductive(model, laws)
+    inputs: dict[str, Any] = {}
+    roles: dict[str, Role] = {}
+    field_def = field_inputs(
+        field,
+        inputs,
+        roles,
+        lambda name: _field_role_2d(name, field, reads_omega, nodes_reason),
+    )
+    model_def, _ = model_inputs(
+        model,
+        inputs,
+        roles,
+        lambda kind: _model_role_2d(kind, set(laws), hz, nodes_reason),
+    )
+    kernel = e2d.EnergyKernel2D(
+        model=model,
+        field=field,
+        regions=names,
+        support=support,
+        laws=frozenset(laws),
+        roles=roles,
+        field_def=field_def,
+        model_def=model_def,
+        reads_omega=reads_omega,
+    )
     integral = measure(kernel, inputs)["energy"]
     out = {}
     for i, region in enumerate(names):
         value = integral[i]
         if hz:
             value = value / (4 * jnp.real(omega) ** 2 * const.epsilon_0)
+            if region in laws:
+                value = value * _hz_law_weight(
+                    laws[region], model.materials[region], omega
+                )
         elif region in laws:
             value = value * brillouin_weight(laws[region], omega)
         out[region] = value
     return out
+
+
+def _hz_law_weight(law: PermittivityLaw, material: Any, omega: jax.Array) -> jax.Array:
+    r"""The Hz factor :math:`b/|\varepsilon_c|^2` of a permittivity law's region.
+
+    :math:`\varepsilon_c = \varepsilon(f) - i\sigma/(\omega\varepsilon_0)` is the
+    permittivity the Hz solve divides by (the law's value at the field's real
+    frequency, and the region's conductivity), :math:`b` the Brillouin weight.
+    """
+    w = jnp.real(omega)
+    eps = law(w / (2 * math.pi))
+    sigma = getattr(material, "conductivity", None)
+    if sigma is not None:
+        eps = eps - 1j * jnp.real(jnp.asarray(sigma)) / (w * const.epsilon_0)
+    return brillouin_weight(law, omega) / jnp.abs(eps) ** 2
+
+
+def _conductive(model: Model, laws: dict[str, PermittivityLaw]) -> bool:
+    """Whether an Hz region off a law may have a conductivity (a traced one may)."""
+    for region, material in model.materials.items():
+        sigma = getattr(material, "conductivity", None)
+        # a temperature law left here sits outside the electromagnetic domain
+        # (`refuse_em_temperature_laws` ran): the field never reads it
+        if sigma is None or region in laws or isinstance(sigma, TemperatureLaw):
+            continue
+        if is_traced(sigma) or np.any(np.asarray(sigma) != 0):
+            return True
+    return False
+
+
+#: Why the frequency of a conductive Hz region has no gradient on a 2D model.
+_CONDUCTIVE_OMEGA = (
+    "the Hz weight of a conductive region of a 2D model is a host number of "
+    "the frequency. Close over the frequency, or differentiate a lossless model"
+)
+
+
+def _field_role_2d(
+    name: str, field: Field, reads_omega: bool, nodes_reason: str | None
+) -> Role:
+    """The role of a 2D field input: JAX reads omega unless a conductivity does."""
+    if name == "omega":
+        if reads_omega:
+            return Role("read", _CONDUCTIVE_OMEGA, "the field's omega")
+        return Role("unread", None, "the field's omega")
+    role = field_role(name, field, omega="", nodes=nodes_reason)
+    return role._replace(kind=("nodes",)) if name == "nodes" else role
+
+
+def _model_role_2d(
+    kind: tuple, laws: set[str], hz: bool, nodes_reason: str | None
+) -> Role:
+    """The role of a 2D model leaf, by its `input_kind`.
+
+    Read: the nodes, the ``eps_r`` of a region off a law (and in Hz its
+    ``tan_delta`` and ``conductivity``), the parameters of a law (refused).
+    """
+    from gfem._adjoint.solve_vjp import _describe
+
+    described = _describe(kind)
+    if kind[0] == "nodes":
+        return Role("read", nodes_reason, described, kind)
+    if kind[0] == "law":
+        return Role("read", engine("driven2d").LAW_2D_REASON, described)
+    read = ("eps_r", "tan_delta", "conductivity") if hz else ("eps_r",)
+    if kind[0] == "material" and kind[1] not in laws and kind[2] in read:
+        return Role("read", None, described, kind)
+    return Role("unread", None, described)
 
 
 def _field_role(name: str, field: Field) -> Role:

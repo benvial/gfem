@@ -571,7 +571,7 @@ class FloquetNodePass:
                     lagrangian = part if lagrangian is None else lagrangian + part
             if lagrangian is not None:
                 form += (lagrangian * ds).DiffShape(w)
-        return assembled_nodes(self.model, built, space, form)
+        return assembled_nodes(self.model.mesh, built, space, form)
 
 
 def check_excitable(

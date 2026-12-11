@@ -23,6 +23,21 @@ unit, and the factor is :math:`\varepsilon_0 s / 4` over :math:`k_0^2`).
 
 The result is the exact derivative of the discrete Lagrangian, not a
 residual: it converges with the mesh to the physical force.
+
+On a 2D mesh the scalar :math:`E_z` or :math:`H_z` of a driven solve gives a
+force per metre along :math:`z` and the scalar torque :math:`\tau_z` about
+:math:`z`. The Lagrangian is :math:`\frac{1}{4}\int (\varepsilon |E_z|^2 -
+|B|^2/\mu)\,dA` (:math:`E_z`) or its dual
+:math:`\frac{1}{4}\int (\mu |H_z|^2 - \varepsilon |E|^2)\,dA`
+(:math:`H_z`), and the operator is the scalar one, so
+
+.. math::
+
+    G_n = -\frac{g_n}{4 \mu_0 \omega^2}\ (E_z),\quad
+    G_n = -\frac{g_n}{4 \varepsilon_0 \omega^2}\ (H_z),
+
+with no length-unit factor: the 2D coefficients are in SI units per file
+unit already, and the node pass returns the derivative per metre.
 """
 
 from __future__ import annotations
@@ -42,6 +57,7 @@ from gfem._engine import probe
 from gfem._engine.coefficients import refuse_mu_law
 from gfem._engine.domain import em_region
 from gfem._engine.driven import DrivenOperator, driven_operator, operator_terms
+from gfem._engine.driven2d import driven2d_operator
 from gfem._engine.power_flow import check_nodes, check_support
 from gfem._engine.sensitivity import Term, _field_shape, _node_pass
 from gfem._engine.sides import SideSpec, selection
@@ -68,8 +84,11 @@ __all__ = [
 #: motion is below this.
 WALL_TOLERANCE = 1e-12
 
-#: The vertex triples of the four faces of a tetrahedron.
-_TET_FACES = np.array(list(itertools.combinations(range(4), 3)))
+#: The vertex tuples of the faces of a tetrahedron and of the edges of a triangle.
+_FACES = {
+    3: np.array(list(itertools.combinations(range(4), 3))),
+    2: np.array(list(itertools.combinations(range(3), 2))),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,15 +96,17 @@ class Shell:
     """The topology of a body and its stress shell.
 
     Attributes:
-        body: The selected tetrahedra, one boolean each (excluded ones too).
+        body: The selected volume elements (tetrahedra, or triangles on a 2D
+            mesh), one boolean each (excluded ones too).
         nodes: The body's nodes, sorted.
-        shell: The solve-domain tetrahedra outside the body that share a
+        shell: The solve-domain elements outside the body that share a
             vertex with it.
-        centroid: The body's volume centroid, m, ``(3,)``.
-        valid: Which of the six rigid motions (the translations along x, y,
-            z, then the rotations about the axes through the centroid) keep
-            every body node on the walls it touches without owning; the
-            others slide along a wall, and their force is NaN by definition.
+        centroid: The body's centroid, m, ``(d,)``.
+        valid: Which of the rigid motions (the translations along x, y, z,
+            then the rotations about the axes through the centroid, one
+            rotation about z on a 2D mesh) keep every body node on the walls
+            it touches without owning; the others slide along a wall, and
+            their force is NaN by definition.
     """
 
     body: np.ndarray
@@ -103,11 +124,13 @@ class Stress:
         op: The driven operator on the shell's elements, without faces.
         terms: Its volume terms, restricted to the shell.
         scale: The length unit of the file in m.
+        quantity: ``"Ez"`` or ``"Hz"`` on a 2D mesh, ``"E"`` in 3D.
     """
 
     op: DrivenOperator
     terms: list[Term]
     scale: float
+    quantity: str = "E"
 
 
 def shell(field: Field, body: SideSpec, model: Model) -> Shell:
@@ -134,7 +157,7 @@ def shell(field: Field, body: SideSpec, model: Model) -> Shell:
     )
     if not selected.any():
         raise ValueError("The body selects no element: name a volume region.")
-    tets = np.asarray(mesh.tetrahedra)
+    tets = np.asarray(mesh.volume_elements)
     nodes = np.unique(tets[selected])
     touching = np.isin(tets, nodes).any(axis=1)
     around = support & ~selected & touching
@@ -148,7 +171,8 @@ def shell(field: Field, body: SideSpec, model: Model) -> Shell:
     _check_medium(model, around)
     _check_periodic(model, nodes)
     _check_surfaces(model, nodes, around, tets)
-    _check_point_sources(field, around)
+    if mesh.dim == 3:
+        _check_point_sources(field, around)
     x = np.asarray(mesh.nodes)
     centroid = _on_planes(model, _centroid(x, tets[selected]))
     valid = _valid_motions(
@@ -217,9 +241,10 @@ def _check_incident(field: Field) -> None:
 
 
 def _centroid(x: np.ndarray, cells: np.ndarray) -> np.ndarray:
-    """The volume centroid of tetrahedra, m."""
+    """The centroid of tetrahedra or triangles, m, weighted by their measure."""
     corners = x[cells]
-    volume = np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1]))  # 6 x volume
+    # (d! x measure): only the weights matter
+    volume = np.abs(np.linalg.det(corners[:, 1:] - corners[:, :1]))
     return (volume[:, None] * corners.mean(axis=1)).sum(axis=0) / volume.sum()
 
 
@@ -271,7 +296,8 @@ def _not_plain(material: object) -> str | None:
 
 
 def _surface_triangles(model: Model, name: str) -> np.ndarray:
-    return np.asarray(model.mesh.triangles)[model.mesh.elements(name)]
+    """The triangles of a surface region, the segments of a line on a 2D mesh."""
+    return np.asarray(model.mesh.surface_elements)[model.mesh.elements(name)]
 
 
 def _check_surfaces(
@@ -312,7 +338,7 @@ def _check_surfaces(
                     f"surface {name!r}: the port's load would sit in the "
                     "shell. Move the body at least one element away from it."
                 )
-    if model.pml is not None:
+    if model.pml is not None and model.mesh.dim == 3:
         layer = np.zeros(len(tets), bool)
         for name in model.pml.regions:
             layer[model.mesh.elements(name)] = True
@@ -366,18 +392,21 @@ def _valid_motions(
     x: np.ndarray,
     centroid: np.ndarray,
 ) -> np.ndarray:
-    """Which rigid motions keep the body on the walls it touches, ``(6,)`` bool.
+    """Which rigid motions keep the body on the walls it touches, ``(m,)`` bool.
 
-    A wall is a face on the boundary of the solve domain (its natural
+    ``m`` is 6 in 3D (three translations, three rotations) and 3 on a 2D
+    mesh (two translations, the rotation about z). A wall is a face (an
+    edge on a 2D mesh) on the boundary of the solve domain (its natural
     perfect magnetic conductor, or a `gfem.PEC` surface of an excluded
     region) or on a named `gfem.PEC` or `gfem.PMC` surface, with a vertex on
     the body, that does not move with it. A face moves with the body when
     every vertex is on it and either solve-domain elements lie on both sides
     (a sheet on the body) or an excluded element of the body lies behind it.
     """
+    d = x.shape[1]
     near = np.flatnonzero(touching)
-    keys = np.sort(tets[near][:, _TET_FACES].reshape(-1, 3), axis=1)
-    owner = np.repeat(near, 4)
+    keys = np.sort(tets[near][:, _FACES[d]].reshape(-1, d), axis=1)
+    owner = np.repeat(near, d + 1)
     faces, inverse = np.unique(keys, axis=0, return_inverse=True)
     inverse = inverse.ravel()
     count = len(faces)
@@ -398,20 +427,32 @@ def _valid_motions(
     held = on_body[faces]
     wall &= held.any(axis=1)
     wall &= ~(held.all(axis=1) & ((in_domain == 2) | (behind > 0)))
-    valid = np.ones(6, bool)
+    valid = np.ones(d + (1 if d == 2 else 3), bool)
     touched = faces[wall]
     if not len(touched):
         return valid
-    normal = np.cross(
-        x[touched[:, 1]] - x[touched[:, 0]], x[touched[:, 2]] - x[touched[:, 0]]
-    )
+    if d == 3:
+        normal = np.cross(
+            x[touched[:, 1]] - x[touched[:, 0]], x[touched[:, 2]] - x[touched[:, 0]]
+        )
+    else:
+        # the edge vector turned by 90 degrees
+        along = x[touched[:, 1]] - x[touched[:, 0]]
+        normal = np.stack([along[:, 1], -along[:, 0]], axis=1)
     normal /= np.linalg.norm(normal, axis=1, keepdims=True)
     length = max(float(np.linalg.norm(x[nodes] - centroid, axis=1).max()), 1e-300)
     for face, n in zip(touched, normal, strict=True):
         arm = (x[face] - centroid)[on_body[face]]
-        for axis in range(3):
+        for axis in range(d):
             if abs(n[axis]) > WALL_TOLERANCE:
                 valid[axis] = False
+        if d == 2:
+            # the rotation about z moves a point by z x arm
+            spin = np.stack([-arm[:, 1], arm[:, 0]], axis=1) @ n
+            if np.abs(spin).max() > WALL_TOLERANCE * length:
+                valid[2] = False
+            continue
+        for axis in range(3):
             spin = np.cross(np.eye(3)[axis], arm) @ n
             if np.abs(spin).max() > WALL_TOLERANCE * length:
                 valid[3 + axis] = False
@@ -441,22 +482,37 @@ def build(
     (`gfem._pml.field_stretch`); ``comm`` the communicator of a field across
     ranks (collective): the operator then holds a rank's elements only.
     """
-    op = driven_operator(
-        model,
-        field.order,
-        elements=where.shell,
-        faces=np.zeros(len(model.mesh.triangles), bool),
-        paired=False,
-        stretch=stretch,
-        comm=comm,
-    )
-    bits = _bits(where.shell, op.built.cell_order, "tetrahedron", part=comm is not None)
+    mesh = model.mesh
+    no_faces = np.zeros(len(mesh.surface_elements), bool)
+    if mesh.dim == 2:
+        polarization = "Hz" if field.quantity == "Hz" else "Ez"
+        op = driven2d_operator(
+            model, field.order, polarization, elements=where.shell, faces=no_faces
+        )
+        cell, kinds = "triangle", ("value", "gradient")
+    else:
+        op = driven_operator(
+            model,
+            field.order,
+            elements=where.shell,
+            faces=no_faces,
+            paired=False,
+            stretch=stretch,
+            comm=comm,
+        )
+        cell, kinds = "tetrahedron", ("value", "curl")
+    bits = _bits(where.shell, op.built.cell_order, cell, part=comm is not None)
     terms = [
         dataclasses.replace(t, elements=bits)
         for t in operator_terms(model, op, nodes=False)
-        if t.kind in ("value", "curl")
+        if t.kind in kinds
     ]
-    return Stress(op=op, terms=terms, scale=float(op.built.scale))
+    return Stress(
+        op=op,
+        terms=terms,
+        scale=float(op.built.scale),
+        quantity=field.quantity if mesh.dim == 2 else "E",
+    )
 
 
 def evaluate(
@@ -476,8 +532,9 @@ def evaluate(
         omega: The angular frequency, rad/s (the real part of the field's).
 
     Returns:
-        The force ``(3,)``, N, and the torque about ``where.centroid``
-        ``(3,)``, N m, before the wall rule (`Shell.valid`).
+        The force ``(d,)``, N (N/m on a 2D mesh), and the torque about
+        ``where.centroid``, N m: ``(3,)``, or ``(1,)`` (the z component, N)
+        on a 2D mesh, before the wall rule (`Shell.valid`).
     """
     weights = _weights(stress, omega)
     return _moments(stress, model, where, e, omega=omega, weights=weights)
@@ -491,7 +548,16 @@ def _weights(stress: Stress, omega: float) -> dict[str, complex]:
 
 
 def _prefactor(stress: Stress, omega: float) -> float:
-    """``-1 / (4 mu_0 omega^2 s)``: the node pass to newtons."""
+    """``-1 / (4 mu_0 omega^2 s)``: the node pass to newtons.
+
+    On a 2D mesh the coefficients are in SI units per file unit and the node
+    pass is per metre, so there is no ``s``: ``-1 / (4 mu_0 omega^2)`` for
+    ``Ez`` and ``-1 / (4 epsilon_0 omega^2)`` for ``Hz``.
+    """
+    if stress.quantity == "Ez":
+        return -1 / (4 * const.mu_0 * omega**2)
+    if stress.quantity == "Hz":
+        return -1 / (4 * const.epsilon_0 * omega**2)
     return -1 / (4 * const.mu_0 * omega**2 * stress.scale)
 
 
@@ -511,11 +577,17 @@ def _moments(
     nodal = _prefactor(stress, omega) * _node_pass(model, [pair], stress.terms, comm)
     nodal = nodal[where.nodes]
     arm = np.asarray(model.mesh.nodes)[where.nodes] - where.centroid
-    moments = np.concatenate([nodal.sum(axis=0), np.cross(arm, nodal).sum(axis=0)])
+    d = nodal.shape[1]
+    if d == 2:
+        # tau_z = x F_y - y F_x about the centroid
+        turning = np.array([(arm[:, 0] * nodal[:, 1] - arm[:, 1] * nodal[:, 0]).sum()])
+    else:
+        turning = np.cross(arm, nodal).sum(axis=0)
+    moments = np.concatenate([nodal.sum(axis=0), turning])
     if comm is not None:
         # a rank's part of the node pass: six numbers, never the whole array
         moments = np.asarray(_mpi.reduce_bcast(comm, moments))
-    return moments[:3], moments[3:]
+    return moments[:d], moments[d:]
 
 
 def pullback(
@@ -543,7 +615,8 @@ def pullback(
     The frequency enters through :math:`\theta_\mathrm{mass} = -(\omega s / c)^2`
     only, so that :math:`\kappa \theta_\mathrm{mass}` does not depend on
     :math:`\omega` and :math:`\partial F / \partial \omega_r = -2 F_\mathrm{curl} /
-    \omega_r`, with :math:`F_\mathrm{curl}` the node pass of the curl terms alone.
+    \omega_r`, with :math:`F_\mathrm{curl}` the node pass of the curl terms alone
+    (the gradient terms on a 2D mesh).
     The cotangent is real, on the real part of :math:`\omega`.
 
     Args:
@@ -552,13 +625,14 @@ def pullback(
         where: The body and its shell.
         e: The field's coefficients on the operator's space.
         omega: The real part of the angular frequency, rad/s.
-        force: The cotangent of the force ``(3,)``, with the wall rule applied.
-        torque: The cotangent of the torque ``(3,)``.
+        force: The cotangent of the force ``(d,)``, with the wall rule applied.
+        torque: The cotangent of the torque, ``(3,)`` or ``(1,)`` on a 2D mesh.
 
     Returns:
         The cotangent of ``e`` (complex, JAX's convention) and of ``omega``.
     """
-    stuck = np.concatenate([force[~where.valid[:3]], torque[~where.valid[3:]]])
+    d = len(force)
+    stuck = np.concatenate([force[~where.valid[:d]], torque[~where.valid[d:]]])
     if np.any(stuck != 0):
         return np.full(e.shape, np.nan, complex), float("nan")
     op = stress.op
@@ -566,10 +640,15 @@ def pullback(
     weights = _weights(stress, omega)
     x = np.asarray(model.mesh.nodes)
     w = np.zeros_like(x)
-    w[where.nodes] = force + np.cross(torque, x[where.nodes] - where.centroid)
+    arm = x[where.nodes] - where.centroid
+    if d == 2:
+        # tau z x arm
+        w[where.nodes] = force + torque[0] * np.stack([-arm[:, 1], arm[:, 0]], axis=1)
+    else:
+        w[where.nodes] = force + np.cross(torque, arm)
     space = ngs.VectorH1(built.mesh, order=1)
     wgf = ngs.GridFunction(space)
-    values = np.zeros((space.ndof // 3, 3))
+    values = np.zeros((space.ndof // d, d))
     values[: len(built.node_order)] = w[built.node_order]
     wgf.vec.FV().NumPy()[:] = values.T.reshape(-1)
     pair = op.pair(e, e, weights=weights, domain=em_region(model, built))
@@ -583,7 +662,13 @@ def pullback(
     ]
     q = _field_shape(terms, pair, wgf, stress.terms[0].elements) / built.scale
     grad_e = 2 * _prefactor(stress, omega) * np.conj(q)
-    curl = {t.name: weights[t.name] for t in stress.terms if t.kind == "curl"}
+    # a latent piece (a conductivity stiffness of Hz, zero in the lossless shell)
+    # has a term and no weight
+    curl = {
+        t.name: weights[t.name]
+        for t in stress.terms
+        if t.kind in ("curl", "gradient") and t.name in weights
+    }
     f_curl, t_curl = _moments(stress, model, where, e, omega=omega, weights=curl)
     grad_omega = -2 / omega * (force @ f_curl + torque @ t_curl)
     return grad_e, float(grad_omega)
