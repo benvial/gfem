@@ -55,6 +55,7 @@ from gfem._field_kernels import (
     rebuild,
 )
 from gfem._materials import PermittivityLaw, _is_law_tuple
+from gfem._temperature_law import TemperatureLaw
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -260,7 +261,9 @@ def _conductive(model: Model, laws: dict[str, PermittivityLaw]) -> bool:
     """Whether an Hz region off a law may have a conductivity (a traced one may)."""
     for region, material in model.materials.items():
         sigma = getattr(material, "conductivity", None)
-        if sigma is None or region in laws:
+        # a temperature law left here sits outside the electromagnetic domain
+        # (`refuse_em_temperature_laws` ran): the field never reads it
+        if sigma is None or region in laws or isinstance(sigma, TemperatureLaw):
             continue
         if is_traced(sigma) or np.any(np.asarray(sigma) != 0):
             return True

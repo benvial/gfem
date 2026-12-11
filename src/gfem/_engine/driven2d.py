@@ -1146,7 +1146,15 @@ def hz_eps_derivatives(
     def by(factor: np.ndarray) -> np.ndarray:
         eps = dispersion.high_frequency_eps(model)
         if omega is not None:
-            sigma = np.real(element_values(model, "conductivity", per_axis=0.0))
+            # a temperature law outside the solve's domain is never read
+            sigma = np.real(
+                element_values(
+                    model,
+                    "conductivity",
+                    per_axis=0.0,
+                    active=model._domain.active,  # noqa: SLF001
+                )
+            )
             eps = eps - 1j * sigma / (omega * const.epsilon_0)
         on = np.ones(len(eps), bool) if where is None else where
         return np.where(on, factor / np.where(on, eps, 1.0) ** 2, 0.0)
