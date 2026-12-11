@@ -10,13 +10,16 @@ gradients.
 """
 
 import dataclasses
+import gc
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import scipy.constants
 import structured_meshes as sm
 from gradient_cases import LAYERS, _mesh, layered_line, with_fields
+from slab2d import write_slab
 
 import gfem
 from gfem._engine import cache
@@ -242,9 +245,217 @@ def test_a_pinned_mesh_survives_eviction_and_comes_back_under_its_key(line):
         cache.discretization(other)
         # pinned: the bound of one is exceeded rather than the key evicted
         assert cache._DISCRETIZATIONS[key].built is first.built
-    cache.discretization(other)
+    # the key built under the pin stays (the bound is exceeded until the next
+    # miss); that miss evicts the key the pin freed, not the one it builds
+    assert len(cache._DISCRETIZATIONS) == 2
+    third = line.mesh.with_nodes(np.asarray(line.mesh.nodes) * (1 + 2e-9))
+    cache.discretization(third)
     assert key not in cache._DISCRETIZATIONS
 
     # absent: put back as it was, without building an NGSolve mesh again
     with cache.pinned(meshes):
         assert cache.discretization(line.mesh).built is first.built
+
+
+# --- a face term: a 2D cut crossing absorbing lines ---------------------------------
+#
+# Mixing a rebuilt mesh with the kept flux is wrong only where the backward
+# integrates over boundary pieces, which NGSolve evaluates by point search. The
+# volume-only cases above cannot tell; a cut that crosses an `Absorbing` line
+# reads a face term. With the pin disabled the first node set's gradient is off
+# by 0.54 (measured: relative difference to the isolated gradient); pinned, the
+# two sides run the same operations at the same nodes and differ by round-off
+# times the conditioning, RTOL as above.
+
+F2D = scipy.constants.c / 1.55e-6
+LENGTH2D = 2.0e-6
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    path = write_slab(
+        tmp_path_factory.mktemp("slab") / "slab.msh",
+        thick=0.22,
+        clear=0.6,
+        h_core=0.055,
+        h_clad=0.165,
+        length=2.0,
+        n_x=8,
+        split_core=True,
+    )
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+
+    def build(m):
+        core = gfem.Material(eps_r=3.476**2)
+        return gfem.Model(
+            m,
+            materials={
+                "core_left": core,
+                "core_mid": gfem.Material(eps_r=3.476**2, tan_delta=0.02),
+                "core_right": core,
+                "clad": gfem.Material(eps_r=1.444**2),
+            },
+            boundaries=[gfem.Absorbing("outer")],
+            ports=[
+                gfem.WavePort("p1", "port1", pec_edges=("outer",)),
+                gfem.WavePort("p2", "port2", pec_edges=("outer",)),
+            ],
+        )
+
+    problem = gfem.Driven([F2D], excite="p1", polarization="Ez", keep_fields=True)
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    field = gfem.solve(build(mesh), problem, options=options).e_field(F2D)
+    x0 = np.asarray(mesh.imported_nodes, float)
+    shift = np.random.default_rng(1).normal(size=x0.shape)
+    # a node moves by 1e-3 of the smallest cell scale 0.055 um: valid, distinct
+    shift *= 1e-3 * 0.055e-6 / np.abs(shift).max()
+    return mesh, build, field, (jnp.asarray(x0), jnp.asarray(x0 + shift))
+
+
+def _slab_power(slab):
+    """The power through the cut at ``x``, as a function of the nodes."""
+    mesh, build, field, _ = slab
+
+    def power(x):
+        moved = mesh.with_nodes(x)
+        at = dataclasses.replace(field, mesh=moved)
+        return gfem.power_flow(
+            at, lambda r: r[:, 0] < 0.5 * LENGTH2D, model=build(moved)
+        )
+
+    return power
+
+
+def _check_sum_2d(power, sets):
+    alone = [jax.grad(power)(x) for x in sets]
+    both = lambda a, b: power(a) + power(b)  # noqa: E731
+    jax.vjp(both, *sets)
+    assert _evicted(sets[0])
+    got = jax.grad(both, argnums=(0, 1))(*sets)
+    return [_rel(g, a) for g, a in zip(got, alone, strict=True)]
+
+
+@pytest.mark.usefixtures("bound_one")
+def test_the_2d_power_flow_node_pullback_reads_the_forwards_mesh_on_a_face_term(slab):
+    errors = _check_sum_2d(_slab_power(slab), slab[3])
+    assert max(errors) < RTOL
+
+
+def _kernel_run(slab, scale):
+    """The kernel and inputs of a power flow forward at ``scale`` times the field."""
+    from gfem._adjoint import measure
+
+    seen = {}
+    real = measure._forward
+
+    def grab(kernel, values):
+        seen["kernel"], seen["values"] = kernel, dict(values)
+        return real(kernel, values)
+
+    power = _slab_power(slab)
+    measure._forward = grab
+    try:
+        jax.vjp(power, slab[3][0])  # forward only, to build the kernel
+    finally:
+        measure._forward = real
+    values = dict(seen["values"])
+    values["coefficients"] = scale * values["coefficients"]
+    return seen["kernel"], values
+
+
+def _kernel_node_gradient(measure, kernel, values):
+    names = tuple(values)
+    wanted = tuple(i for i, n in enumerate(names) if n.startswith("model.mesh"))
+    cts = (np.asarray(1.0),)
+    out = measure._host_backward(
+        *values.values(),
+        *cts,
+        kernel=kernel,
+        names=names,
+        wanted=wanted,
+        live=("power",),
+    )
+    return np.concatenate([np.ravel(o) for o in out])
+
+
+def test_a_forward_that_hits_the_kernels_cache_keeps_the_mesh_of_its_state(
+    slab, monkeypatch
+):
+    # One kernel runs two coefficient sets at one node set (what lax.map, scan
+    # or a sequential vmap do): the second forward finds the flux cached and
+    # looks no mesh up. Its backward must still pin the mesh the flux lives
+    # on, after later lookups evicted it. The reference is a fresh kernel that
+    # saw no eviction; both run the same operations at the same nodes, so they
+    # differ by round-off times the conditioning only: RTOL as above.
+    from gfem._adjoint import measure
+
+    monkeypatch.setattr(cache, "_MAX_DISCRETIZATIONS", 100)
+    reference, v1 = _kernel_run(slab, 1.0)
+    v2 = dict(v1, coefficients=(0.3 + 0.8j) * v1["coefficients"])
+    measure._forward(reference, v2)
+    ref = _kernel_node_gradient(measure, reference, v2)
+
+    cache._DISCRETIZATIONS.clear()
+    monkeypatch.setattr(cache, "_MAX_DISCRETIZATIONS", 1)
+    kernel, v1 = _kernel_run(slab, 1.0)
+    measure._forward(kernel, v2)  # a cache hit: no lookup
+    mesh = slab[0]
+    cache.discretization(mesh.with_nodes(np.asarray(mesh.imported_nodes) * (1 + 1e-9)))
+    assert _evicted(slab[3][0])
+    assert _rel(_kernel_node_gradient(measure, kernel, v2), ref) < RTOL
+
+
+def test_the_meshes_a_kernel_keeps_die_with_its_state(slab):
+    from gfem._adjoint import measure
+
+    class Kernel:
+        pass
+
+    kernel = Kernel()
+
+    def alive():
+        return len(measure._alive(kernel))
+
+    def look_up():
+        # no local keeps the mesh: pytest's rewritten asserts hold their operands
+        # nodes no other test looks up: kernels of earlier tests may live on
+        mesh = slab[0].with_nodes(np.asarray(slab[0].imported_nodes) * (1 + 3e-9))
+        with cache.collecting() as seen:
+            cache.discretization(mesh)
+        measure._remember(kernel, seen)
+        return alive()
+
+    assert look_up() == 1
+    # a call that looked nothing up (state cached) leaves the kept set alone
+    measure._remember(kernel, [])
+    assert alive() == 1
+    # nothing else holds the mesh once the cache lets go
+    cache._DISCRETIZATIONS.clear()
+    gc.collect()
+    assert alive() == 0
+
+
+@pytest.mark.usefixtures("bound_one")
+def test_a_miss_never_evicts_the_key_it_just_built(slab):
+    mesh = slab[0]
+    with cache.collecting() as seen:
+        cache.discretization(mesh)
+    other = mesh.with_nodes(np.asarray(mesh.imported_nodes) * (1 + 1e-9))
+    with cache.pinned(list(seen)):
+        first = cache.discretization(other).built
+        assert cache.discretization(other).built is first
+
+
+def test_nested_collecting_contexts_each_keep_their_own_list(slab):
+    mesh = slab[0]
+    with cache.collecting() as outer:
+        cache.discretization(mesh)
+        with cache.collecting() as inner:
+            cache.discretization(mesh)
+        # equal records in both lists: the inner exit must remove the inner list
+        assert inner == outer
+        assert [outer] == cache._COLLECTING
+        other = mesh.with_nodes(np.asarray(mesh.imported_nodes) * (1 + 1e-9))
+        cache.discretization(other)
+    assert len(outer) == 2
+    assert cache._COLLECTING == []

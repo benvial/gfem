@@ -34,8 +34,7 @@ Each such input has one shape on all ranks, so that every rank runs each callbac
 from __future__ import annotations
 
 import functools
-import hashlib
-from collections import OrderedDict
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
@@ -161,38 +160,46 @@ def _forward(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray
         )
         with cache.collecting() as meshes:
             out = kernel.forward(values)
-        if meshes:
-            _remember(kernel, values, tuple(meshes))
+        _remember(kernel, meshes)
         return out
 
 
-#: How many forwards' meshes a kernel keeps for its backwards.
-_KEPT = 8
+def _remember(kernel: Any, meshes: list[tuple]) -> None:
+    """Keep the NGSolve meshes the kernel's last build looked up, weakly.
 
+    A kernel keeps the finite-element state of its last design (flux, fields,
+    forms) across calls and rebuilds it when the design changes. That state
+    lives on the NGSolve meshes the build looked up, and a backward that reads
+    it must integrate on those same meshes: a mesh looked up again after the
+    discretization cache evicted it is a rebuilt copy, and mixing the two
+    evaluates one on the other by point search, which is wrong on boundary
+    elements.
 
-def _digest(values: Mapping[str, np.ndarray]) -> bytes:
-    h = hashlib.blake2b(digest_size=16)
-    for n in sorted(values):
-        v = np.ascontiguousarray(values[n])
-        h.update(n.encode())
-        h.update(str((v.dtype, v.shape)).encode())
-        h.update(v.tobytes())
-    return h.digest()
-
-
-def _remember(kernel: Any, values: Mapping[str, np.ndarray], meshes: tuple) -> None:
-    """Keep the NGSolve meshes a forward looked up, for the backward of its inputs.
-
-    A backward reads the kernel's kept fields, which live on the forward's
-    meshes; a mesh looked up again after the discretization cache evicted it
-    would be a rebuilt copy those fields cannot be mixed with.
+    A call that finds the state cached (another coefficient set at the same
+    design: ``lax.map``, ``scan``, a sequential ``vmap``) looks nothing up, so
+    only a call that looked something up replaces the kept meshes: they are
+    those of the state in the kernel's cache. They are held by weak reference,
+    because the state's operators hold their meshes: the kept set then lives
+    exactly as long as that state and adds no memory to what the kernel
+    already keeps, however many designs a jitted loop runs. A kernel that
+    keeps no state keeps nothing, and its backward rebuilds all of it from one
+    lookup.
     """
-    kept = kernel.__dict__.setdefault("_forward_meshes", OrderedDict())
-    key = _digest(values)
-    kept[key] = meshes
-    kept.move_to_end(key)
-    while len(kept) > _KEPT:
-        kept.popitem(last=False)
+    if meshes:
+        kernel.__dict__["_state_meshes"] = tuple(
+            (key, weakref.ref(built), weakref.ref(topology))
+            for key, built, topology in meshes
+        )
+
+
+def _alive(kernel: Any) -> tuple:
+    """The ``(key, EngineMesh, topology)`` the kernel's state still lives on."""
+    out = []
+    for key, built, topology in kernel.__dict__.get("_state_meshes", ()):
+        b, t = built(), topology()
+        if b is not None and t is not None:
+            out.append((key, b, t))
+    return tuple(out)
 
 
 def _replicated(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -221,9 +228,10 @@ def _host_backward(
         )
         from gfem._engine import cache
 
-        held = kernel.__dict__.get("_forward_meshes", {}).get(_digest(values), ())
-        with cache.pinned(held):
+        # a backward that finds no state rebuilds it, and keeps its meshes
+        with cache.pinned(_alive(kernel)), cache.collecting() as built:
             grads = kernel.backward(values, cts, tuple(names[i] for i in wanted))
+        _remember(kernel, built)
     out = []
     for i in wanted:
         leaf = values[names[i]]

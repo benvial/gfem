@@ -467,7 +467,8 @@ def collecting() -> Generator[list[tuple]]:
     try:
         yield found
     finally:
-        _COLLECTING.remove(found)
+        # by identity: nested contexts may hold equal lists
+        del _COLLECTING[next(i for i, x in enumerate(_COLLECTING) if x is found)]
 
 
 @contextlib.contextmanager
@@ -527,7 +528,10 @@ def discretization(
     if len(_DISCRETIZATIONS) > _MAX_DISCRETIZATIONS:
         # a pinned key stays, so the cache may hold more than its bound
         while len(_DISCRETIZATIONS) > _MAX_DISCRETIZATIONS:
-            oldest = next((k for k in _DISCRETIZATIONS if k not in _PINNED), None)
+            # never the key just built: a second lookup would build another mesh
+            oldest = next(
+                (k for k in _DISCRETIZATIONS if k not in _PINNED and k != key), None
+            )
             if oldest is None:
                 break
             del _DISCRETIZATIONS[oldest]
@@ -561,6 +565,11 @@ class Entry:
         consumed: Whether a backward has read the entry.
         meshes: ``(key, EngineMesh, topology)`` of each discretization the
             forward looked up (`collecting`): the backward's `pinned` meshes.
+            They are not in `nbytes`: the handle (a factorization or a
+            preconditioner) does not reference them, so the entry is what keeps
+            them alive, but a mesh and its topology are far smaller than the
+            factors of the system on it, and the entry count is bounded by the
+            same budget and freed with the entry.
     """
 
     physics: str
