@@ -32,7 +32,8 @@ property's column, whose cells then name the forms their tests cover
 
 The permeability, the loss tangent, the lumped values (``OFF_GRID``: a
 lumped port's inductance and capacitance, an `Impedance`'s values), the
-parameters of a permittivity law (input kinds ``("law", ...)``) and the
+parameters of a permittivity law (input kinds ``("law", ...)``), of a
+permeability law (``("mu_law", ...)``) and the
 density of a metal-dielectric blend (``("material", region, "blend")``) have cells
 but no column: the rows that verify them are listed in one sentence under the
 matrix, one phrase per row and group (``OFF_GRID_GROUPS``), and their cells
@@ -297,6 +298,7 @@ PROBLEMS = {
     "electrostatic_lumped": Problem("electrostatic", "capacitance"),
     "port_mode_lumped": Problem("port_mode", "gamma"),
     "port_mode_law": Problem("port_mode", "gamma"),
+    "port_mode_mu_law": Problem("port_mode", "gamma"),
     # a permittivity law beside a material field
     "driven_law": Problem("driven", "s.values", "lumped"),
     "driven_law_absorbing": Problem("driven", "s.values", "lumped"),
@@ -379,6 +381,7 @@ OFF_GRID = {
     "tan_delta": "loss tangent",
     "lumped": "lumped values",
     "law": "permittivity-law parameters",
+    "mu_law": "permeability-law parameters",
     # the density leaf of a law blend, ("material", region, "blend")
     "blend": "density of a metal-dielectric blend",
     # thermal problems: their properties, and the problem leaves
@@ -430,6 +433,7 @@ OFF_GRID_GROUPS = (
     ("mu_r", "tan_delta"),
     ("lumped",),
     ("law",),
+    ("mu_law",),
     ("blend",),
     ("thermal_conductivity", "mass_density", "specific_heat"),
     ("thermo_optic_coefficient",),
@@ -955,6 +959,7 @@ def _input_column(kind) -> str | None:
     if _off_grid_input(kind) in (
         "lumped",
         "law",
+        "mu_law",
         "blend",
         "heat",
         "drive",
@@ -996,9 +1001,10 @@ KIND_INPUTS = {
 
 def _off_grid_input(kind: tuple) -> str | None:  # noqa: PLR0911
     """The `OFF_GRID` input of an EXPECTED input kind, or None."""
-    # a law's ("law", region, "eps_inf") or ("law", region, term, parameter)
-    if kind[0] == "law" and len(kind) in (3, 4):
-        return "law"
+    # a law's ("law", region, "eps_inf") or ("law", region, term, parameter),
+    # and a permeability law's ("mu_law", region, "mu_inf") or the same with a term
+    if kind[0] in ("law", "mu_law") and len(kind) in (3, 4):
+        return kind[0]
     # a thermal problem's leaves (a heat source's amount, the waveform's
     # scales) and an electromagnetic heat source's incident powers and phases
     if kind in KIND_INPUTS:
@@ -1233,6 +1239,7 @@ def gradient_matrix(cells, expected, out_of_scope) -> dict:
 #: port's own L and C beside a wave port's mode (which never reads them).
 _VERIFIED_CLAIMS = {name: ({"gradient"},) for name in OFF_GRID} | {
     "law": ({"gradient"}, {"gradient", "zero"}),
+    "mu_law": ({"gradient"},),
     "lumped": ({"gradient"}, {"gradient", "zero"}),
     # lumped-port cells differentiate; the Floquet-port cells of the same row
     # raise until their terms are verified
