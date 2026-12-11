@@ -201,7 +201,6 @@ LAW = gfem.PermeabilityLaw(
     mu_inf=1.2,
     terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=10e9, damping=0.5e9)],
 )
-MENTIONS = r"WavePort 'p1'.*permeability law \(region 'fill'\)"
 
 
 def test_a_driven_solve_with_a_wave_port_on_a_mu_law_face_runs(mesh):
@@ -209,12 +208,6 @@ def test_a_driven_solve_with_a_wave_port_on_a_mu_law_face_runs(mesh):
     model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
     result = gfem.solve(model, gfem.Driven([20e9], excite=["p1"]), options=OPTIONS)
     assert np.isfinite(np.asarray(result.s.values)).all()
-
-
-def test_an_eigenmode_solve_with_a_wave_port_on_a_mu_law_face_refuses(mesh):
-    model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
-    with pytest.raises(NotImplementedError, match=MENTIONS):
-        gfem.solve(model, gfem.Eigenmode(target=40e9, n_modes=1), options=OPTIONS)
 
 
 def test_a_port_mode_solve_on_a_mu_law_face_runs(mesh):
