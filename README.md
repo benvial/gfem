@@ -48,6 +48,13 @@ The channel has Linux x86_64, macOS (Intel and Apple Silicon) and Windows x86_64
 The conda package has gfem's core dependencies only, not the optional extras. Install their packages separately:
 `gmsh`, `rich` (for `log`) and `mkl` are on conda-forge, and the CUDA extras (`cuda12`, `cuda13`) come from pip.
 
+For a solve across MPI ranks, Linux x86_64 also has NGSolve and Netgen built with Open MPI.
+Install them with mpi4py and conda-forge's Open MPI:
+
+```bash
+conda install -c https://prefix.dev/benvial/gfem -c conda-forge gfem mpi4py openmpi "ngsolve=*=mpi_openmpi_*"
+```
+
 The channel is temporary. It stays until netgen, ngsolve and gfem are available from conda-forge. Then the
 instructions will use `-c conda-forge` alone, and you should remove the prefix.dev channel from your environments and config.
 

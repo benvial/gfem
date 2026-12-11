@@ -17,6 +17,14 @@ machine and must be **Open MPI**: load the cluster's module (never the
 eigenmode solve also need the {term}`MPI PETSc stack`
 ({ref}`petsc-with-mpi`), run under the Open MPI it was built with.
 
+With conda, the gfem channel's Open MPI build of NGSolve brings its own MPI, so the
+machine needs none:
+
+{{ install_conda_mpi }}
+
+That environment runs `bddc_gmres` across ranks. It has no PETSc, so `direct`,
+`petsc` and eigenmode solves still need the {term}`MPI PETSc stack`.
+
 ## Run the script
 
 This script solves a two-port line and takes the gradient of $|S_{21}|^2$ with

@@ -342,6 +342,10 @@ myst_substitutions = {
     "install_conda": (
         f"```bash\nconda install -c {gfem_conda_channel} -c conda-forge gfem\n```"
     ),
+    "install_conda_mpi": (
+        f"```bash\nconda install -c {gfem_conda_channel} -c conda-forge "
+        'gfem mpi4py openmpi "ngsolve=*=mpi_openmpi_*"\n```'
+    ),
     "pixi_init": f"`pixi init -c {gfem_conda_channel} -c conda-forge`",
     "conda_channel": f"`{gfem_conda_channel}`",
     "install_extras": "```bash\n"
