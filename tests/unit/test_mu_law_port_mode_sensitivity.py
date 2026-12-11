@@ -7,15 +7,21 @@ random complex ``q``, ``x``, ``lam``. The derivative by ``p`` is the fourth
 order central stencil
 $(-F(2h) + 8F(h) - 8F(-h) + F(-2h))/(12h)$ at $h = 10^{-3}p_0$.
 
-Tolerance: the stencil's truncation is $h^4 |F^{(5)}|/30$, with $F^{(5)}\sim
-F'/p_0^4$ at most (the law's scale is its parameter), so $\approx
-10^{-12}\cdot|F'|/30$ relative (about $10^{-14}$ near a resonance where
-the scale is $\gamma/f_0\approx 3\times10^{-2}$: $(h/\gamma)^4 \approx
-10^{-12}$ times $|F'|/30$ still); the round-off is $\delta |F|/h$ with
-$\delta\approx10^{-15}$ (the sparse sums of one assembly) and $h/p_0=10^{-3}$,
-i.e. $10^{-12}|F|/|F'|\,p_0$, at most $10^{-9}$ for $|F|/(p_0|F'|)\le10^3$.
-The bound $10^{-8}$ leaves a factor 10 over that worst case; the measured
-errors are recorded beside the bound in `MEASURED`.
+Tolerance. The stencil's truncation is $h^4|F^{(5)}|/30$ with $h=10^{-3}p_0$
+and $F^{(5)}\sim F'/\ell^4$ for the parameter's scale $\ell\ge p_0/30$ (the
+resonance and damping sit within a factor 30 of the frequency), so at most
+$(h/\ell)^4/30\approx3\times10^{-9}\cdot|F'|\cdot 10^{-3}$, about $10^{-10}$
+relative. The round-off is $\delta|F|/h$ with $\delta\approx10^{-16}$ of the
+assembled sums, so $10^{-13}|F|/(p_0|F'|)$ relative: $10^{-9}$ at most for the weak
+Debye strength ($p_0=10^{-3}$, $|F|/(p_0|F'|)\approx10^{4}$). The bound
+$10^{-8}$ leaves a factor 3.5 over the worst measured error (the explicit
+forms) and 10 over the pencil's, which is round-off (the Debye strength).
+Measured at $h$ and $2h$ (truncation grows 16-fold, round-off halves): pencil
+worst $9.2\times10^{-10}$ (Debye strength, round-off; $2.9\times10^{-10}$ for a
+Lorentz resonance at 24 GHz, truncation, 16 times larger at $2h$), explicit
+forms worst $2.9\times10^{-9}$.
+The slot check compares the same sums regrouped: $10^{-12}$ is a few hundred
+$\varepsilon$ over the 10^2 triangles.
 """
 
 import math
@@ -44,7 +50,6 @@ EPS = 3.0
 FD_RTOL = 1e-8
 # the slot cotangent and the per-triangle sum are the same sums, regrouped
 SLOT_RTOL = 1e-12
-MEASURED: dict[str, float] = {}  # filled when run with -s: see the report
 
 LORENTZ = gfem.PermeabilityLaw(
     mu_inf=1.0,
@@ -135,7 +140,6 @@ def test_pencil_cotangents_match_the_assembled_forms(mesh, name, f):
         a, b = PortModeSpace(sec, ORDER).pencil.at(k0)
         return complex(q @ (a @ x) - lam * (q @ (b @ x))).real
 
-    worst = 0.0
     for key in d_mu(law, omega):
         p0 = parameter(law, key)
         if p0 == 0.0:  # a lossless law's damping: no two-sided step
@@ -143,8 +147,6 @@ def test_pencil_cotangents_match_the_assembled_forms(mesh, name, f):
         fd = stencil(lambda p, key=key: value(section_of(mesh, moved(law, key, p))), p0)
         g = got[("mu_law", "fill", *key)]
         assert g == pytest.approx(fd, rel=FD_RTOL, abs=1e-12 * abs(fd)), key
-        worst = max(worst, abs(g - fd) / abs(fd))
-    MEASURED[f"pencil-{name}-{f}"] = worst
 
 
 FORMS = ("power_g", "power_t", "gauge_n", "gauge_t", "coupling_g", "coupling_t")
@@ -241,12 +243,49 @@ def test_owned_drops_the_nu_cotangent_of_the_mu_law_rows_only():
 
 # --- refusals ----------------------------------------------------------------
 
+A, B = (x * 1e-3 for x in anisotropy.WR28[:2])
+VOLTAGE = ((A / 2, 0.0, 0.0), (A / 2, B, 0.0))
+CURRENT = ((A / 4, B / 4, 0.0), (3 * A / 4, B / 4, 0.0))
+SOLVE = gfem.SolverOptions(order=3, linear_solver="direct")
 
-def wr28_model(mesh, eps, *, wall):
+
+@pytest.fixture(scope="module")
+def halves(tmp_path_factory):
+    """A WR-28 guide, "fill" (a mu law) below y = b/2 and "other" above it."""
+    from pathlib import Path
+
+    import structured_meshes as sm
+
+    edges = (
+        np.linspace(0, A * 1e3, 9),
+        np.linspace(0, B * 1e3, 5),
+        np.linspace(0, 2.0, 3),
+    )
+    tol = 1e-9 * A * 1e3
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - 2.0) < tol:
+            return "port2"
+        if abs(c[0]) < tol or abs(c[0] - A * 1e3) < tol:
+            return "sides"
+        return "walls"
+
+    mesh = sm.structured(
+        edges, lambda c: "fill" if c[1] < B * 500 else "other", surface
+    )
+    directory = tmp_path_factory.mktemp("halves")
+    path = sm.write_msh22(Path(directory) / "halves.msh", mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def halves_model(mesh, eps, *, side):
+    other = gfem.MaterialField(eps_r=eps * np.ones(len(mesh.elements("other"))))
     return gfem.Model(
         mesh,
-        materials={"fill": gfem.Material(eps_r=eps, mu_r=LORENTZ)},
-        boundaries=[wall],
+        materials={"fill": gfem.Material(eps_r=EPS, mu_r=LORENTZ), "other": other},
+        boundaries=[gfem.PEC("walls"), side],
         ports=[
             gfem.WavePort("p1", "port1", voltage_path=VOLTAGE),
             gfem.WavePort("p2", "port2"),
@@ -254,17 +293,11 @@ def wr28_model(mesh, eps, *, wall):
     )
 
 
-A, B = (x * 1e-3 for x in anisotropy.WR28[:2])
-VOLTAGE = ((A / 2, 0.0, 0.0), (A / 2, B, 0.0))
-CURRENT = ((A / 4, B / 2, 0.0), (3 * A / 4, B / 2, 0.0))
-SOLVE = gfem.SolverOptions(order=3, linear_solver="direct")
-
-
-def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(mesh):
+def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(halves):
     import jax
 
     def objective(eps):
-        model = wr28_model(mesh, eps, wall=gfem.Absorbing("walls"))
+        model = halves_model(halves, eps, side=gfem.Absorbing("sides"))
         result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
         return result.gamma.real.sum()
 
@@ -277,13 +310,52 @@ def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(mesh):
     [{"current_path": CURRENT}, {"voltage_path": VOLTAGE, "current_path": CURRENT}],
     ids=["Z_PI", "Z_VI"],
 )
-def test_a_traced_path_impedance_on_a_mu_law_section_is_refused(mesh, paths):
+def test_a_traced_path_impedance_on_a_mu_law_section_is_refused(halves, paths):
     import jax
 
     def objective(eps):
-        model = wr28_model(mesh, eps, wall=gfem.PEC("walls"))
+        model = halves_model(halves, eps, side=gfem.PEC("sides"))
         result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
         return jax.numpy.abs(gfem.characteristic_impedance(result, **paths)).sum()
 
     with pytest.raises(gfem.NonDifferentiableError, match=r"'fill'.*Z_PV"):
         jax.grad(objective)(3.0)
+
+
+def test_explicit_pairs_are_grouped_by_frequency_only_with_a_mu_law(
+    halves, monkeypatch
+):
+    import jax
+
+    calls = []
+    original = SectionKernel.explicit
+
+    def counting(self, pairs):
+        calls.append(sorted({p.omega for p in pairs}, key=repr))
+        return original(self, pairs)
+
+    monkeypatch.setattr(SectionKernel, "explicit", counting)
+    frequencies = (15e9, 17e9)
+
+    def objective(eps, law):
+        other = gfem.MaterialField(eps_r=eps * np.ones(len(halves.elements("other"))))
+        fill = gfem.Material(eps_r=EPS, mu_r=LORENTZ if law else 1.3)
+        model = gfem.Model(
+            halves,
+            materials={"fill": fill, "other": other},
+            boundaries=[gfem.PEC("walls"), gfem.PEC("sides")],
+            ports=[
+                gfem.WavePort("p1", "port1", voltage_path=VOLTAGE),
+                gfem.WavePort("p2", "port2"),
+            ],
+        )
+        result = gfem.solve(model, gfem.PortMode("p1", frequencies), options=SOLVE)
+        return jax.numpy.abs(result.Z_PV).sum() + result.gamma.imag.sum()
+
+    jax.grad(objective)(3.0, False)
+    assert len(calls) == 1
+    calls.clear()
+    jax.grad(objective)(3.0, True)
+    # one call per row frequency, each with its own omega
+    assert [len(c) for c in calls] == [1, 1]
+    assert {c[0] for c in calls} == {2 * np.pi * f for f in frequencies}
