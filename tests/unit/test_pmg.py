@@ -219,17 +219,19 @@ def test_pmg_gmres_matches_direct(line, monkeypatch, order, factor):
 
 
 def test_order_1_is_the_direct_level_alone(line, caplog, monkeypatch):
-    # every free DOF is a Whitney DOF: the cycle is the exact inverse, so GMRES
-    # takes the 2 iterations a lumped-port operator asks for (the initial
-    # residual check and one step), and S differs from direct by round-off
-    # times the condition of the solve, far under the 1e-6 gate
+    # every free DOF is a Whitney DOF: the cycle is the exact inverse, so one
+    # GMRES step leaves a round-off residual. Whether the count then reads 1 or
+    # 2 depends on that round-off against the stop test, which moves with BLAS
+    # threading and load, so both are accepted; a third iteration would mean the
+    # cycle is not exact. S differs from direct by round-off times the
+    # condition of the solve, far under the 1e-6 gate
     iterations = count_iterations(monkeypatch)
     caplog.set_level(logging.INFO, logger="gfem.solver")
     s = _s(line, order=1, linear_solver="pmg_gmres")
     direct = _s(line, order=1, linear_solver="direct")
     np.testing.assert_allclose(s, direct, rtol=0, atol=1e-6)
     assert iterations
-    assert set(iterations) == {2}
+    assert set(iterations) <= {1, 2}
     (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
     assert build.smoother is False
     assert build.direct_share == 1.0
