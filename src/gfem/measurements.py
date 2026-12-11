@@ -81,6 +81,7 @@ from gfem._beam_coupling import beam_coupling
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
+from gfem._field import SplitField, unsplit
 from gfem._materials import (
     Material,
     PermeabilityLaw,
@@ -996,7 +997,7 @@ def _impedance_path(value: Any, what: str) -> np.ndarray:
 
 
 def power_flow(
-    field: Field,
+    field: Field | SplitField,
     side: str | Sequence[str] | Callable[[np.ndarray], np.ndarray],
     *,
     model: Model,
@@ -1119,9 +1120,12 @@ def power_flow(
             reads their values: name the regions, or call outside
             `jax.jit`).
     """
+    from gfem import _split
     from gfem._field import Field
     from gfem.model import Model
 
+    if _split.summed_form(field, model):
+        return _split.summed(power_flow, field, model, side)
     if not isinstance(field, Field):
         raise TypeError(f"power_flow needs a gfem.Field, got {type(field).__name__}.")
     if not isinstance(model, Model):
@@ -1253,7 +1257,7 @@ register_fields(OpticalForce, ("force", "torque", "origin"))
 
 
 def optical_force(
-    field: Field,
+    field: Field | SplitField,
     body: str | Sequence[str] | Callable[[np.ndarray], np.ndarray],
     *,
     model: Model,
@@ -1304,6 +1308,18 @@ def optical_force(
     force, as on the whole device. The planes are no walls of the body, so
     it slides along them without NaN.
 
+    A split plane (``wall="both"``) cancels no component. The result of such a
+    model is a sum of parity parts :math:`e_s`, and the full body's force is the
+    sum over the images :math:`h`, the subsets of the split planes, of the
+    meshed side's force on the image field :math:`\tilde e_h = \sum_s
+    \chi_s(h)\, e_s`, each with the sign :math:`\sigma_j(h) = \prod_{i \in h}
+    p_j(i)` (:math:`p_j(i) = -1` when plane :math:`i`'s normal is :math:`j`,
+    else :math:`+1`), the torque with :math:`\det R_h\,\sigma_j(h)`. The images
+    carry the parities the planes' fixed counterparts would cancel, so every
+    component is the full body's, one along a split normal included; the
+    components a fixed plane cancels are still exactly 0, and a fixed plane's
+    factor applies as above.
+
     The force and torque are differentiable in the field's coefficients and
     frequency, hence in the body's material and in any design of the solve
     that reaches the field (an eigenmode's frequency moves with the design).
@@ -1328,7 +1344,8 @@ def optical_force(
 
     Args:
         field: A 3D electric field (quantity ``"E"``, in H(curl), complex),
-            of a `gfem.Driven` or `gfem.Eigenmode` solve.
+            of a `gfem.Driven` or `gfem.Eigenmode` solve; a `gfem.SplitField`
+            of a model with split planes.
         body: The volume region name(s), or the centroid predicate.
         model: The model the field was solved with.
         origin: The point the torque is taken about, m, ``(3,)``; ``None``
@@ -1363,14 +1380,13 @@ def optical_force(
     """
     refuse_em_temperature_laws(model, "gfem.optical_force")
     from gfem._field import Field
-    from gfem._optical_force import evaluate
     from gfem.model import Model
 
     refuse_entry(getattr(field, "mesh", None), "optical_force")
     curved.refuse_entry(
         getattr(field, "mesh", None), "optical_force", "gfem.optical_force"
     )
-    if not isinstance(field, Field):
+    if not isinstance(field, Field | SplitField):
         raise TypeError(
             f"optical_force needs a gfem.Field, got {type(field).__name__}."
         )
@@ -1400,7 +1416,7 @@ def optical_force(
             "optical_force needs a complex phasor field, got real coefficients: "
             "solve a gfem.Driven or gfem.Eigenmode problem."
         )
-    force, torque, centroid = evaluate(field, names, model)
+    force, torque, centroid = _images_force(field, names, model)
     if around is None:
         return OpticalForce(force=force, torque=torque, origin=centroid)
     return OpticalForce(
@@ -1408,6 +1424,38 @@ def optical_force(
         torque=torque + _shift(centroid - around, force),
         origin=around,
     )
+
+
+def _images_force(
+    field: Field | SplitField, names: Any, model: Model
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    r"""The full device's force, torque and centroid of a body, summed over images.
+
+    The meshed side's reading of each image field (`_split.image_fields`) on the
+    all-PMC sector, with the sign :math:`\sigma_j(h) = \prod_{i \in h} p_j(i)`
+    on the force (:math:`p_j(i) = -1` when plane :math:`i`'s normal is
+    :math:`j`) and :math:`\det R_h\,\sigma_j(h)` on the torque. A model without
+    split plane has the one image, the field.
+    """
+    from gfem import _split
+    from gfem._optical_force import evaluate
+
+    images = _split.image_fields(field, model)
+    if not _split.is_split_model(model):
+        ((_, image),) = images
+        return evaluate(image, names, model)
+    planes = _split.split_planes(model)
+    sector = _split._sector(model, (1,) * len(planes))  # noqa: SLF001
+    forces, torques, centroids = [], [], []
+    for h, image in images:
+        f, t, c = evaluate(image, names, sector)
+        centroids.append(c)
+        sigma = np.ones(3)
+        for i in h:
+            sigma["xyz".index(planes[i].axis)] *= -1.0
+        forces.append(jnp.asarray(sigma) * f)
+        torques.append((-1.0) ** len(h) * jnp.asarray(sigma) * t)
+    return sum(forces[1:], forces[0]), sum(torques[1:], torques[0]), centroids[0]
 
 
 def _shift(arm: jax.Array, force: jax.Array) -> jax.Array:
@@ -1461,7 +1509,9 @@ def _origin(origin: Any) -> jax.Array | None:
 # --- dissipated power -------------------------------------------------------------
 
 
-def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
+def dissipated_power(
+    field: Field | SplitField, *, model: Model
+) -> dict[str, jax.Array]:
     r"""Time-averaged power a driven field dissipates in each region and sheet, W.
 
     The electric loss of each volume region,
@@ -1531,9 +1581,13 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
             coordinates or the field's ``omega`` are differentiated, or the
             coordinates of an adaptive sweep's field are.
     """
+    from gfem import _split
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
 
+    if _split.summed_form(field, model):
+        return _split.summed(dissipated_power, field, model)
+    field = unsplit(field)  # `summed` took every split field: narrows the type
     if getattr(getattr(field, "mesh", None), "dim", None) == 2:
         return _dissipated_power_2d(field, model)
     check_heat_field(field, model, "dissipated_power")
@@ -2063,7 +2117,7 @@ def cross_sections(
     i0 = _intensity(wave, intensity, frequencies, background, plane=model.mesh.dim == 2)
     absorbed, scattered = [], []
     for f in frequencies:
-        field = (
+        field = unsplit(
             result.h_field(f, source)
             if result.polarization == "Hz"
             else result.e_field(f, source)
@@ -2197,7 +2251,7 @@ def _intensity(
 # --- region mean -----------------------------------------------------------------
 
 
-def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
+def region_mean(field: Field | SplitField, region: str | Sequence[str]) -> jax.Array:
     r"""Mean of a field over volume regions, or of a potential.
 
     The mean is :math:`\int_R E\, dV / |R|`.
@@ -2250,8 +2304,11 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             element of the field's support.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
+    from gfem import _split
     from gfem._field import Field
 
+    if isinstance(field, SplitField):
+        return _split.summed(region_mean, field, None, region)
     if not isinstance(field, Field):
         raise TypeError(f"region_mean needs a gfem.Field, got {type(field).__name__}.")
     names = _region_names(region)
@@ -2502,7 +2559,7 @@ class _MeanKernel:
         return {"coefficients": self._pad(rows.T @ ct, values)}
 
 
-def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
+def element_mean(field: Field | SplitField, region: str | Sequence[str]) -> jax.Array:
     r"""Mean of a scalar field over each element of volume regions.
 
     Each value is :math:`\int_e f\, dV / |e|` (a tetrahedron, or a triangle
@@ -2518,7 +2575,11 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
 
     The means are per meshed element: with symmetry planes
     (`gfem.SymmetryPlane`) the images of an element are not listed, so the
-    length is that of ``mesh.elements(region)``.
+    length is that of ``mesh.elements(region)``. On a `gfem.SplitField` the
+    means are the full field's on each meshed element: the sum of the parts'
+    means. The mean on an image of element :math:`e` through a group element
+    :math:`g` is :math:`\sum_s \sigma_s(g)\,\bar E_s(e)`, with :math:`\sigma_s`
+    the sign of part :math:`s` under :math:`g`; read it from ``field.parts``.
 
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same regions, each integrates its own elements, and every
@@ -2533,7 +2594,8 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
 
     Args:
         field: A scalar field of a result (H1 or L2), e.g.
-            ``result.rise`` or ``result.potential["t1"]``.
+            ``result.rise`` or ``result.potential["t1"]``, or the
+            `gfem.SplitField` of a model with split planes.
         region: A volume region name, or a sequence of names (their
             elements in turn).
 
@@ -2549,8 +2611,11 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             element outside the field's support.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
+    from gfem import _split
     from gfem._field import Field
 
+    if isinstance(field, SplitField):
+        return _split.summed(element_mean, field, None, region)
     if not isinstance(field, Field):
         raise TypeError(f"element_mean needs a gfem.Field, got {type(field).__name__}.")
     if _probe.COMPONENTS[field.space] != 1:
@@ -2655,7 +2720,7 @@ def _recorded_region_mean(
 # --- electric energy ---------------------------------------------------------------
 
 
-def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
+def electric_energy(field: Field | SplitField, *, model: Model) -> dict[str, jax.Array]:
     r"""Time-averaged electric energy of a field in each volume region, J.
 
     :math:`W_e[r] = \frac{1}{4} \varepsilon_0 \int_r E^* \cdot
@@ -2747,9 +2812,12 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             value or the node coordinates are.
     """
     refuse_em_temperature_laws(model, "gfem.electric_energy")
+    from gfem import _split
     from gfem._field import Field
     from gfem.model import Model
 
+    if _split.summed_form(field, model):
+        return _split.summed(electric_energy, field, model)
     if not isinstance(field, Field):
         raise TypeError(
             f"electric_energy needs a gfem.Field, got {type(field).__name__}."
@@ -2803,7 +2871,7 @@ def _check_time_harmonic_2d(field: Field) -> None:
         )
 
 
-def _check_time_harmonic(field: Field, who: str, *, static: str) -> None:
+def _check_time_harmonic(field: Field | SplitField, who: str, *, static: str) -> None:
     """Raise unless ``field`` is a time-harmonic electric field.
 
     ``who`` names the measurement in the messages, ``static`` is the remedy

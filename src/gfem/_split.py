@@ -32,12 +32,14 @@ import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from gfem import _symmetry
 from gfem._boundaries import LumpedPort, WavePort
 from gfem._checks import is_traced
+from gfem._field import SplitField
 from gfem._symmetry import is_split
 from gfem.errors import LinearSolverConvergenceError
 
@@ -81,6 +83,165 @@ def sectors(model: Model) -> tuple[Chi, ...]:
     has one sector, the empty character.
     """
     return tuple(itertools.product((1, -1), repeat=len(split_planes(model))))
+
+
+def character(field: Any, model: Model) -> Chi:
+    """The character of the sector ``field`` was solved in on ``model``.
+
+    The walls of the part's planes (``Field._symmetry_planes``) on the model's
+    split planes: PMC gives +1, PEC -1, in the order of `split_planes`.
+
+    Raises:
+        ValueError: The part's planes differ from the model's in axis or
+            position, or a fixed plane's wall differs: the field was not solved
+            on this model.
+    """
+    carried = {
+        (plane.axis, plane.position): plane.wall
+        for plane, _ in field._symmetry_planes  # noqa: SLF001
+    }
+    where = {(p.axis, p.position): p for p in model.symmetry_planes}
+    if carried.keys() != where.keys():
+        raise ValueError(
+            "This field was not solved on this model: its symmetry planes "
+            f"{sorted(carried)} are not the model's {sorted(where)}."
+        )
+    chi = []
+    for key, plane in where.items():
+        if is_split(plane):
+            chi.append(-1 if carried[key] == "PEC" else 1)
+        elif carried[key] != plane.wall:
+            raise ValueError(
+                "This field was not solved on this model: its "
+                f"{carried[key]} wall on the {key[0]} = {key[1]:.6g} m plane is "
+                f"the model's {plane.wall} one."
+            )
+    return tuple(chi)
+
+
+def image_fields(field: Any, model: Model) -> tuple[tuple[tuple[int, ...], Any], ...]:
+    r"""The images of a split result a quadratic reader sums over.
+
+    A reader whose density is quadratic in the field and covariant under the
+    reflections (the force and torque on a body) reads the full device as the
+    sum over the images :math:`h`, the subsets of the split planes, of the
+    meshed side's reading of the image field
+
+    .. math::
+
+        \tilde e_h = \sum_s \chi_s(h)\, e_s ,\qquad
+        \chi_s(h) = \prod_{i \in h} \chi_{s,i},
+
+    each weighted by the sign of the reflection. No sector reads alone: a part
+    pair whose characters differ on a plane contributes to a quantity odd in
+    that plane. The weights are static :math:`\pm 1`, so the image is
+    differentiable in each part's coefficients.
+
+    Args:
+        field: A `SplitField`, or a plain `Field` on a model with split planes
+            (one part, the others omitted: they contribute 0).
+        model: The split model the field was solved on.
+
+    Returns:
+        ``(h, image)`` for every :math:`h` in binary order over the split planes
+        (the first most significant, ``h`` the indices of the reflected planes in
+        `split_planes` order). The image is the first part with the combined
+        coefficients and the union of the parts' point sources, to be read on
+        the all-PMC sector (`_sector`). A model without a split plane gives
+        ``(((), field),)``.
+
+    Raises:
+        ValueError: A part was not solved on this model (`character`).
+    """
+    count = len(split_planes(model))
+    if count == 0 and not isinstance(field, SplitField):
+        return (((), field),)
+    parts = field.parts if isinstance(field, SplitField) else (field,)
+    characters = [character(part, model) for part in parts]
+    sources: dict[str, tuple[float, ...]] = {}
+    for part in parts:
+        for name, position in part._point_sources:  # noqa: SLF001
+            sources.setdefault(name, position)
+    out = []
+    for flags in itertools.product((False, True), repeat=count):
+        h = tuple(i for i, flag in enumerate(flags) if flag)
+        total = None
+        for part, chi in zip(parts, characters, strict=True):
+            sign = 1.0
+            for i in h:
+                sign *= chi[i]
+            term = sign * part.coefficients
+            total = term if total is None else total + term
+        out.append(
+            (
+                h,
+                dataclasses.replace(
+                    parts[0],
+                    coefficients=total,
+                    _point_sources=tuple(sources.items()),
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def summed_form(field: Any, model: Any) -> bool:
+    """Whether a reader of ``field`` on ``model`` goes through `summed`.
+
+    A `SplitField`, or a plain field read on a model with a split plane (one
+    part).
+    """
+    from gfem._field import Field
+    from gfem.model import Model
+
+    return isinstance(field, SplitField) or (
+        isinstance(field, Field) and isinstance(model, Model) and is_split_model(model)
+    )
+
+
+def summed(
+    reader: Callable[..., Any],
+    field: Any,
+    model: Model | None,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """``reader`` of a split result: the sum of its readings of the parts.
+
+    A reading of the device's field that is quadratic in it (a power, an energy)
+    is the sum of the readings of its parity parts, the cross terms between
+    parities vanishing on a device the planes leave symmetric; a linear one
+    (a mean) is the sum too. Each part is read on its sector's model
+    (`character`, `_sector`), in the parts' fixed order so that every rank takes
+    the same path. Dict outputs add key by key and tuples leaf by leaf. A plain
+    field on a model without a split plane is read as ``reader(field, ...)``;
+    ``model=None`` is the form of the readers that take no model, where no
+    character check is possible.
+    """
+    from gfem.model import Model
+
+    split = isinstance(field, SplitField)
+    if not summed_form(field, model):
+        if model is None:
+            return reader(field, *args, **kwargs)
+        return reader(field, *args, model=model, **kwargs)
+    parts = field.parts if split else (field,)
+    if model is None:
+        readings = [reader(part, *args, **kwargs) for part in parts]
+    else:
+        if not isinstance(model, Model):
+            raise TypeError(
+                f"{reader.__name__} needs model= a gfem.Model, got "
+                f"{type(model).__name__}."
+            )
+        readings = [
+            reader(part, *args, model=_sector(model, character(part, model)), **kwargs)
+            for part in parts
+        ]
+    total = readings[0]
+    for reading in readings[1:]:
+        total = jax.tree.map(jnp.add, total, reading)
+    return total
 
 
 def _sector(
@@ -561,6 +722,61 @@ class PortPlan:
         return 2 ** sum(not c for c in self.cut[name])
 
 
+def _host_copies(model: Model, problem: Any) -> tuple[Model, Any]:
+    """``model`` and ``problem`` with every traced leaf read at its value.
+
+    A leaf computed inside `jax.grad` or `jax.jvp` (eagerly) has a value, read
+    through `jax.lax.stop_gradient`; the port mode problems that rank the
+    modes need values. A leaf of `jax.jit` or `jax.vmap` has none and stays
+    traced, which is an error only when the port sections read it.
+
+    Raises:
+        NotImplementedError: The frequency, the node coordinates or an input a
+            wave port section reads has no value.
+    """
+    import jax
+    from jax.core import Tracer
+
+    from gfem._adjoint.solve_vjp import input_kind
+    from gfem._engine.driven import PortDesign
+    from gfem._engine.sensitivity import FREQUENCY_KIND
+
+    missing: list[tuple] = []
+
+    def host(tree: Any, owner: str) -> Any:
+        paths, treedef = jax.tree_util.tree_flatten_with_path(tree)
+        if not any(isinstance(leaf, Tracer) for _, leaf in paths):
+            return tree
+        leaves = []
+        for path, leaf in paths:
+            value = leaf
+            if isinstance(leaf, Tracer):
+                try:
+                    value = np.asarray(jax.lax.stop_gradient(leaf))
+                except jax.errors.TracerArrayConversionError:
+                    missing.append(input_kind(path, owner))
+            leaves.append(value)
+        return jax.tree_util.tree_unflatten(treedef, leaves)
+
+    hosted = host(model, "model"), host(problem, "problem")
+    if missing:
+        reading = PortDesign.of(model).reading
+        needed = [k for k in missing if k in (FREQUENCY_KIND, ("nodes",)) or reading(k)]
+        if needed:
+            raise NotImplementedError(
+                "wave ports on a model with a split symmetry plane under "
+                "jax.jit or jax.vmap with the frequency, the node coordinates "
+                "or an input a wave port's section reads staged (the "
+                "materials of the regions on a port face, a sheet or "
+                "impedance beside it): the ranks of the ports' modes are read "
+                "from a port mode solve at the lowest frequency, which needs "
+                "their values. Close over the value, wrap it in "
+                "jax.lax.stop_gradient, or declare the plane's wall to solve "
+                "one sector."
+            )
+    return hosted
+
+
 def plan_ports(
     model: Model, problem: Any, *, options: SolverOptions, comm: Any = None
 ) -> PortPlan:
@@ -581,7 +797,8 @@ def plan_ports(
             near tie cannot be broken two ways by two ranks' round-off.
 
     Raises:
-        NotImplementedError: A traced frequency.
+        NotImplementedError: A wave port surface under `jax.jit` or `jax.vmap`
+            with the frequency or an input a port section reads staged.
         PortModeError: As `merge_modes`.
     """
     from gfem import _pml
@@ -590,16 +807,20 @@ def plan_ports(
     from gfem._port_section import port_section
     from gfem._sweep.port_mode import lowest_modes
 
-    if is_traced(problem.frequency):
-        raise NotImplementedError(
-            "wave ports on a model with a split symmetry plane under a "
-            "frequency staged by jax.jit or jax.vmap: the ranks of the ports' "
-            "modes are read from the lowest frequency. Pass concrete "
-            "frequencies, or solve one sector (declare the plane's wall)."
-        )
-    grid = tuple(float(f) for f in np.asarray(problem.frequency, float).ravel())
+    wave = wave_port_surfaces(model.ports)
+    # the ranks are discrete: the port sections are read from the values of the
+    # traced leaves (a constant of the derivative), while the plan's ports and
+    # leads stay the traced model's objects
+    host_model, host_problem = (
+        _host_copies(model, problem) if wave else (model, problem)
+    )
+    grid = (
+        tuple(float(f) for f in np.asarray(host_problem.frequency, float).ravel())
+        if wave
+        else ()
+    )
     order = sectors(model)
-    models = {chi: _sector(model, chi) for chi in order}
+    models = {chi: _sector(host_model, chi) for chi in order}
     cut = {
         p.name: _symmetry.port_cuts(model, p)
         for p in model.ports
@@ -607,7 +828,8 @@ def plan_ports(
     }
     home: dict[str, tuple[Chi, int]] = {}
     lead_of: dict[str, tuple[Chi, Any]] = {}
-    for surface, group in wave_port_surfaces(model.ports).items():
+    host_wave = wave_port_surfaces(host_model.ports)
+    for surface, group in wave.items():
         wanted = max(p.mode for p in group)
         mask = cut[group[0].name]
         # sectors that differ only on planes that do not cut the surface see
@@ -618,7 +840,7 @@ def plan_ports(
             if all(c or sign == 1 for c, sign in zip(mask, chi, strict=True))
         ]
 
-        def lowest(group=group, reps=reps, wanted=wanted):
+        def lowest(group=host_wave[surface], reps=reps, wanted=wanted):
             lists = []
             shifts = []
             for chi in reps:
@@ -816,11 +1038,13 @@ def solve_split(
 
     Raises:
         NotImplementedError: A problem other than `Driven`, ``adjoint_loads``,
-            ``keep_fields``, an image of a ``WavePort.kept_modes`` port, an
-            incident field or a surface current in a split plane.
+            an image of a ``WavePort.kept_modes`` port, an incident field or a
+            surface current in a split plane.
         ValueError: A source lies beyond a split plane, or ``excite`` names a
             port the model lacks.
         PortModeError: As `plan_ports`.
+        NonDifferentiableError: A gradient with respect to an input a borrowed
+            port coefficient reads (raised in the borrowing sector's backward).
     """
     from gfem.problems import _check_symmetry_planes
     from gfem.solve import _solve
@@ -828,31 +1052,14 @@ def solve_split(
     _check_symmetry_planes(problem, model)
     if adjoint_loads is not None:
         _symmetry.refuse_split(model, "solve(adjoint_loads=...)", "a follow-up")
-    if problem.keep_fields is not False and problem.keep_fields != ():
-        raise NotImplementedError(
-            "keep_fields on a model with a split symmetry plane: the kept fields "
-            "of a split model come with the split field type in a later gfem "
-            "version. Use keep_fields=False, or declare the plane's wall to solve "
-            "one sector."
-        )
     check_sources(model, problem.sources)
-    if is_traced(model) and any(
-        any(_symmetry.port_cuts(model, p))
-        for p in model.ports
-        if isinstance(p, WavePort)
-    ):
-        raise NotImplementedError(
-            "gradients through a borrowed port coefficient: a sector that does "
-            "not hold a port surface's lead mode keeps the surface's Robin term "
-            "at the lead's propagation constant, which a traced material or "
-            "mesh coordinate would change without the gradient following. "
-            "Declare the plane's wall to solve one sector, or place the split "
-            "planes so that no plane cuts a wave port."
-        )
     plan, excited = _planned(model, problem, options, comm)
     solved = _loads(model, problem, plan, excited)
     children: list[SolveCache] = []
     results = {}
+    wanted = (
+        set() if plan is None else {c.port for c in plan.copies if c.name in excited}
+    )
     for chi, sources, mine in solved:
         if plan is None:
             sector = _sector(model, chi)
@@ -861,7 +1068,15 @@ def solve_split(
             sector = _sector(
                 model, chi, robin_leads=plan.leads[chi], ports=plan.ports[chi]
             )
-            part = dataclasses.replace(problem, sources=sources, excite=mine)
+            # a sector solved only for its ports' reference impedance feeds no
+            # column of the device: its field would be kept for nothing
+            stand_in = not sources and not wanted.intersection(mine or ())
+            part = dataclasses.replace(
+                problem,
+                sources=sources,
+                excite=mine,
+                **({"keep_fields": False} if stand_in else {}),
+            )
         child = None if cache is None else cache.sector(model, chi)
         try:
             results[chi] = _solve(
@@ -949,6 +1164,101 @@ def _sweep_union(sweeps: Sequence[Any]) -> Any:
     )
 
 
+def _column_weight(
+    plan: PortPlan | None, chi: Chi, result: Any, copy_: Copy | None, name: str
+) -> float | None:
+    r"""The weight of sector ``chi``'s field in a device column, or ``None``.
+
+    A port copy takes :math:`\chi_s(h)/|G/H_l|` from each sector that holds
+    its port; a source takes 1 from each sector that carries it.
+    """
+    if copy_ is None:
+        return 1.0 if name in result.sources else None
+    if plan is None or not plan.compatible(copy_.port, chi):
+        return None
+    return parity(chi, copy_.planes) / plan.orbit(copy_.port)
+
+
+def _kept_fields(
+    problem: Any,
+    plan: PortPlan | None,
+    results: dict[Chi, Any],
+    excited: tuple[str, ...],
+) -> tuple[tuple[Any, ...], tuple[Any, ...], Any]:
+    r"""The kept fields of the full device: one `SplitField` per kept column.
+
+    The columns follow the full device's order: each kept frequency, then the
+    excited ports (the meshed ports and their images), then the sources. A
+    sector's field is found by the sector result's static ``(row, label)``
+    (never by frequency value, which may be traced). Port copy :math:`(l,h)`
+    is the sum over the sectors :math:`s` that hold port :math:`l` of
+
+    .. math::
+
+        \frac{\chi_s(h)}{|G/H_l|}\, E^{(s)}_l ,
+
+    the weight of the scattering matrix's column (`_combined`); a source column
+    is the sum over the sectors that carry the source, with weight 1. The parts
+    are in sector order. An adaptive sweep's fields are indexed eagerly, so the
+    weights multiply the formed coefficients.
+
+    Returns:
+        ``(e_fields, h_fields, kept)`` for `DrivenResult`; the fields are in
+        ``h_fields`` for the Hz polarization of a 2D model.
+
+    Raises:
+        RuntimeError: A kept column has no part in any sector (a bug).
+    """
+    from gfem.results import KeptRows
+
+    hz = next(iter(results.values())).polarization == "Hz"
+    held = {
+        chi: {row: k for k, row in enumerate(result._kept)}  # noqa: SLF001
+        for chi, result in results.items()
+    }
+    rows: list[int] = []
+    for result in results.values():
+        for row, _ in result._kept:  # noqa: SLF001
+            if row not in rows:
+                rows.append(row)
+    if not rows:
+        return (), (), KeptRows.of([])
+    copies_ = () if plan is None else tuple(c for c in plan.copies if c.name in excited)
+    # a column kept by no sector is a source solved without its field
+    labelled = {label for index in held.values() for _, label in index}
+    sources = tuple(s.name for s in problem.sources if s.name in labelled)
+    fields: list[Any] = []
+    labels: list[tuple[int, str]] = []
+    columns = [(c.name, c.port, c) for c in copies_] + [
+        (name, name, None) for name in sources
+    ]
+    for row in rows:
+        for name, label, copy_ in columns:
+            parts = []
+            for chi, result in results.items():
+                k = held[chi].get((row, label))
+                weight = _column_weight(plan, chi, result, copy_, name)
+                if k is None or weight is None:
+                    continue
+                field = (result.h_fields if hz else result.e_fields)[k]
+                if weight != 1.0:
+                    field = dataclasses.replace(
+                        field,
+                        coefficients=jnp.asarray(weight, field.coefficients.dtype)
+                        * field.coefficients,
+                    )
+                parts.append(field)
+            if not parts:
+                raise RuntimeError(
+                    f"Column {name!r} has no kept field in any sector of the split "
+                    "model; this is a bug in gfem."
+                )
+            fields.append(SplitField(tuple(parts)))
+            labels.append((row, name))
+    kept = KeptRows.of(labels)
+    return (() if hz else tuple(fields)), (tuple(fields) if hz else ()), kept
+
+
 def _combined(
     model: Model,
     problem: Any,
@@ -966,6 +1276,8 @@ def _combined(
     differentiate.
     """
     out = _added(list(results.values()), problem)
+    e_fields, h_fields, kept = _kept_fields(problem, plan, results, excited)
+    out = dataclasses.replace(out, e_fields=e_fields, h_fields=h_fields, kept=kept)
     if plan is None:
         return out
     names = tuple(c.name for c in plan.copies)

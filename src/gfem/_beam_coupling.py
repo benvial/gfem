@@ -32,6 +32,7 @@ from gfem import _curved as curved
 from gfem._adjoint.measure import measure
 from gfem._checks import require_fixed_frequency
 from gfem._dim2 import refuse_entry
+from gfem._field import unsplit
 from gfem._field_kernels import (
     Role,
     RoleKernel,
@@ -233,7 +234,7 @@ def beam_coupling(
         )
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
-    fields = [result.e_field(f, name, part=part) for f in frequencies]
+    fields = [unsplit(result.e_field(f, name, part=part)) for f in frequencies]
     out = []
     for field, frequency in zip(fields, frequencies, strict=True):
         concrete = concrete_field(field)

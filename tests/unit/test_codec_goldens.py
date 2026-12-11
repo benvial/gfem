@@ -882,6 +882,20 @@ def _field(w: Workspace) -> gfem.Field:
     )
 
 
+def _split_parts(w: Workspace) -> dict[str, Any]:
+    """Two parts of one field on one mesh, the walls of the two sectors of x = 0."""
+    plane = lambda wall: gfem.SymmetryPlane("x", wall)  # noqa: E731
+    return {
+        "parts": tuple(
+            dataclasses.replace(_field(w), _symmetry_planes=((plane(wall), 1),))
+            for wall in ("PMC", "PEC")
+        )
+    }
+
+
+spec(gfem.SplitField, _split_parts)
+
+
 _PORT = gfem.WavePort("w", "top")
 _RES = {"omega": _arr(2) + 0.5j, "error": np.array([1e-12, 2e-12])}
 spec(
@@ -1510,7 +1524,7 @@ def test_every_registered_gfem_class_has_a_case():
     covered = {_tag(c.cls) for c in CASES} | UNENCODABLE
     assert registered - covered == set(), "classes without a golden case"
     assert covered - registered == set()
-    assert len(registered) == 98
+    assert len(registered) == 99
 
 
 # Per class, the arguments left out of its encoding at their default.

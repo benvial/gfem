@@ -31,7 +31,7 @@ from symmetry_cases import (
 )
 
 import gfem
-from gfem import _solve_cache, _split, _symmetry
+from gfem import _mpi, _solve_cache, _split, _symmetry
 from gfem.errors import PortModeError
 
 BOTH_X = gfem.SymmetryPlane("x", "both")
@@ -504,11 +504,201 @@ def test_adjoint_loads_and_mesh_refinement_on_a_split_model_are_refused(one):
         )
 
 
-def test_kept_fields_on_a_split_model_are_refused_for_now(one):
-    with pytest.raises(
-        NotImplementedError, match="keep_fields on a model with a split"
-    ):
-        _solve(one, sources=[_dipole(OFF)], keep_fields=True)
+# --- kept fields: one SplitField per column --------------------------------------
+
+
+def _wall_of(part):
+    """The wall of a part's one symmetry plane."""
+    ((plane, _),) = part._symmetry_planes
+    return plane.wall
+
+
+def test_a_dipole_off_the_plane_keeps_a_split_field_with_a_part_per_sector(one):
+    result = _solve(one, sources=[_dipole(OFF)], keep_fields=True)
+    assert result.kept == ((F, "d"),)
+    (field,) = result.e_fields
+    assert isinstance(field, gfem.SplitField)
+    assert result.e_field(F, "d") is field
+    # the parts are the sectors', PMC first, each with its sector's wall
+    assert [_wall_of(p) for p in field.parts] == ["PMC", "PEC"]
+    assert field.quantity == "E"
+    assert field.space == "hcurl"
+    assert field.is_complex
+    assert field.mesh is one.mesh
+    point = (1.3, 0.37, 0.61)
+    # the same additions in the same order as the parts' own readings
+    expected = field.parts[0].at(point) + field.parts[1].at(point)
+    np.testing.assert_array_equal(np.asarray(field.at(point)), np.asarray(expected))
+
+
+def test_a_dipole_in_the_plane_keeps_the_part_of_the_sector_that_carries_it(one):
+    tangential = _solve(one, sources=[_dipole(ON, (0.0, 1.0, 0.0))], keep_fields=True)
+    normal = _solve(one, sources=[_dipole(ON, (1.0, 0.0, 0.0))], keep_fields=True)
+    assert [_wall_of(p) for p in tangential.e_field(F, "d").parts] == ["PMC"]
+    assert [_wall_of(p) for p in normal.e_field(F, "d").parts] == ["PEC"]
+
+
+def test_the_magnetic_flux_density_of_a_split_field_is_the_sum_of_the_parts(one):
+    result = _solve(one, sources=[_dipole(OFF)], keep_fields=True)
+    field = result.e_field(F, "d")
+    flux = field.b()
+    assert isinstance(flux, gfem.SplitField)
+    assert flux.quantity == "B"
+    assert len(flux.parts) == 2
+    point = (1.3, 0.37, 0.61)
+    expected = field.parts[0].b().at(point) + field.parts[1].b().at(point)
+    np.testing.assert_array_equal(np.asarray(flux.at(point)), np.asarray(expected))
+
+
+def test_a_split_field_prints_its_parts_and_their_walls(one):
+    field = _solve(one, sources=[_dipole(OFF)], keep_fields=True).e_field(F, "d")
+    text = repr(field)
+    assert text.startswith("SplitField(E in V/m")
+    assert "2 parts" in text
+    assert "PMC x=0 m" in text
+    assert "PEC x=0 m" in text
+    assert "coefficients" not in text
+
+
+def test_a_split_field_has_no_coefficients_and_no_potential(one):
+    field = _solve(one, sources=[_dipole(OFF)], keep_fields=True).e_field(F, "d")
+    assert not hasattr(field, "coefficients")
+    assert not hasattr(field, "e")
+
+
+def test_kept_columns_are_one_split_field_each_in_frequency_major_order(one):
+    problem = gfem.Driven(
+        [F, 2 * F], sources=[_dipole(OFF), _dipole(OFF, name="e")], keep_fields=True
+    )
+    result = gfem.solve(one, problem, options=OPTIONS)
+    assert [label for _, label in result.kept] == ["d", "e", "d", "e"]
+    assert [f for f, _ in result.kept] == [F, F, 2 * F, 2 * F]
+    assert len(result.e_fields) == 4
+    assert all(isinstance(f, gfem.SplitField) for f in result.e_fields)
+    # each column is its own: the dipoles are the same, so the fields agree to
+    # the one solve's round-off only if they are the right columns
+    first, second = result.e_field(F, "d"), result.e_field(F, "e")
+    point = (1.3, 0.37, 0.61)
+    np.testing.assert_allclose(
+        np.asarray(first.at(point)), np.asarray(second.at(point)), rtol=1e-12
+    )
+    other = result.e_field(2 * F, "d")
+    assert not np.allclose(np.asarray(first.at(point)), np.asarray(other.at(point)))
+
+
+def test_kept_frequencies_by_value_select_the_columns(one):
+    problem = gfem.Driven([F, 2 * F], sources=[_dipole(OFF)], keep_fields=[2 * F])
+    result = gfem.solve(one, problem, options=OPTIONS)
+    assert result.kept == ((2 * F, "d"),)
+    assert float(result.e_field(2 * F).omega) == pytest.approx(2 * np.pi * 2 * F)
+
+
+def _split_part(mesh, **changes):
+    fields = {
+        "coefficients": jnp.zeros(3, complex),
+        "mesh": mesh,
+        "quantity": "E",
+        "unit": "V/m",
+        "space": "hcurl",
+        "order": 1,
+        "support": (),
+        "omega": jnp.asarray(1.0),
+    }
+    return gfem.Field(**(fields | changes))
+
+
+def test_a_split_field_needs_one_part_at_least(mesh):
+    with pytest.raises(ValueError, match="at least one part"):
+        gfem.SplitField(())
+    one_part = gfem.SplitField((_split_part(mesh),))
+    assert len(one_part.parts) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "changes"),
+    [
+        ("quantity", {"quantity": "B", "space": "hdiv"}),
+        ("unit", {"unit": "T"}),
+        ("space", {"space": "hdiv"}),
+        ("order", {"order": 2}),
+        ("support", {"support": ("box",)}),
+        ("omega", {"omega": jnp.asarray(2.0)}),
+        ("is_complex", {"coefficients": jnp.zeros(3)}),
+        ("_excluded", {"_excluded": ((1, 2),)}),
+        ("_comm", {"_comm": _mpi.StaticComm(1, None)}),
+    ],
+)
+def test_parts_that_disagree_on_an_attribute_are_refused_by_name(mesh, name, changes):
+    a, b = _split_part(mesh), _split_part(mesh, **changes)
+    with pytest.raises(ValueError, match=rf"agree on '{name}'"):
+        gfem.SplitField((a, b))
+
+
+def test_parts_on_two_mesh_objects_are_refused(mesh, tmp_path):
+    other = box_mesh(tmp_path / "other.msh")
+    with pytest.raises(ValueError, match="share one mesh"):
+        gfem.SplitField((_split_part(mesh), _split_part(other)))
+
+
+def test_a_stand_in_sector_keeps_no_field(tmp_path, monkeypatch):
+    # excite=p1 feeds the sector that holds p1; the other sector holds the side
+    # port alone, and is solved to read its reference impedance only
+    import importlib
+
+    seen = []
+    solve_module = importlib.import_module("gfem.solve")
+    real = solve_module._solve
+
+    def recording(model, problem, **kwargs):
+        walls = tuple(p.wall for p in model.symmetry_planes)
+        if "both" not in walls:  # the split model's own call hands over
+            seen.append((walls, problem.keep_fields))
+        return real(model, problem, **kwargs)
+
+    monkeypatch.setattr(solve_module, "_solve", recording)
+    half = plate_mesh(tmp_path / "tee.msh", half_x=True, side=True)
+    model = split_plate_model(half, (BOTH_X,), side=True)
+    result = gfem.solve(
+        model,
+        gfem.Driven(PLATE_F[0], excite=("p1",), keep_fields=True),
+        options=OPTIONS,
+    )
+    assert dict(seen) == {("PMC",): True, ("PEC",): False}
+    assert [label for _, label in result.kept] == ["p1"]
+    assert len(result.e_field(PLATE_F[0], "p1").parts) == 1
+
+
+def test_a_kept_column_with_no_part_is_a_bug_and_raises(mesh):
+    from types import SimpleNamespace
+
+    chi = (1,)
+    result = SimpleNamespace(
+        _kept=((0, "p1"),),
+        polarization=None,
+        e_fields=(_split_part(mesh),),
+        h_fields=(),
+        sources={},
+    )
+    plan = SimpleNamespace(
+        copies=(_split.Copy("p1", "p1", ()), _split.Copy("p2", "p2", ())),
+        compatible=lambda *_: True,
+        orbit=lambda _: 1,
+    )
+    with pytest.raises(RuntimeError, match="'p2' has no kept field"):
+        _split._kept_fields(
+            gfem.Driven(F, keep_fields=True), plan, {chi: result}, ("p1", "p2")
+        )
+
+
+def test_the_wave_port_plate_keeps_the_even_sector_for_its_ports(plate_half):
+    model = split_plate_model(plate_half, (BOTH_X,))
+    result = gfem.solve(
+        model, gfem.Driven(PLATE_F[0], keep_fields=True), options=OPTIONS
+    )
+    # both ports live in the even sector: one part each, weight 1
+    for port in ("p1", "p2"):
+        field = result.e_field(PLATE_F[0], port)
+        assert [_wall_of(p) for p in field.parts] == ["PMC"]
 
 
 # --- cut lumped ports ----------------------------------------------------------
@@ -1042,15 +1232,6 @@ def test_image_polarity_reflects_the_point_and_the_direction():
     ez = _split.image_wave_port(line, "p~x", [flat])
     assert tuple(ez.polarity[1]) == (0.0, 0.0, 1.0)
     assert ez.polarity[0][0] == 2.0
-
-
-def test_keep_fields_stays_refused_with_wave_ports(plate_half):
-    model = split_plate_model(plate_half, (BOTH_X,))
-    problem = gfem.Driven(PLATE_F, keep_fields=True)
-    with pytest.raises(
-        NotImplementedError, match="keep_fields on a model with a split"
-    ):
-        gfem.solve(model, problem, options=OPTIONS)
 
 
 def test_a_failing_sector_solve_leaves_no_partial_result_and_names_the_sector(

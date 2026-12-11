@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -11,7 +11,7 @@ import numpy as np
 
 from gfem import _symmetry
 from gfem._checks import is_traced
-from gfem._field import Field
+from gfem._field import Field, SplitField
 from gfem._probe import COMPONENTS
 
 __all__ = ["RecoveredField"]
@@ -28,7 +28,9 @@ class RecoveredField:
     `Field.recovered` for what that keeps and what it averages out.
 
     Attributes:
-        field: The solved field this one smooths.
+        field: The solved field this one smooths: a `gfem.Field`, or a
+            `gfem.SplitField`, whose recovered field is the sum of its parts'
+            recovered fields.
         error_indicator: The relative :math:`L^2` distance
             :math:`\|F^\ast - F_h\|/\|F_h\|` between the recovered field
             :math:`F^\ast` and the solved one :math:`F_h`, over the field's
@@ -40,13 +42,18 @@ class RecoveredField:
             field, :math:`p` the order of the solved one.
     """
 
-    field: Field
+    field: Field | SplitField
     error_indicator: float
     quantity: str
     unit: str
     order: int
     #: The scalar $L^2$ fields of the Cartesian components, in x, y, z order.
     _components: tuple[Field, ...] = dataclasses.field(default=(), repr=False)
+    #: The recovered fields of the parts of a split field, whose sum this is.
+    _parts: tuple[RecoveredField, ...] = dataclasses.field(default=(), repr=False)
+    #: The sums $(\|F^\ast - F_h\|^2, \|F_h\|^2)$ the indicator is the root of the
+    #: ratio of, ``None`` for a field built by hand.
+    _squares: tuple[float, float] | None = dataclasses.field(default=None, repr=False)
 
     @property
     def _vector(self) -> bool:
@@ -80,7 +87,12 @@ class RecoveredField:
             ValueError: A point is outside the mesh, or inside a volume where
                 the field is not defined.
         """
-        source = self.field
+        if self._parts:
+            total = self._parts[0].at(points)
+            for part in self._parts[1:]:
+                total = total + part.at(points)
+            return total
+        source = cast("Field", self.field)  # a split field returned above
         mesh = source.mesh
         dim = mesh.dim
         single = np.ndim(points) == 1
@@ -119,7 +131,15 @@ def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
     """
     from gfem._engine import fields as engine
 
-    source = recovered.field
+    if recovered._parts:  # noqa: SLF001
+        samples = [_sampled(part, unfold, subdivisions) for part in recovered._parts]  # noqa: SLF001
+        points, cells, data, cell_data = samples[0]
+        data = dict(data)
+        for other in samples[1:]:
+            for key, values in other[2].items():
+                data[key] = data[key] + values
+        return points, cells, data, cell_data
+    source = cast("Field", recovered.field)  # a split field returned above
     parts = [engine.sample(c, subdivisions) for c in recovered._components]  # noqa: SLF001
     # None only on a rank that holds nothing; recovery refuses under ranks
     parts = [part for part in parts if part is not None]
@@ -154,7 +174,7 @@ def recovered(field: Field) -> RecoveredField:
     """The `RecoveredField` of a concrete field on one process."""
     from gfem._engine import recovery
 
-    coefficients, order, indicator = recovery.recover(field)
+    coefficients, order, indicator, squares = recovery.recover(field)
     vector = COMPONENTS[field.space] == 3
     names = (
         [f"{field.quantity}{_AXES[k]}" for k in range(len(coefficients))]
@@ -182,4 +202,5 @@ def recovered(field: Field) -> RecoveredField:
         unit=field.unit,
         order=order,
         _components=parts,
+        _squares=squares,
     )

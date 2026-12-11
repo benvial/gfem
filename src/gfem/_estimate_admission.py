@@ -107,6 +107,9 @@ def admit_refinement(
 
 def admit_estimate(result: Any, estimator: Any, model: Model) -> None:
     """Raise `error_estimate`'s refusals in its order, before any field is read."""
+    from gfem._symmetry import refuse_split
+
+    refuse_split(model, "error_estimate", "a follow-up")
     _check_estimator(estimator)
     _refuse_blends(model, "error_estimate")
     _check_untraced("error_estimate", (model, result))

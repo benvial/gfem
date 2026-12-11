@@ -14,6 +14,7 @@ import structured_meshes as sm
 from cascade_cases import box_mesh, lines
 from petsc_recipe import SOLVER_OPTIONS
 from solver_misses import cannot_converge_at
+from symmetry_cases import PLATE_POINT, plate_mesh, split_plate_model
 
 import gfem
 from gfem._refine import refine_model
@@ -1565,3 +1566,41 @@ def test_a_one_process_gather_keeps_the_potential_coefficients(model):
         np.testing.assert_array_equal(
             gathered.potential[name].coefficients, field.coefficients
         )
+
+
+# --- the kept fields of a split model ---------------------------------------------
+
+
+def _split_plate_job(tmp_path, problem):
+    half = plate_mesh(tmp_path / "half.msh", half_x=True)
+    model = split_plate_model(half, (gfem.SymmetryPlane("x", "both"),))
+    return gfem.Job(model, problem, gfem.SolverOptions(order=1, linear_solver="direct"))
+
+
+@pytest.mark.parametrize("sweep", ["uniform", "adaptive"])
+def test_a_split_result_with_kept_fields_round_trips_exactly(tmp_path, sweep):
+    # an adaptive sweep's parts are formed from the sectors' reduced bases when
+    # the result is built (marked ``_reduced``) and stored as plain coefficients
+    grid = tuple(float(f) for f in np.linspace(1.5e12, 2.0e12, 5))
+    job = _split_plate_job(tmp_path, gfem.Driven(grid, keep_fields=True, sweep=sweep))
+    result = job.run(out=tmp_path / "out")
+    loaded = gfem.load_result(tmp_path / "out")
+    assert loaded.kept == result.kept
+    assert len(loaded.e_fields) == len(result.e_fields) == 2 * len(grid)
+    for got, want in zip(loaded.e_fields, result.e_fields, strict=True):
+        assert isinstance(got, gfem.SplitField)
+        assert len(got.parts) == len(want.parts)
+        for a, b in zip(got.parts, want.parts, strict=True):
+            # stored arrays, no computation: bit for bit
+            np.testing.assert_array_equal(
+                np.asarray(a.coefficients), np.asarray(b.coefficients)
+            )
+            assert a.mesh is got.mesh
+            assert a._symmetry_planes == b._symmetry_planes
+            assert a._reduced == b._reduced == (sweep == "adaptive")
+    # the loaded field reads as the run's
+    point = PLATE_POINT
+    np.testing.assert_array_equal(
+        np.asarray(loaded.e_field(grid[0], "p1").at(point)),
+        np.asarray(result.e_field(grid[0], "p1").at(point)),
+    )

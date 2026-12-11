@@ -31,7 +31,7 @@ import numpy as np
 import scipy.constants as const
 
 from gfem import _curved as curved
-from gfem import _incident, _pml
+from gfem import _incident, _pml, _split
 from gfem._adjoint.measure import measure
 from gfem._checks import check_fixed, require_fixed_frequency
 from gfem._dim2 import refuse_entry
@@ -302,6 +302,12 @@ def far_field(
     lateral power. :math:`P_\mathrm{rad}` counts every channel, guided
     power included (see `FarField.directivity`).
 
+    On a split model (planes declared ``"both"``) the amplitude and the
+    radiated power are summed over the parity parts of the result, each read
+    on its sector, and every derived output (intensity, directivity, gain,
+    efficiency) comes from the summed amplitude, so the parts' cross terms
+    are kept: the full device's pattern, not the sum of the parts' patterns.
+
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same far field.
 
@@ -420,40 +426,34 @@ def far_field(
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
     fields = [result.e_field(f, name, part=part) for f in frequencies]
-    concrete = concrete_field(fields[0])
-    # the kernel rebuilds field and model from one node input: compare them here
-    importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
-        fields[0], model
+    # one basis for every part and frequency: the angles ride with it, the
+    # stack's waves are solved by them
+    rhat, that, phat = engine("far_field").directions(
+        theta_b.reshape(-1), phi_b.reshape(-1)
     )
-    ff = engine("far_field")
-    layer = ff.exterior_layer(
-        concrete,
-        model,
-        names,
-        background,
-        nodes=np.asarray(concrete.mesh.nodes),
-        incident=incident,
-    )
-    curved.refuse_tets(
-        model.mesh,
-        "far_field",
-        layer.tetrahedra,
-        "The far-field layer of gfem.far_field",
-    )
-    pf = importlib.import_module("gfem._engine.power_flow")
-    where = pf.surface_of(concrete, layer.inside, model)
-    rhat, that, phat = ff.directions(theta_b.reshape(-1), phi_b.reshape(-1))
-    # the angles ride with the basis: the stack's waves are solved by them
     basis = (rhat, that, phat, theta_b.reshape(-1), phi_b.reshape(-1))
-    # a declared plane is no wall of the device: every direction is allowed
-    if layer.ground is not None:
-        _check_half_space(rhat, layer.ground)
+    layers: dict[int, tuple[Layer, Surface]] = {}
+
+    def read(part: Field, *, model: Model) -> tuple[jax.Array, jax.Array]:
+        # the layer and its surface depend on the sector's model only: a part
+        # of each frequency shares them
+        if id(model) not in layers:
+            layers[id(model)] = _exterior(
+                part, model, names, background, incident=incident, rhat=rhat
+            )
+        layer, where = layers[id(model)]
+        return _measure(part, model, layer, where, basis)
+
     amplitude = []
     power = []
     for field in fields:
-        a, p = _measure(field, model, layer, where, basis)
+        # amplitude and radiated power of a split result add over its parity
+        # parts, each read on its sector (a plain result is one part)
+        a, p = _split.summed(read, field, model)
         amplitude.append(a)
         power.append(p)
+    # a homogeneous exterior: every sector's layer has the first one's impedance
+    layer = next(iter(layers.values()))[0]
     amp = jnp.stack(amplitude)  # (n_freq, n_dir, 2)
     shape = (len(fields), *theta_b.shape)
     accepted, offered, e0 = _normalization(result, name, source, frequencies)
@@ -474,6 +474,43 @@ def far_field(
         impedance=eta,
         _incident_impedance=eta_in,
     )
+
+
+def _exterior(
+    part: Field,
+    model: Model,
+    names: Any,
+    background: Any,
+    *,
+    incident: bool,
+    rhat: np.ndarray,
+) -> tuple[Layer, Surface]:
+    """The far-field layer of ``part`` on ``model`` and the surface it is read on."""
+    concrete = concrete_field(part)
+    # the kernel rebuilds field and model from one node input: compare them here
+    importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(
+        part, model
+    )
+    layer = engine("far_field").exterior_layer(
+        concrete,
+        model,
+        names,
+        background,
+        nodes=np.asarray(concrete.mesh.nodes),
+        incident=incident,
+    )
+    curved.refuse_tets(
+        model.mesh,
+        "far_field",
+        layer.tetrahedra,
+        "The far-field layer of gfem.far_field",
+    )
+    pf = importlib.import_module("gfem._engine.power_flow")
+    where = pf.surface_of(concrete, layer.inside, model)
+    # a declared plane is no wall of the device: every direction is allowed
+    if layer.ground is not None:
+        _check_half_space(rhat, layer.ground)
+    return layer, where
 
 
 def _incidence_impedance(layer: Layer, source: Any, background: Any) -> float | None:

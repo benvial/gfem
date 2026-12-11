@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from gfem._field import unsplit
 from gfem.model import WavePort
 from gfem.options import SolverOptions
 from gfem.problems import Driven, Eigenmode, Electrostatic
@@ -346,7 +347,7 @@ def _field_duals(
 
     frequencies = sorted({k[1] for k in keys})
     excite = list(result.s.excited)
-    fields = dict(zip(result.kept, result.e_fields, strict=True))
+    fields = dict(zip(result.kept, map(unsplit, result.e_fields), strict=True))
     solutions = {
         f: np.stack([np.asarray(fields[f, p].coefficients) for p in excite], axis=1)
         for f in frequencies
@@ -408,7 +409,7 @@ def _participation_duals(
     from gfem._eigen.rule import EigenmodeRule
 
     omega = np.asarray(result.omega)
-    field = result.e_fields[mode]
+    field = unsplit(result.e_fields[mode])
     problem = Eigenmode(target=omega[mode].real / (2 * np.pi), n_modes=len(omega))
     options = SolverOptions(order=field.order, linear_solver="direct", threads=threads)
     rule = EigenmodeRule(model, problem, options)

@@ -1270,6 +1270,7 @@ class DrivenRule:
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
         #: What the wave ports' modes read, which the design must stay off.
         self.port_design = PortDesign.of(model)
+        self._init_sector(model, sheets=True)
         # The fields live on the mesh as given (traced or not).
         self._mesh = model.mesh
         self._materials = dict(model.materials)
@@ -2590,6 +2591,11 @@ class DrivenRule:
         Port waves of an incident field read by reciprocity
         (``source_fields=False``) refuse every input under MPI ranks: no case
         verifies their adjoint there.
+
+        A sector of a split model that borrows a wave port's Robin term from
+        another sector (`Model._robin_leads`) refuses the frequency, the node
+        coordinates and what the borrowed port's cross-section reads
+        (`_borrowed_unsupported`).
         """
         if self.reciprocal and self.incident and self.comm is not None:
             return (
@@ -2604,7 +2610,7 @@ class DrivenRule:
                 "its load is not differentiated in this version; wrap the inputs "
                 "in jax.lax.stop_gradient"
             )
-        return self._input_unsupported(kind)
+        return self._borrowed_unsupported(kind) or self._input_unsupported(kind)
 
     def _input_unsupported(self, kind: tuple) -> str | None:
         """`unsupported_input` of an input the ranks refusal lets through."""
@@ -2627,6 +2633,55 @@ class DrivenRule:
         if kind == ("nodes",):
             return self._periodic_source_unsupported(kind) or self.nodes_unsupported
         return self._periodic_source_unsupported(kind)
+
+    def _init_sector(self, model: Model, *, sheets: bool) -> None:
+        """Set what a split sector's gradient refusals read.
+
+        Shared by the 3D and the 2D rule, so no rule reaches
+        `unsupported_input` without them: a missing ``borrowed`` would read as
+        "no borrowed port coefficient" and give a silently partial gradient.
+        """
+        #: What the sector's borrowed Robin leads read (`Model._robin_leads`):
+        #: the port design over the lead ports, whose face the sector holds no
+        #: mode of.
+        self.borrowed = _borrowed_design(model, sheets=sheets)
+        #: The parity character of the sector (``+1`` PMC, ``-1`` PEC per split plane).
+        self._character = tuple(
+            -1 if _symmetry.is_pec(p) else 1
+            for p, declared in zip(model.symmetry_planes, model._split, strict=False)  # noqa: SLF001
+            if _symmetry.is_split(declared)
+        )
+
+    def _borrowed_unsupported(self, kind: tuple) -> str | None:
+        r"""Why a borrowed port coefficient cannot follow input ``kind``, or ``None``.
+
+        A sector that does not hold a wave port surface's lead mode keeps the
+        surface's Robin term at the lead's propagation constant
+        :math:`\gamma_0`, which another sector's port solve computed. That
+        constant reads the frequency, the node coordinates and everything the
+        lead's cross-section reads, and the sector's backward does not follow
+        it, so these inputs are refused (the others, which no port face
+        reads, are exact).
+        """
+        design = self.borrowed
+        if design is None:
+            return None
+        kind = tuple(kind)
+        if kind not in (FREQUENCY_KIND, ("nodes",)) and not design.reading(kind):
+            return None
+        reading = design.reading(kind)
+        lead = design.groups[reading[0] if reading else next(iter(design.groups))]
+        surface = lead[0].surface
+        chi = self._character
+        return (
+            f"the sector of parity character {chi} keeps the Robin term of wave "
+            f"port surface {surface!r} at the propagation constant of the lead "
+            "mode another sector holds (a borrowed port coefficient), whose "
+            "derivative this version does not follow. Give the elements beside "
+            "the port a region of their own with a constant gfem.Material, "
+            "place the split planes so no plane cuts a wave port, or declare "
+            "the plane's wall"
+        )
 
     def _periodic_source_unsupported(self, kind: tuple) -> str | None:
         """Why ``kind`` is refused beside a point source on a periodic cell, or None.
@@ -6237,6 +6292,18 @@ class PortDesign:
     def _label(self, port: str) -> str:
         """``WavePort 'p1'``, or a shared port surface's ports and surface."""
         return wave_port_label(self.groups[port])
+
+
+def _borrowed_design(model: Model, *, sheets: bool = True) -> PortDesign | None:
+    """The `PortDesign` over the lead ports a sector borrows, or ``None``."""
+    leads = [lead for _, lead, _ in model._robin_leads]  # noqa: SLF001
+    if not leads:
+        return None
+    # the design of the lead ports on the sector's mesh, boundaries and domain
+    shim = object.__new__(type(model))
+    shim.__dict__.update(model.__dict__)
+    object.__setattr__(shim, "ports", tuple(leads))
+    return PortDesign.of(shim, sheets=sheets)
 
 
 def _sheet_ports(model: Model) -> dict[int, tuple[str, ...]]:

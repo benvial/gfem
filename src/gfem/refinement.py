@@ -652,7 +652,8 @@ def error_estimate(result: Any, estimator: Estimator, *, model: Model) -> ErrorE
             from its mean as its farthest member.
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported by the driven problem only.
+            supported by the driven problem only; ``model`` has a split symmetry
+            plane (``wall="both"``).
         DistributedUnsupportedError: The result was solved across ranks.
         NonDifferentiableError: A model or result leaf is a JAX tracer, or
             the call is inside `jax.jit`.
