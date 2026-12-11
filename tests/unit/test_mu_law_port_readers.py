@@ -432,8 +432,8 @@ def test_r8_a_frequency_free_reader_refuses_a_law_section(pair):
     for name in ("power_forms", "coupling_forms", "gauge_forms"):
         with pytest.raises(NotImplementedError, match="without a frequency"):
             getattr(space, name)
-    with pytest.raises(NotImplementedError, match="without a frequency"):
-        space.port_columns(np.ones((n, 2)))
+    # port_columns holds one block per piece, so it takes a law section; the
+    # robin tests cover it
     with pytest.raises(NotImplementedError, match="without a frequency"):
         space.magnetic_parts(_vector(n, 1), np.array([[1.0, 1.0]]))
     with pytest.raises(NotImplementedError, match="without a frequency"):
