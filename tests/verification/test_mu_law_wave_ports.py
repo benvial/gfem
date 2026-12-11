@@ -1,0 +1,226 @@
+r"""Driven wave ports on a face holding a permeability law.
+
+Twin of `test_dispersive_wave_ports.py` with the law in :math:`\mu_r` and a
+constant :math:`\varepsilon_r`. A 10 mm WR-28 guide filled with the law, between
+two wave ports, over 14-18 GHz. In a uniform guide TE10 has the closed form
+:math:`\gamma = \sqrt{(\pi/a)^2 - \varepsilon\mu(f)k_0^2}` at every frequency,
+the guide does not reflect and :math:`S_{21} = e^{-\gamma L}`. The own-mode
+reflection is the discriminant of the split Robin term and modal correction:
+with either at :math:`\mu_\infty` it would be about
+:math:`|1 - \mu_\infty/\mu|/2 \ge 0.1`.
+
+Two fills in vacuum permittivity: a lossless Lorentz law (:math:`\mu_\infty =
+2`, :math:`\mu` 3.9 to 4.3 over the band), and a weakly lossy one
+(:math:`\mu_\infty = 1.5`, :math:`\mu` 2.8 to 3.1, damping 20 MHz).
+
+The slab is a WR-28 cross-section loaded with a 3 mm core holding the law
+and a cladding without: its own driven S against the same model with the law frozen
+to :math:`\mu(f)` at each checked frequency.
+"""
+
+import math
+
+import anisotropy
+import numpy as np
+import pytest
+import scipy.constants
+import structured_meshes as sm
+
+import gfem
+from gfem._engine.dispersion import mu_at
+
+C0 = scipy.constants.c
+LENGTH = 10.0  # mm
+A = anisotropy.WR28[0] * 1e-3  # m
+OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
+GRID = np.linspace(14e9, 18e9, 9)
+#: The guide's constant permittivity. With 1 the index squared :math:`\mu` is
+#: 2.8-4.3, the permittivity twin's 3-4.3, so the 3D mesh (10 cells of order 3
+#: along z) resolves the wave as that twin's does and its phase bound carries over.
+EPS = 1.0
+SLAB_EPS = 8.0
+
+LOSSLESS = gfem.PermeabilityLaw(
+    mu_inf=2.0,
+    terms=[gfem.Lorentz(delta_eps=1.5, resonance_frequency=30e9, damping=0.0)],
+)
+LOWLOSS = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=1.0, resonance_frequency=30e9, damping=2e7)],
+)
+LAWS = {"lossless": LOSSLESS, "lowloss": LOWLOSS}
+#: The grid frequencies where the slab meets its frozen models.
+CHECKED = (0, 4, 8)
+
+
+def _mu(law, f):
+    return complex(mu_at(law, 2 * math.pi * f))
+
+
+def _te10(law, f):
+    """TE10's propagation constant in the filled guide, 1/m, forward wave.
+
+    :math:`\\mathrm{Re}\\,\\gamma > 0`, or :math:`\\mathrm{Im}\\,\\gamma > 0`
+    for a lossless law (the sign of the zero real part is not defined).
+    """
+    k0 = 2 * math.pi * f / C0
+    gamma = np.sqrt(complex((math.pi / A) ** 2 - EPS * _mu(law, f) * k0**2))
+    if gamma.real < 0 or (gamma.real == 0 and gamma.imag < 0):
+        gamma = -gamma
+    return gamma
+
+
+@pytest.fixture(scope="module")
+def mesh(tmp_path_factory):
+    return anisotropy.wr28(
+        tmp_path_factory.mktemp("wr28"), length=LENGTH, cells=(8, 4, 10)
+    )
+
+
+def _guide(mesh, material):
+    return gfem.Model(
+        mesh,
+        materials={"fill": material},
+        boundaries=[gfem.PEC("walls")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+@pytest.fixture(scope="module", params=sorted(LAWS))
+def driven(request, mesh):
+    law = LAWS[request.param]
+    model = _guide(mesh, gfem.Material(eps_r=EPS, mu_r=law))
+    return law, gfem.solve(model, gfem.Driven(GRID), options=OPTIONS)
+
+
+def test_te10_has_the_closed_form_propagation_constant_at_every_frequency(driven):
+    law, result = driven
+    gamma = np.asarray(result.port_modes["p1"].gamma)
+    expected = np.array([_te10(law, f) for f in GRID])
+    # measured (lossless, lowloss): 2.4e-9, 5.7e-9 (the permittivity twin's
+    # 4-9e-9)
+    np.testing.assert_allclose(gamma, expected, rtol=2e-8)
+
+
+def test_the_filled_guide_transmits_its_mode_without_reflection(driven):
+    law, result = driven
+    s = np.asarray(result.s.values)
+    expected = np.exp(-np.array([_te10(law, f) for f in GRID]) * LENGTH * 1e-3)
+    # measured (lossless, lowloss): |S11| 5.0e-8, 4.7e-8 and |S22| equal (the
+    # permittivity twin's lossy 2-4e-4); S21's phase against gamma L 5.0e-6,
+    # 1.6e-6 rad and its magnitude 1.2e-8, 2.5e-9. With the Robin term or the
+    # correction at mu_inf the reflection would be >= 0.1
+    assert np.abs(s[:, 0, 0]).max() < 1e-3
+    assert np.abs(s[:, 1, 1]).max() < 1e-3
+    assert np.abs(np.angle(s[:, 1, 0] / expected)).max() < 1.5e-5
+    assert np.abs(np.abs(s[:, 1, 0]) - np.abs(expected)).max() < 1e-6
+
+
+# --- the slab: a core with the law, a cladding without ---------------------------
+
+#: The slab's TE10-like mode has its cutoff at 14.3 GHz (with the law): start above it.
+SLAB_GRID = np.linspace(15e9, 19e9, 9)
+WIDTH, HEIGHT = anisotropy.WR28[:2]  # mm
+SLAB_LENGTH, CORE = 4.0, 3.0  # mm
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    edges = (
+        np.linspace(0.0, WIDTH, 13),
+        np.linspace(0.0, HEIGHT, 3),
+        np.linspace(0.0, SLAB_LENGTH, 5),
+    )
+    tol = 1e-9
+
+    def volume(c):
+        return "core" if abs(c[0] - WIDTH / 2) < CORE / 2 else "clad"
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - SLAB_LENGTH) < tol:
+            return "port2"
+        return "walls"
+
+    mesh = sm.structured(edges, volume, surface)
+    path = sm.write_msh22(tmp_path_factory.mktemp("slab") / "slab.msh", mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def _slab(mesh, core):
+    return gfem.Model(
+        mesh,
+        materials={"core": core, "clad": gfem.Material(eps_r=4.0)},
+        boundaries=[gfem.PEC("walls")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+def _frozen(law, f):
+    mu = _mu(law, f)
+    if law is LOSSLESS:
+        return gfem.Material(eps_r=SLAB_EPS, mu_r=mu.real)
+    return gfem.MaterialField(eps_r=SLAB_EPS, mu_r=mu)
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_slab_s_equals_the_frozen_model_s_at_each_frequency(slab, name):
+    law = LAWS[name]
+    swept = np.asarray(
+        gfem.solve(
+            _slab(slab, gfem.Material(eps_r=SLAB_EPS, mu_r=law)),
+            gfem.Driven(SLAB_GRID),
+            options=OPTIONS,
+        ).s.values
+    )
+    worst = 0.0
+    for i in CHECKED:
+        ref = gfem.solve(
+            _slab(slab, _frozen(law, SLAB_GRID[i])),
+            gfem.Driven([SLAB_GRID[i]]),
+            options=OPTIONS,
+        )
+        worst = max(worst, float(np.abs(swept[i] - np.asarray(ref.s.values)[0]).max()))
+    # bound: the normalized field agrees to 1e-9 and gamma to 1e-10 relative,
+    # |gamma| L about 3 gives 3e-10 of phase, the direct solve adds 1e-11, so
+    # about 7x margin on 1e-8; measured (lossless, lowloss): 1.1e-14, 6.2e-15
+    assert worst < 1e-8, worst
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_law_matters_s_differs_from_the_model_at_mu_inf(slab, name):
+    law = LAWS[name]
+    swept = np.asarray(
+        gfem.solve(
+            _slab(slab, gfem.Material(eps_r=SLAB_EPS, mu_r=law)),
+            gfem.Driven(SLAB_GRID),
+            options=OPTIONS,
+        ).s.values
+    )
+    constant = np.asarray(
+        gfem.solve(
+            _slab(slab, gfem.Material(eps_r=SLAB_EPS, mu_r=float(law.mu_inf))),
+            gfem.Driven(SLAB_GRID),
+            options=OPTIONS,
+        ).s.values
+    )
+    # guard against a vacuous comparison: the law moves S by far more than the
+    # 1e-8 the frozen check allows; measured (lossless, lowloss): 1.87, 1.87
+    assert np.abs(swept - constant).max() > 1e-3
+
+
+# --- the adaptive sweep ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_adaptive_sweep_matches_the_direct_sweep(mesh, name):
+    model = _guide(mesh, gfem.Material(eps_r=EPS, mu_r=LAWS[name]))
+    direct = np.asarray(gfem.solve(model, gfem.Driven(GRID), options=OPTIONS).s.values)
+    adaptive = np.asarray(
+        gfem.solve(model, gfem.Driven(GRID, sweep="adaptive"), options=OPTIONS).s.values
+    )
+    # the greedy's target is adaptive_tolerance (1e-3) relative to the largest
+    # entry; measured (lossless, lowloss): 3.3e-14, 5.9e-14 (the basis spans
+    # this narrow band, as in the 3D volume-law twin's 5e-14)
+    assert np.abs(adaptive - direct).max() < 1e-3 * np.abs(direct).max()

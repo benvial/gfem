@@ -959,7 +959,7 @@ class PortModeSpace:
         tangential = basis[: self.n_t, :m]
         return {"r": r, "reaction": r.T @ tangential}
 
-    def _block_weights(self, omega: np.ndarray) -> np.ndarray:
+    def _block_weights(self, omega: np.ndarray | float) -> np.ndarray:
         r"""``(n_freq, G)`` the weight :math:`\theta_g(\omega)` of each law's block."""
         return np.array([self.mu_thetas(w) for w in np.atleast_1d(omega)], complex)
 
