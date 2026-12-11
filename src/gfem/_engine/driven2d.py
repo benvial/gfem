@@ -219,11 +219,11 @@ class Driven2DRule(DrivenRule):
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
         self.port_design = PortDesign.of(model, sheets=False)
         self._init_sector(model, sheets=False)
-        self.nodes_unsupported = _NO_GRADIENTS
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001
         self._check_dipoles(model)
         self._symmetry_planes = _symmetry.sided(model)
+        self.nodes_unsupported = self._nodes_unsupported_2d(model, problem)
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
@@ -231,6 +231,42 @@ class Driven2DRule(DrivenRule):
         self._host_finish({})
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
+
+    #: A 2D model has no Floquet port: the backward's Floquet node pass is off.
+    has_floquet_ports = False
+
+    @property
+    def wave_faces_held(self) -> str:
+        """Who holds the wave ports' faces in the node pass: the 2D rule.
+
+        No 2D port pass carries a node term, so every line port's line is held
+        (`check_ports_held` raises on a moved node of it).
+        """
+        return "line"
+
+    def _nodes_unsupported_2d(self, model: Model, problem: Driven) -> str | None:
+        """Why the node coordinates cannot be differentiated here, or ``None``.
+
+        The first of: a source column (its load is interpolated at the nodes or
+        sits in the element under its position), an adaptive sweep, then the
+        model-level reasons of `nodes_unsupported_2d`.
+        """
+        for source in problem.sources:
+            if isinstance(source, (*INCIDENT, *DIPOLES)):
+                return (
+                    f"the load of the {type(source).__name__} {source.name!r} on a "
+                    "2D model has no node derivative in this version (it is "
+                    "interpolated at the nodes, or sits in the element under its "
+                    "position): shape gradients of a 2D model follow the line "
+                    "ports' columns only. Feed the device through a gfem.WavePort "
+                    "line, or solve the source without traced nodes"
+                )
+        if self.adaptive:
+            return (
+                "an adaptive sweep of a 2D model has no node derivative in this "
+                'version: solve with sweep="uniform"'
+            )
+        return nodes_unsupported_2d(model)
 
     def _systems(self, state: _HostState) -> DrivenSystemBuilder:
         """The scalar system builder over the problem's frequencies."""
@@ -365,7 +401,9 @@ class Driven2DRule(DrivenRule):
         grid's pixels between two constant ends are differentiated). An Hz
         field's conductivity is differentiated at its only admitted value,
         zero.
-        Every other input (node coordinates, law parameters, boundary and
+        The node coordinates are differentiated unless `nodes_unsupported`
+        names a reason (source columns, an adaptive sweep, a layer grid,
+        symmetry planes). Every other input (law parameters, boundary and
         port values, and the parameters of an `gfem.IncidentField`) is not; the
         source columns (plane wave, beam, line dipole) are differentiated by
         the material fields they read through.
@@ -379,6 +417,8 @@ class Driven2DRule(DrivenRule):
                 "differentiates material field values only in this version. "
                 "Pass concrete parameters, or solve a 3D model"
             )
+        if kind == ("nodes",):
+            return self.nodes_unsupported
         if kind[0] != "material":
             return _NO_GRADIENTS
         if (
@@ -553,14 +593,44 @@ class Driven2DRule(DrivenRule):
 #: Why a 2D model's other inputs cannot be differentiated in this version.
 _NO_GRADIENTS = (
     "gradients of a 2D model are available in this version with respect to "
-    "material field values only, for the port columns and the source "
-    "columns (plane wave, beam, line dipole) alike"
+    "material field values and, for the port columns, the mesh node "
+    "coordinates; the source columns (plane wave, beam, line dipole) take "
+    "material field values only"
+)
+#: Why the permittivity-law parameters of a 2D model have no gradient, in the
+#: solve and in the measurements of its fields.
+LAW_2D_REASON = (
+    "the permittivity-law parameters of a 2D model have no gradient in this "
+    "version, in the solve or its measurements: differentiate with respect to "
+    "material field values, or wrap the law in jax.lax.stop_gradient"
 )
 #: Why an Hz solve cannot be differentiated by a frequency-dependent field.
 _HZ_FREQUENCY_DEPENDENT = (
     "an Hz solve of a 2D model takes no material field blended with a "
     "permittivity law; solve the Ez polarization"
 )
+
+
+def nodes_unsupported_2d(model: Model) -> str | None:
+    """Why the node coordinates of a 2D ``model`` have no derivative, or ``None``.
+
+    The model-level reasons the solve and its measurements share: a layer grid
+    (its pixels are sampled at quadrature points that move with the nodes),
+    then symmetry planes.
+    """
+    for region in points.point_blends(model):
+        return (
+            f"the layer grid of {region!r} samples its pixels at quadrature "
+            "points that move with the nodes, and that resampling has no "
+            "derivative in this version. Design the region with a per-element "
+            "gfem.MaterialField for shape gradients"
+        )
+    if model.symmetry_planes:
+        return (
+            "a 2D model with symmetry planes has no node derivative in this "
+            "version: mesh the whole device and leave symmetry_planes out"
+        )
+    return None
 
 
 def _resolve(
@@ -707,9 +777,13 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
     out = np.ones(len(model.ports))
     if polarization != "Hz":
         return out
+    # the lines are held under shape gradients, so their frame is the imported
+    # one; it also reads concrete nodes where the model's are traced
+    mesh = model.mesh
+    held = model.replace(mesh=mesh.with_nodes(mesh.imported_nodes))
     for i, port in enumerate(model.ports):
         if isinstance(port, WavePort):
-            n = line_section(model, port, geometry=True).frame[1]
+            n = line_section(held, port, geometry=True).frame[1]
             out[i] = -1.0 if n[1] > n[0] else 1.0
     return out
 
