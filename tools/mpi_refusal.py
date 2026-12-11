@@ -1,4 +1,4 @@
-"""Check that gfem refuses an MPI that is not Open MPI, on real libraries.
+"""Check that gfem refuses an MPI that is not Open MPI under NGSolve's PyPI wheel.
 
 Launched by CI's ``mpi`` job with the mpiexec of a throwaway environment holding PyPI's
 ``mpich``. Exits 0 on every rank only if resolving the communicator raises

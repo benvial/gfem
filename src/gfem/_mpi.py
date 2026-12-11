@@ -17,6 +17,7 @@ import collections.abc
 import contextlib
 import dataclasses
 import hashlib
+import importlib
 import itertools
 import logging
 import os
@@ -262,6 +263,24 @@ def _world_of_one(tasks: int) -> SolverUnavailableError:
     )
 
 
+def ngsolve_wraps_mpi() -> bool:
+    """Whether NGSolve reaches MPI through its run-time wrapper.
+
+    The PyPI wheel builds ngcore with ``NG_MPI_WRAPPER``: one binary loads a
+    shim for Open MPI or for the MPICH ABI at run time, and the MPICH shim
+    corrupts request arrays (github.com/NGSolve/netgen/issues/259), so results
+    are silently wrong. A build against one MPI (``USE_MPI_WRAPPER=OFF``, as
+    conda's MPI builds) calls that MPI directly and is right on any vendor.
+    A build that does not report its definitions counts as the wrapper.
+    """
+    try:
+        config = importlib.import_module("netgen.config")
+    except ImportError:
+        return True
+    definitions = getattr(config, "ngcore_compile_definitions", "")
+    return not definitions or "NG_MPI_WRAPPER" in definitions.split(";")
+
+
 def resolve_comm(comm: Any = None) -> Any:
     """The communicator a solve runs on; ``None`` is the one-process path.
 
@@ -269,9 +288,11 @@ def resolve_comm(comm: Any = None) -> Any:
     world of size 1 while the launcher reports more tasks raises, as with ``None``:
     those are silent copies nobody asked for, and ``COMM_SELF`` asks for them by
     name. With ``None`` the launcher decides: at one task mpi4py is not imported,
-    above one the solve is on the world communicator or raises. Above size 1 only
-    Open MPI passes, because the NGSolve wheel gives silently wrong numbers on the
-    MPICH ABI, and the abort hook is chained.
+    above one the solve is on the world communicator or raises. Above size 1 an
+    NGSolve on the run-time MPI wrapper passes on Open MPI only, because the
+    wrapper gives silently wrong numbers on the MPICH ABI (`ngsolve_wraps_mpi`);
+    an NGSolve built against its MPI passes on any vendor. The abort hook is
+    chained.
 
     Args:
         comm: An mpi4py intracommunicator, or ``None``.
@@ -279,7 +300,8 @@ def resolve_comm(comm: Any = None) -> Any:
     Raises:
         TypeError: ``comm`` is not a communicator.
         SolverUnavailableError: mpi4py or an MPI library cannot be loaded, the
-            launcher did not start MPI, or the MPI is not Open MPI.
+            launcher did not start MPI, or NGSolve uses the MPI wrapper and the
+            MPI is not Open MPI.
     """
     if comm is None:
         tasks = launched_tasks()
@@ -301,11 +323,13 @@ def resolve_comm(comm: Any = None) -> Any:
             return None
     mpi = _load_mpi()
     vendor = mpi.get_vendor()[0]
-    if vendor != "Open MPI":
+    if vendor != "Open MPI" and ngsolve_wraps_mpi():
         raise SolverUnavailableError(
-            f"A solve above one rank needs Open MPI, but mpi4py runs on {vendor}: "
-            "the NGSolve wheel gives silently wrong numbers on other MPIs. Load "
-            f"Open MPI as {RECIPE} describes, or pass comm=MPI.COMM_SELF for "
+            f"A solve above one rank needs Open MPI with this NGSolve, but mpi4py "
+            f"runs on {vendor}: NGSolve's run-time MPI wrapper (the PyPI wheel's) "
+            "gives silently wrong numbers on other MPIs. Load Open MPI as "
+            f"{RECIPE} describes, install an NGSolve built against {vendor} (the "
+            "gfem conda channel's MPI builds), or pass comm=MPI.COMM_SELF for "
             "independent one-process copies."
         )
     install_abort_hook()
