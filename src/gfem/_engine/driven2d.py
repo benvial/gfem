@@ -778,9 +778,15 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
     if polarization != "Hz":
         return out
     # the lines are held under shape gradients, so their frame is the imported
-    # one; it also reads concrete nodes where the model's are traced
+    # one; it also reads concrete nodes where the model's are traced. The model
+    # is rebuilt only then: a rebuild reruns the model checks, which a split
+    # solve's sector model (a port off one of its planes) does not pass
     mesh = model.mesh
-    held = model.replace(mesh=mesh.with_nodes(mesh.imported_nodes))
+    nodes = mesh.nodes
+    moved = is_traced(nodes) or not np.array_equal(
+        np.asarray(nodes), mesh.imported_nodes
+    )
+    held = model.replace(mesh=mesh.with_nodes(mesh.imported_nodes)) if moved else model
     for i, port in enumerate(model.ports):
         if isinstance(port, WavePort):
             n = line_section(held, port, geometry=True).frame[1]

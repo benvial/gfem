@@ -644,10 +644,10 @@ def _local_cotangents(
         # the base handles of other entries go before this one prepares
         ENTRIES.free_bases(comm, keep=entry)
     with contextlib.ExitStack() as stack:
-        if fresh is None:
-            assert entry is not None  # noqa: S101 - every rank agreed it holds one
+        if fresh is None and entry is not None:
             # the kept fields live on the meshes of the entry's forward: every
-            # lookup below must return those, not a rebuilt copy
+            # lookup below must return those, not a rebuilt copy (a rule whose
+            # forward keeps no entry has nothing to pin)
             stack.enter_context(pinned(entry.meshes))
         stack.callback(lambda: fresh is not None and fresh.free())
         pairs = rule.backward(model, entry, cotangents, wanted=wanted)
