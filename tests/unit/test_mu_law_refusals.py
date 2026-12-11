@@ -162,9 +162,13 @@ def test_effective_medium_cannot_meet_a_mu_law_medium(tmp_path):
 
 def test_an_absorbing_face_on_a_mu_law_region_refuses(tmp_path):
     model = _plate(tmp_path, boundaries=[gfem.Absorbing("bottom")])
-    for dispersive in (False, True):
-        with pytest.raises(NotImplementedError, match=r"Absorbing 'bottom'.*'a'"):
-            terms.check_absorbing(model, dispersive=dispersive)
+    # the eigenmode problem refuses it: sqrt(eps / Re mu(omega)) is not analytic
+    with pytest.raises(
+        NotImplementedError, match=r"Absorbing 'bottom'.*'a'.*not analytic"
+    ):
+        terms.check_absorbing(model)
+    # a driven sweep admits it (tests/unit/test_mu_law_absorbing.py solves it)
+    terms.check_absorbing(model, dispersive=True)
     # a face on the constant region of the same model is read as before
     other = _plate(tmp_path, boundaries=[gfem.Absorbing("top")])
     terms.check_absorbing(other)

@@ -1086,9 +1086,9 @@ def check_frequencies(
     _check_mu_frequencies(
         frequencies,
         mu_regions,
-        behind=absorbing_surfaces(model, mu_regions)
+        behind=absorbing_surfaces(model, mu_regions)  # ty: ignore[invalid-argument-type]
         if absorbing and mu_regions
-        else {},  # ty: ignore[invalid-argument-type]
+        else {},
     )
     if reader is not None:
         warn_fitted_range(model, frequencies, reader, comm=comm)

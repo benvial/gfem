@@ -122,7 +122,7 @@ def test_theta_times_the_coefficient_is_the_frozen_shared_coefficient(mesh, orde
         rel = np.max(np.abs(factor * c - want) / np.abs(want))
         worst = max(worst, rel)
     # split rounding: a division, a power and a product, a few ulp (2.2e-16);
-    # measured 3.5e-16 at issue time
+    # measured at most 2.1e-16 here
     assert worst <= 1e-15, worst
 
 
@@ -147,7 +147,7 @@ def test_the_slope_and_the_parameter_weights_are_the_derivatives(mesh, order, la
     w = 2 * np.pi * 7 * GHZ
     # slope: h = 1e-3 w, truncation h^4 |theta^(5)| / 30 is (h / distance to
     # the nearest resonance)^4 / 30, below 1e-12 relative; round-off
-    # eps / h about 2e-13. Bound 1e-6.
+    # eps / h about 2e-13. Bound 1e-6; measured at most 4.2e-11.
     h = 1e-3 * w
     fd = _central(piece.theta, w, h)
     slope_error = abs(piece.d_theta(w) - fd) / abs(fd)
@@ -181,7 +181,7 @@ def test_the_slope_and_the_parameter_weights_are_the_derivatives(mesh, order, la
             continue
         # relative step 1e-3 of the parameter: truncation and round-off far
         # below 1e-6 (truncation (step / parameter scale)^4 / 30 < 1e-13,
-        # round-off eps / 1e-3 = 2e-13)
+        # round-off eps / 1e-3 = 2e-13); measured at most 2.2e-10
         want = _central(lambda x, j=j: unit(j, x), leaves[j], 1e-3 * abs(leaves[j]))
         err = abs(weights[key] - want) / abs(want)
         worst = max(worst, err)
@@ -234,7 +234,9 @@ def test_an_absorbing_face_on_a_mu_law_region_solves_as_a_constant_material(
     mesh, order, law
 ):
     worst, moved = _check_against_frozen(mesh, law, order)
-    # a few ulp of the split, amplified by the direct solve (measured below)
+    # a few ulp of the split, amplified by the direct solve; measured at most
+    # 1.2e-14 (order 2), 2.4e-15 (order 1); moved from the mu_inf model by
+    # at least 1.4e-2
     assert worst < 1e-11, worst
     # guard: the law is felt
     assert moved > 1e-3, moved
