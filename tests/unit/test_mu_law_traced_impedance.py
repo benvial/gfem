@@ -183,7 +183,10 @@ def test_without_a_law_the_single_piece_path_is_taken(halves, monkeypatch):
 
 # --- stretched rows --------------------------------------------------------
 
-BEND_LAW = gfem.PermeabilityLaw(mu_inf=1.5, terms=[gfem.Lorentz(0.5, 40e9, 2e9)])
+BEND_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40e9, damping=2e9)],
+)
 OPTIONS = gfem.SolverOptions(order=2, threads=1)
 
 
@@ -220,7 +223,10 @@ def test_a_mu_law_in_a_stretched_layer_has_the_gradient_of_its_differences(
     workdir, region
 ):
     mesh = gfem.Mesh.from_gmsh(bc.slab_mesh(workdir / "slab.msh", "Hy"))
-    law = gfem.PermeabilityLaw(mu_inf=1.2, terms=[gfem.Lorentz(0.3, 400e12, 20e12)])
+    law = gfem.PermeabilityLaw(
+        mu_inf=1.2,
+        terms=[gfem.Lorentz(delta_eps=0.3, resonance_frequency=400e12, damping=20e12)],
+    )
 
     def objective(t):
         base_model = bc.slab_model(workdir / "slab.msh")
