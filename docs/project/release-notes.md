@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.4.0 (2026-12-11)
 
 Free-space scattering:
 
@@ -70,7 +70,7 @@ Results and files:
 
 Distributed solves:
 
-- **MPICH with an NGSolve built for it.** A solve across ranks now refuses MPICH, Intel MPI and the other MPICH-based libraries only under NGSolve's PyPI wheel, whose MPI wrapper gives wrong numbers there. An NGSolve built against its MPI, as the conda channel's MPICH builds, runs on any vendor ({doc}`../recipes/distributed-solve`).
+- **MPICH with an NGSolve built for it.** Solves across ranks refuse MPICH-based libraries only under NGSolve's PyPI wheel; the conda channel's MPICH builds run ({doc}`../recipes/distributed-solve`).
 - **Measurements across ranks.** `gfem.region_mean`, `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`, `gfem.electromagnetic_heating`, `gfem.optical_force` and `gfem.electro_optic_shift` are collective calls on a distributed solve's fields, with gradients, and `gfem.shape.cad_morph` runs under a launcher ({doc}`../recipes/distributed-solve`).
 - **BDDC's coarse problem follows the nodes.** With `bddc_gmres` on the MPI PETSc
   stack, it takes about seven ranks per node, so fewer ranks per node no longer
