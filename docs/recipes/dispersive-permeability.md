@@ -27,7 +27,8 @@ mu = ring.mu_r(below)  # complex, Im mu <= 0, the value each frequency sees
   Q, mode energy with the magnetic dispersion term, participation, wave ports)
   and {py:obj}`gfem.PortMode` solves ({ref}`below <mu-port-modes>`).
   `jax.grad` reaches the law's numbers through driven outputs, port modes and
-  the eigenfrequency and Q, and the mesh nodes through driven outputs.
+  the eigenfrequency and Q, and the mesh nodes through driven outputs and port
+  modes.
 - **Loss.** Under $e^{+i\omega t}$ a lossy law has $\mathrm{Im}\,\mu_r < 0$.
 - **Where $\mu_r$ is zero.** A frequency where $|\mu_r|$ is at round-off of zero
   raises `ValueError`; above the resonance $\mathrm{Re}\,\mu_r$ changes sign
@@ -70,8 +71,9 @@ Gradients follow the same paths as for a permittivity law:
   every path, and $Z_{PV}$ by the law's own parameters. Traced $Z_{PI}$ and
   $Z_{VI}$ by the law's own parameters raise
   {py:obj}`gfem.NonDifferentiableError`; read the mode's $Z_{PV}$ instead;
-- the eigenfrequency and Q by the law's parameters and by the $\varepsilon_r$
-  at a law port face. Eigen `q_port` gradients on such a section raise.
+- the eigenfrequency and Q by the $\varepsilon_r$ and the nodes of regions off
+  a law port face. The law's own parameters at the face, and eigen `q_port`
+  gradients on such a section, raise.
 
 ## Next
 
