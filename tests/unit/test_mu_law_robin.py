@@ -38,7 +38,6 @@ from gfem._engine import coefficients, dispersion, driven, terms
 from gfem._engine.dispersion import mu_at, nu_shift
 from gfem._engine.port_mode import PortModeSpace
 from gfem._port_section import port_section
-from gfem.errors import NonDifferentiableError
 
 RTOL = 1e-13
 EPS = 3.0
@@ -409,21 +408,14 @@ def guard_case(request, tmp_path_factory):
 
 
 @pytest.mark.parametrize("what", ["mu_inf", "nodes", "frequency"])
-def test_a_traced_input_at_a_mu_law_port_face_refuses_naming_the_region(
-    guard_case, what
-):
-    mesh, region, on_face = guard_case
+def test_a_traced_input_at_a_mu_law_port_face_gives_a_finite_gradient(guard_case, what):
+    mesh, region, _on_face = guard_case
     objective = _guard_objective(mesh, region, what)
     x0 = 1.5 if what == "mu_inf" else 1.0
-    if on_face:
-        with pytest.raises(
-            NonDifferentiableError, match=rf"model\.materials\['{region}'\]"
-        ):
-            jax.grad(objective)(x0)
-    else:
-        # the port faces hold no law: the guard leaves these inputs alone
-        # (the law's own parameters are served by the volume piece)
-        assert np.isfinite(float(jax.grad(objective)(x0)))
+    # a port face that holds the law is served by the port pass (its values are
+    # checked against differences in test_mu_law_port_pass.py): every input
+    # gives a finite gradient, on the face or away from it
+    assert np.isfinite(float(jax.grad(objective)(x0)))
 
 
 # --- the eigenmode pieces of a wave port surface -------------------------------

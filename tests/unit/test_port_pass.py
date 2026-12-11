@@ -14,6 +14,7 @@ from anisotropy import turned
 from gradient_cases import face_line, wave_line, wave_mesh
 
 import gfem
+from gfem import _petsc
 from gfem._engine import port_pass
 from gfem._engine.port_pass import FaceForms, ModeValues, RowInputs, pullback_row
 from gfem._engine.wave_ports import FaceTrace
@@ -309,8 +310,18 @@ def test_a_bloch_problem_no_longer_refuses_a_port_face_input(line, kwargs):
 
 @pytest.mark.parametrize(
     "kind",
-    [("material", "lo", "eps_r"), ("law", "lo", "eps_inf"), ("nodes",)],
-    ids=["face material", "law", "nodes"],
+    [
+        ("material", "lo", "eps_r"),
+        ("law", "lo", "eps_inf"),
+        ("nodes",),
+        pytest.param(
+            ("mu_law", "lo", "mu_inf"),
+            marks=pytest.mark.skipif(
+                not _petsc.has_mpi(), reason="needs the MPI stack"
+            ),
+        ),
+    ],
+    ids=["face material", "law", "nodes", "mu law"],
 )
 def test_ranks_with_a_wave_vector_refuse_a_port_face_input(line, kind):
     rule = _rule(line, gfem.Driven(frequency=FREQUENCIES))
@@ -321,6 +332,8 @@ def test_ranks_with_a_wave_vector_refuse_a_port_face_input(line, kind):
     assert reason is not None
     assert "are not verified under MPI ranks with a Bloch wave vector" in reason
     assert "jax.lax.stop_gradient" in reason
+    if kind[0] == "mu_law":
+        assert "permeability" in reason
     # a design away from every wave port face is not read by a port's mode
     assert rule.unsupported_input(("material", "core", "eps_r")) is None
 

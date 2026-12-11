@@ -274,3 +274,34 @@ def test_an_eps_law_and_a_mu_law_in_one_region_refuse_before_any_solve(
         r"both a permittivity law and a permeability law",
     ):
         gfem.solve(model, gfem.PortMode("p1", frequency=[20e9]))
+
+
+#: The grid frequencies where the swept guide meets its frozen models.
+CHECKED = (0, 4, 8)
+OPEN_GRID = [14e9 + 0.5e9 * i for i in range(9)]
+
+
+def test_the_open_guide_s_equals_the_frozen_model_s_at_each_checked_frequency(
+    open_mesh,
+):
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    swept = np.asarray(
+        gfem.solve(
+            _model(open_mesh, gfem.Material(eps_r=EPS, mu_r=LOSSLESS)),
+            gfem.Driven(OPEN_GRID),
+            options=options,
+        ).s.values
+    )
+    worst = 0.0
+    for i in CHECKED:
+        ref = gfem.solve(
+            _model(open_mesh, _frozen(LOSSLESS, OPEN_GRID[i])),
+            gfem.Driven([OPEN_GRID[i]]),
+            options=options,
+        )
+        worst = max(worst, float(np.abs(swept[i] - np.asarray(ref.s.values)[0]).max()))
+    # bound: the sweep reads the same pencil as the frozen model at its own
+    # frequency (the edge admittance scales as sqrt(mu_inf / mu) exactly), so
+    # the two differ by the port-mode solves and the direct solve only, about
+    # 1e-10 each, as in the closed slab; 1e-8 leaves a margin of two decades
+    assert worst < 1e-8, worst

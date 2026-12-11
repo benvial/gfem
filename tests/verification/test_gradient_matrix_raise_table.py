@@ -176,6 +176,7 @@ PORT_FACE_CASES = (
     "driven_wave_shared_face",
     "driven_wave_face_sheet",
     "driven_wave_face_law",
+    "driven_wave_face_mu_law",
 )
 PORT_FACE_NAMES = (
     "port_mode",
@@ -471,6 +472,19 @@ FACE_LAW_KINDS = [
     ("law", "dielectric", "eps_inf"),
     *(("law", "dielectric", 0, f.name) for f in dataclasses.fields(FACE_LAW.terms[0])),
 ]
+#: The law of the face region of `driven_wave_face_mu_law`: a lossy Lorentz term
+#: with Re mu > 0 at 20 GHz.
+FACE_MU_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40e9, damping=2e9)],
+)
+FACE_MU_LAW_KINDS = [
+    ("mu_law", "dielectric", "mu_inf"),
+    *(
+        ("mu_law", "dielectric", 0, f.name)
+        for f in dataclasses.fields(FACE_MU_LAW.terms[0])
+    ),
+]
 FACE_SHEET_KINDS = [
     ("boundary", 2, "fill", "fill"),
     *(("boundary", 2, v) for v in ("resistance", "inductance", "capacitance")),
@@ -483,6 +497,7 @@ FACE_KINDS = {
     "driven_wave_shared_face": [("nodes",), ("material", "fill", "eps_r")],
     "driven_wave_face_sheet": [("nodes",), *FACE_SHEET_KINDS],
     "driven_wave_face_law": [("nodes",), *FACE_LAW_KINDS],
+    "driven_wave_face_mu_law": [("nodes",), *FACE_MU_LAW_KINDS],
 }
 
 
@@ -492,7 +507,11 @@ def _face_outcome(name, out, kind):
         return ZERO
     leaf = out.rsplit(".", 1)[-1]
     # p1 has a voltage path on the lone-port line
-    path = name in ("driven_wave_face", "driven_wave_face_law")
+    path = name in (
+        "driven_wave_face",
+        "driven_wave_face_law",
+        "driven_wave_face_mu_law",
+    )
     if out == "s.values" or leaf == "gamma":
         return GRADIENT
     if out == "s.z_ref" or leaf == "Z_PV":
@@ -2133,6 +2152,10 @@ def driven_port_face_cases(tmp_path_factory, sheet_mesh):
             line(gfem.Material(eps_r=FACE_LAW)),
             gfem.Driven(frequency=20e9),
         ),
+        "driven_wave_face_mu_law": (
+            line(gfem.Material(eps_r=2.0, mu_r=FACE_MU_LAW)),
+            gfem.Driven(frequency=20e9),
+        ),
     }
 
 
@@ -2818,6 +2841,7 @@ CASE_GROUPS = {
         "driven_wave_shared_face",
         "driven_wave_face_sheet",
         "driven_wave_face_law",
+        "driven_wave_face_mu_law",
     ),
     "sheet_cases": ("driven_sheet", "eigenmode_sheet", "port_mode_sheet"),
     "lumped_cases": (
@@ -3013,6 +3037,7 @@ OFFSET_PORTS = {
     "driven_wave": (0, 1),
     "driven_wave_face": (0, 1),
     "driven_wave_face_law": (0, 1),
+    "driven_wave_face_mu_law": (0, 1),
     "driven_wave_face_sheet": (0, 1),
     "driven_wave_shared": (0, 1, 2, 3),
     "driven_wave_shared_face": (0, 1, 2, 3),
@@ -3070,7 +3095,7 @@ FREQUENCY_RAISES = ("port_residual",)
 #: the real part, an exact zero.
 WAVE_FREQUENCY_CASES = (*LOSSLESS_WAVE_CASES, *PORT_FACE_CASES)
 #: The port-face cases whose p1 has a voltage path.
-PATH_CASES = ("driven_wave_face", "driven_wave_face_law")
+PATH_CASES = ("driven_wave_face", "driven_wave_face_law", "driven_wave_face_mu_law")
 
 
 def _wave_frequency_cell(name: str, out: str) -> str:

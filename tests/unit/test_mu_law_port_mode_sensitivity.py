@@ -24,6 +24,7 @@ The slot check compares the same sums regrouped: $10^{-12}$ is a few hundred
 $\varepsilon$ over the 10^2 triangles.
 """
 
+import dataclasses
 import math
 
 import anisotropy
@@ -293,18 +294,6 @@ def halves_model(mesh, eps, *, side):
     )
 
 
-def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(halves):
-    import jax
-
-    def objective(eps):
-        model = halves_model(halves, eps, side=gfem.Absorbing("sides"))
-        result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
-        return result.gamma.real.sum()
-
-    with pytest.raises(gfem.NonDifferentiableError, match=r"'fill'"):
-        jax.grad(objective)(3.0)
-
-
 def test_explicit_pairs_are_grouped_by_frequency_only_with_a_mu_law(
     halves, monkeypatch
 ):
@@ -342,3 +331,85 @@ def test_explicit_pairs_are_grouped_by_frequency_only_with_a_mu_law(
     # one call per row frequency, each with its own omega
     assert [len(c) for c in calls] == [1, 1]
     assert {c[0] for c in calls} == {2 * np.pi * f for f in frequencies}
+
+
+# --- the absorbing edges beside the law ----------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def open_mesh(tmp_path_factory):
+    """WR-28's cross-section with absorbing sides (x = 0, a), 2 mm long."""
+    from pathlib import Path
+
+    import structured_meshes as sm
+
+    a, b = anisotropy.WR28
+    length = 2.0
+    edges = (np.linspace(0, a, 9), np.linspace(0, b, 5), np.linspace(0, length, 3))
+    tol = 1e-9 * a
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - length) < tol:
+            return "port2"
+        if abs(c[0]) < tol or abs(c[0] - a) < tol:
+            return "sides"
+        return "walls"
+
+    mesh = sm.structured(edges, lambda _: "fill", surface)
+    path = sm.write_msh22(Path(tmp_path_factory.mktemp("open")) / "open.msh", mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def open_section(mesh, law):
+    model = gfem.Model(
+        mesh,
+        materials={"fill": gfem.Material(eps_r=EPS, mu_r=law)},
+        boundaries=[gfem.PEC("walls"), gfem.Absorbing("sides", order=1)],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+    return port_section(model, model.ports[0])
+
+
+@pytest.mark.parametrize("name", ["lorentz", "lossless"])
+@pytest.mark.parametrize("f", FREQUENCIES)
+def test_the_absorbing_edge_cotangent_matches_the_assembled_pencil(open_mesh, name, f):
+    # F(p) = Re q^T (A(p) - lam B(p)) x with the edges' stored admittance and
+    # the law's scalar rebuilt at each p; the derivative adds the edge slot's
+    # cotangent, -1/2 theta Re(d_p mu) / Re mu per parameter. The stencil's
+    # bound is the module docstring's (1e-8, h = 1e-3 p0). Measured at h and 2h
+    # over both laws and the three frequencies: worst 4.2e-10 at h and 6.8e-9
+    # at 2h (the resonance frequency at 24 GHz: truncation, 16-fold from h to
+    # 2h); the other parameters stay at or under 1e-11 (round-off)
+    law = LAWS[name]
+    section = open_section(open_mesh, law)
+    assert (section.absorbing_mu_law == 0).all()
+    space = PortModeSpace(section, ORDER)
+    omega, k0 = omega_k0(section, f)
+    q, x, lam, _ = random_vectors(space, 0, seed=7)
+    cot = SectionKernel(space, k0).cotangents([(q, x, lam)])
+    assert set(cot.absorbing_mu_law) == {0}
+    got = mu_law_cotangents(section, cot, omega)
+
+    def value(sec):
+        a, b = PortModeSpace(sec, ORDER).pencil.at(k0)
+        return complex(q @ (a @ x) - lam * (q @ (b @ x))).real
+
+    for key in d_mu(law, omega):
+        p0 = parameter(law, key)
+        if p0 == 0.0:
+            continue
+        fd = stencil(
+            lambda p, key=key: value(open_section(open_mesh, moved(law, key, p))), p0
+        )
+        g = got[("mu_law", "fill", *key)]
+        assert g == pytest.approx(fd, rel=FD_RTOL, abs=1e-12 * abs(fd)), key
+        if key[-1] not in ("mu_inf", "delta_eps"):
+            # the damping moves Re mu by a factor (gamma / f)^2 less: its edge
+            # term is below the discrimination's margin
+            continue
+        # the edge term is part of the sum: without it the check fails
+        bare = dataclasses.replace(cot, absorbing_mu_law={})
+        without = mu_law_cotangents(section, bare, omega)[("mu_law", "fill", *key)]
+        assert abs(without - fd) > 1e-3 * abs(fd), key

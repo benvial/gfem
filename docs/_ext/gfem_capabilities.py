@@ -265,6 +265,7 @@ PROBLEMS = {
     "driven_wave_shared_face": Problem("driven", "s.values", "wave"),
     "driven_wave_face_sheet": Problem("driven", "s.values", "wave"),
     "driven_wave_face_law": Problem("driven", "s.values", "wave"),
+    "driven_wave_face_mu_law": Problem("driven", "s.values", "wave"),
     "driven_sheet": Problem("driven", "s.values", "lumped"),
     "driven_adaptive": Problem("driven", "s.values", "lumped"),
     "driven_periodic_plain": Problem("driven_periodic_plain", "s.values", "lumped"),
