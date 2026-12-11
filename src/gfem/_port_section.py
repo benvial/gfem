@@ -728,31 +728,6 @@ def anisotropic_absorbing(
     return None
 
 
-def absorbing_mu_law_region(model: Model, port: WavePort) -> str | None:
-    """The permeability-law region owning a port-face triangle beside an absorbing edge.
-
-    ``None`` when no absorbing edge of the port's cross-section borders a
-    region whose ``mu_r`` is a `gfem.PermeabilityLaw`. Found from the mesh's
-    adjacency, with no section built.
-    """
-    mesh = model.mesh
-    if mesh.dim == 2:
-        return None
-    plane = _plane(model, port, np.asarray(mesh.imported_nodes))
-    _, absorbing, _, owners = _topology_edges(model, port, plane)
-    if not absorbing:
-        return None
-    names = mesh._region_names()  # noqa: SLF001
-    for t in plane.tets[owners]:
-        name = names[int(mesh.tetrahedron_tags[t])]
-        material = model.materials[name]
-        if isinstance(material, Material) and isinstance(
-            material.mu_r, PermeabilityLaw
-        ):
-            return name
-    return None
-
-
 def port_section(
     model: Model,
     port: WavePort,

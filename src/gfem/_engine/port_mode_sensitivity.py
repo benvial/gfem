@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -129,6 +130,9 @@ class SectionCotangents:
             scalar :math:`\theta_j`.
         absorbing_law: Likewise of the absorbing edges beside each law that
             has some, by law index.
+        absorbing_mu_law: Likewise of the absorbing edges beside each
+            permeability law (the slot of their stored admittance), by law
+            index.
         impedance: By ``(group, name)``: the cotangent of the weight of an
             `Impedance` group's resistance, inductance or capacitance.
     """
@@ -144,6 +148,7 @@ class SectionCotangents:
     fill: np.ndarray
     law: np.ndarray
     absorbing_law: dict[int, complex]
+    absorbing_mu_law: dict[int, complex]
     impedance: dict[tuple[int, str], complex]
 
     @classmethod
@@ -163,6 +168,7 @@ class SectionCotangents:
             fill=np.zeros(len(section.impedance_edges), complex),
             law=np.zeros(len(section.laws), complex),
             absorbing_law={},
+            absorbing_mu_law={},
             impedance={},
         )
 
@@ -299,6 +305,7 @@ class SectionKernel:
         out = SectionCotangents.zeros(section)
         theta = self.theta
         inside, absorbing = _law_slots(space)
+        mu_edges = _mu_law_slots(space)
         for q, x, lam in pairs:
             left, right = self._fields(q), self._fields(x)
             m = self._material_integrals(left, right)
@@ -313,6 +320,8 @@ class SectionKernel:
                 out.law[g] += slots[slot]
             for g, slot in absorbing.items():
                 out.absorbing_law[g] = out.absorbing_law.get(g, 0) + slots[slot]
+            for g, slot in mu_edges.items():
+                out.absorbing_mu_law[g] = out.absorbing_mu_law.get(g, 0) + slots[slot]
             self._edges(out, left, right, lam)
         return out
 
@@ -506,6 +515,15 @@ def _law_slots(space: PortModeSpace) -> tuple[dict[int, int], dict[int, int]]:
         elif item.input[0] == "absorbing_law" and item.side == "A":
             absorbing[item.input[1]] = item.slot
     return inside, absorbing
+
+
+def _mu_law_slots(space: PortModeSpace) -> dict[int, int]:
+    """The pencil slot of the absorbing edges beside each permeability law."""
+    return {
+        item.input[1]: item.slot
+        for item in space.form_items
+        if item.input[0] == "absorbing_mu_law" and item.side == "A"
+    }
 
 
 def _group_slots(space: PortModeSpace, g: int) -> list[tuple[int, float, str | None]]:
@@ -704,11 +722,20 @@ def mu_law_cotangents(
         \Big(\bar c_{nn,t} + \operatorname{tr}\bar c_{tt,t}\Big)
         \Big(-\frac{\partial_p\mu}{\mu^2}\Big).
 
+    The absorbing edges beside the law keep their admittance
+    :math:`ik_0\sqrt{\varepsilon/\operatorname{Re}\mu}`, which every
+    parameter moves by :math:`-\tfrac12\theta\,\operatorname{Re}\partial_p\mu
+    /\operatorname{Re}\mu` (:math:`\theta` the edge scalar, :math:`\bar c_g`
+    the cotangent of its slot): the sum adds
+    :math:`\operatorname{Re}\,\bar c_g(-\tfrac12)\theta\operatorname{Re}
+    \partial_p\mu/\operatorname{Re}\mu`.
+
     ``omega`` is the angular frequency (rad/s) of the pairs: rows at several
     frequencies are mapped one frequency at a time. The pencil's
     ``("mu_law", g)`` slot cotangent is not read (it is the same sum).
     """
     out: dict[tuple, float] = {}
+    k0 = omega * section.scale / scipy.constants.c
     for g, (region, law) in enumerate(section.mu_laws):
         rows = section.mu_law_rows(g)
         bar = (
@@ -717,8 +744,15 @@ def mu_law_cotangents(
             + cot.nu_tt[rows][:, 1, 1].sum()
         )
         mu = mu_at(law, omega)
+        edge = cot.absorbing_mu_law.get(g)
+        theta = (
+            0.0 if edge is None else 1j * k0 * math.sqrt(float(law.mu_inf) / mu.real)
+        )
         for key, value in d_mu(law, omega).items():
-            out[("mu_law", region, *key)] = float(np.real(bar * (-value / mu**2)))
+            total = bar * (-value / mu**2)
+            if edge is not None:
+                total += edge * (-0.5) * theta * value.real / mu.real
+            out[("mu_law", region, *key)] = float(np.real(total))
     return out
 
 

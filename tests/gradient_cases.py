@@ -1126,6 +1126,9 @@ FACE_LEADS = {
     "face_lossy": "lossy",
     "face_path": "lossy",
     "face_absorbing": "lossy",
+    "face_mu": "lossy",
+    "face_mu_lossy": "lossy",
+    "face_mu_absorbing": "lossy",
 }
 
 
@@ -1135,8 +1138,13 @@ def face_line(mesh: gfem.Mesh, variant: str) -> gfem.Model:
     ``"face_lossless"`` and ``"face_lossy"`` are the two lead materials;
     ``"face_path"`` adds a voltage path on p1 (so ``Z_PV`` and ``z_ref`` of p1
     are defined), ``"face_absorbing"`` first-order absorbing side walls.
+    The ``"face_mu"`` variants put `MU_COVER_LAW` in the lower layer, which
+    touches both faces; ``"face_mu_absorbing"`` adds the absorbing side walls,
+    so the faces' absorbing edges border the law.
     """
     model = wave_line(mesh, FACE_LEADS[variant])
+    if variant.startswith("face_mu"):
+        model = model.with_material("lo", gfem.Material(mu_r=MU_COVER_LAW))
     if variant == "face_path":
         d1, d2 = WAVE_OFFSETS["lossy"]
         model = model.replace(
@@ -1145,7 +1153,7 @@ def face_line(mesh: gfem.Mesh, variant: str) -> gfem.Model:
                 gfem.WavePort("p2", "port2", offset=d2),
             ]
         )
-    if variant == "face_absorbing":
+    if variant in ("face_absorbing", "face_mu_absorbing"):
         model = model.replace(
             boundaries=[*model.boundaries, gfem.Absorbing("side", order=1)]
         )

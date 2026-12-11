@@ -102,7 +102,6 @@ from gfem._materials import PermeabilityLaw
 from gfem._port_section import (
     PLANE_RTOL,
     PortSection,
-    absorbing_mu_law_region,
     anisotropic_absorbing,
     outer_edges_conduct,
     outer_sides,
@@ -509,14 +508,6 @@ class PortModeRule:
             from gfem._engine.driven2d import _NO_GRADIENTS
 
             return None if kind[0] == "material" else _NO_GRADIENTS
-        edge = absorbing_mu_law_region(self._model, self.port)
-        if edge is not None:
-            # the edge's admittance reads Re mu: its cotangent is not mapped yet
-            return (
-                f"the port mode problem of wave port {self.port.name!r} has no "
-                "sensitivities in a section whose absorbing edge borders a "
-                f"permeability law (region {edge!r}) in this version"
-            )
         if kind[0] == "material":
             return anisotropic_absorbing(
                 self._model, lead_port(self._ports), region=kind[1]

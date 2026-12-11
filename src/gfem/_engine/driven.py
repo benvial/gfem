@@ -221,7 +221,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import DofLayout, RankLayout
 from gfem._linalg.pieces import KeptParts
 from gfem._linalg.pmg import Cells, DirectSetCount, direct_set_count
-from gfem._materials import MaterialField, PermeabilityLaw
+from gfem._materials import MaterialField
 from gfem._periodic import (
     bloch_phases,
     check_bloch,
@@ -2610,11 +2610,7 @@ class DrivenRule:
                 "its load is not differentiated in this version; wrap the inputs "
                 "in jax.lax.stop_gradient"
             )
-        return (
-            self._borrowed_unsupported(kind)
-            or self._mu_law_port_unsupported(kind)
-            or self._input_unsupported(kind)
-        )
+        return self._borrowed_unsupported(kind) or self._input_unsupported(kind)
 
     def _input_unsupported(self, kind: tuple) -> str | None:
         """`unsupported_input` of an input the ranks refusal lets through."""
@@ -2789,8 +2785,9 @@ class DrivenRule:
         """
         if self.comm is None or self.problem.wave_vector is None:
             return None
-        if kind[0] == "law":
-            what = "gradients with respect to a permittivity law's parameters"
+        if kind[0] in ("law", "mu_law"):
+            noun = "permittivity" if kind[0] == "law" else "permeability"
+            what = f"gradients with respect to a {noun} law's parameters"
         elif kind == ("nodes",) and self.port_design.groups:
             what = "gradients with respect to the node coordinates of a wave port face"
         elif self.port_design.reading(kind):
@@ -2873,38 +2870,6 @@ class DrivenRule:
                 "(jax.lax.stop_gradient)."
             )
         return None
-
-    def _mu_law_port_unsupported(self, kind: tuple) -> str | None:
-        """Why a wave port on a permeability-law face refuses ``kind``, or ``None``.
-
-        The port's Robin term and modal correction at a law's frequency are
-        not yet differentiated: not by the node coordinates, the frequencies,
-        or any input the port's mode reads. A port whose face holds no law
-        is unaffected.
-        """
-        design = self.port_design
-        if not design.mu_law:
-            return None
-        if kind == ("nodes",) or tuple(kind) == FREQUENCY_KIND:
-            ports = sorted(design.mu_law)
-        else:
-            ports = [p for p in design.reading(kind) if p in design.mu_law]
-        if not ports:
-            return None
-        laws = {
-            region
-            for region, material in self._materials.items()
-            if isinstance(getattr(material, "mu_r", None), PermeabilityLaw)
-        }
-        region = next(r for r in design.regions[ports[0]] if r in laws)
-        return (
-            f"gradients through wave port {ports[0]!r}, whose face holds the "
-            f"permeability law of model.materials[{region!r}], are not "
-            "available in this version: the port's Robin term and modal "
-            "correction at the law's frequency are not differentiated. Wrap "
-            "the inputs in jax.lax.stop_gradient, or give the port face a "
-            "constant-permeability layer."
-        )
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
         """Why a wave port's mode cannot follow input ``kind`` here, or ``None``.

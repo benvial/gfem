@@ -654,6 +654,9 @@ FACE_INPUTS = {
     ),
     "face_path": ("eps_r", "nodes"),
     "face_absorbing": ("eps_r", "law"),
+    "face_mu": ("nodes",),
+    "face_mu_lossy": ("mu_law",),
+    "face_mu_absorbing": ("mu_law",),
     "face_shared": ("eps_r", "nodes"),
 }
 
@@ -3473,7 +3476,10 @@ FACE_SHEET_VALUES = LUMPED[2:]
 
 #: The face cells' grids where they are not `WAVE_FREQUENCIES`: the line with
 #: absorbing side walls has its first mode's cutoff at 18 GHz.
-FACE_FREQUENCIES = {"face_absorbing": (24e9, 30e9)}
+FACE_FREQUENCIES = {
+    "face_absorbing": (24e9, 30e9),
+    "face_mu_absorbing": (24e9, 30e9),
+}
 #: The loss tangent of the face cells' shared surface.
 FACE_SHARED_TAN_DELTA = 0.02
 
@@ -3618,6 +3624,24 @@ def _face_law(d: Designs, cell: Cell, options, seed: int) -> Case:
     return _law_case(objective, COVER_LAW, seed)
 
 
+def _face_mu_law(d: Designs, cell: Cell, options, seed: int) -> Case:
+    """S, gamma and Z_PV in the law parameters of the lower layer (`MU_COVER_LAW`).
+
+    The layer's permeability is the law; ``face_mu_absorbing`` has the
+    first-order absorbing side walls, so the faces' absorbing edges border it.
+    """
+    options = _face_options(options)
+    _, model, problem, rows, paths = _face_problem(d, cell)
+    functional = _face_objective(rows, paths, shared=False)
+
+    def objective(t):
+        m = model.with_material("lo", gfem.Material(mu_r=scaled_law(MU_COVER_LAW, t)))
+        m = m.replace(mesh=jax.lax.stop_gradient(m.mesh))
+        return functional(gfem.solve(m, problem, options=options))
+
+    return _law_case(objective, MU_COVER_LAW, seed)
+
+
 def _face_sheet_line(mesh, sheet):
     """The glued line with wave ports at both ends: the sheet meets both faces."""
     return gfem.Model(
@@ -3687,7 +3711,7 @@ FACE_BUILDERS = {
         ("driven_wave", name, variant): _face_material
         for variant, names in FACE_INPUTS.items()
         for name in names
-        if name not in ("law", "nodes")
+        if name not in ("law", "mu_law", "nodes")
     },
     **{
         ("driven_wave", "nodes", variant): _face_nodes
@@ -3697,6 +3721,10 @@ FACE_BUILDERS = {
     **{
         ("driven_wave", "law", variant): _face_law
         for variant in ("face_lossy", "face_absorbing")
+    },
+    **{
+        ("driven_wave", "mu_law", variant): _face_mu_law
+        for variant in ("face_mu_lossy", "face_mu_absorbing")
     },
     ("driven_wave", "fill", "face_sheet_conductor"): _face_sheet,
     ("driven_wave", "fill", "face_sheet_impedance"): _face_sheet,
