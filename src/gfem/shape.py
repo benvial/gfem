@@ -716,7 +716,8 @@ def boundary_morph(  # noqa: PLR0912, PLR0915
         moving: The moving surface region.
         where: Optional predicate that narrows the moving nodes. It gets the
             imported coordinates (metres) of the surface's nodes, shape
-            ``(n, 3)`` (``(n, 2)`` on a 2D mesh), and returns a boolean array of shape ``(n,)``. Mesh
+            ``(n, 3)`` (``(n, 2)`` on a 2D mesh), and returns a boolean array of
+            shape ``(n,)``. Mesh
             surfaces are often grouped by layer and orientation, so a name
             alone may hold every sidewall of every conductor.
         grows: The volume region that grows for ``t > 0`` where the moving

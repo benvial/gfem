@@ -12,8 +12,8 @@ Gradients are checked three ways:
   fourth-order central differences; and the exact invariances of that partial
   (V2, translation and rotation);
 - the chain (C1): through `gfem.solve`, the port lines held in place;
-- the discrete identities of the 79b tests, differentiated: the power through
-  a cut does not depend on the cut (C2), and a region absorbs what leaves it
+- the discrete identities of `test_2d_power.py`, differentiated: the power
+  through a cut does not depend on the cut (C2), and a region absorbs what leaves it
   (C3). The ratio of an identity's gradient to the gradient of its terms is
   the number the tolerance is read against.
 
