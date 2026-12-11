@@ -29,6 +29,7 @@ import pytest
 import scipy.constants
 import structured_meshes as sm
 import wave_port_cases as wp
+from finite_differences import derivative
 
 import gfem
 from gfem._engine.dispersion import mu_at
@@ -348,10 +349,17 @@ def test_an_eigen_gradient_by_the_law_at_a_mu_law_port_face_refuses(eigen_mesh, 
             jax.grad(_eigen_objective(eigen_mesh, what))(x0)
 
 
-def test_an_eigen_q_port_with_a_mu_law_port_face_refuses_naming_the_region(eigen_mesh):
-    # the wave port's coupling Q is a mode-field output: the mode energy of a
-    # permeability-law region has a magnetic term without a derivative, so the
-    # refusal names the region, whatever input is differentiated
+def test_an_eigen_q_port_with_a_mu_law_port_face_differentiates_off_the_face(
+    eigen_mesh,
+):
+    # the wave port's coupling Q is a mode-field output: the mode energy's
+    # magnetic term of the law regions at both faces is carried, so 1 / Q
+    # (2e7 on this mode, trapped between the ports) differentiates by the
+    # window's permittivity between them. A fourth-order difference at h =
+    # 1e-2 of eps 10: round-off 1.5 delta |f| / (h |f'|), delta 1.6e-13 (one
+    # direct factorization per sample, eigenpair to 1e-12) and |f| / |f'| =
+    # 26, is 6.4e-10, the error measured there; 3.0e-9 at 5e-3 and 1.0e-9 at
+    # 2e-2 put the truncation below 1e-9
     def objective(eps):
         material = gfem.Material(eps_r=E_EPS, mu_r=E_LAW)
         materials = {"a": material, "b": material, "win": gfem.MaterialField(eps_r=eps)}
@@ -368,8 +376,7 @@ def test_an_eigen_q_port_with_a_mu_law_port_face_refuses_naming_the_region(eigen
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
-        with pytest.raises(
-            gfem.NonDifferentiableError,
-            match=r"permeability law of model\.materials\['a'\]",
-        ):
-            jax.grad(objective)(10.0)
+        grad = float(jax.grad(objective)(10.0))
+        fd = float(derivative(objective, 10.0, 1.0, 1e-2))
+    assert grad != 0.0
+    np.testing.assert_allclose(grad, fd, rtol=1e-6)

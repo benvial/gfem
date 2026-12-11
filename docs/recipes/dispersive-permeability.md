@@ -27,8 +27,8 @@ mu = ring.mu_r(below)  # complex, Im mu <= 0, the value each frequency sees
   Q, mode energy with the magnetic dispersion term, participation, wave ports)
   and {py:obj}`gfem.PortMode` solves ({ref}`below <mu-port-modes>`).
   `jax.grad` reaches the law's numbers through driven outputs, port modes and
-  the eigenfrequency and Q, and the mesh nodes through driven outputs and port
-  modes.
+  the eigenfrequency and Q, and the mesh nodes through driven outputs, port
+  modes and eigenmode outputs.
 - **Loss.** Under $e^{+i\omega t}$ a lossy law has $\mathrm{Im}\,\mu_r < 0$.
 - **Where $\mu_r$ is zero.** A frequency where $|\mu_r|$ is at round-off of zero
   raises `ValueError`; above the resonance $\mathrm{Re}\,\mu_r$ changes sign
@@ -43,8 +43,12 @@ mu = ring.mu_r(below)  # complex, Im mu <= 0, the value each frequency sees
   the region, a background layer, a `MaterialField` or blend, and a
   permeability law per axis. A permittivity law as `mu_r`, or a permeability
   law as `eps_r`, raises `TypeError`.
-- An eigenmode's field outputs do not differentiate by a law's numbers
-  ({py:obj}`gfem.NonDifferentiableError`); its frequency and Q do.
+- An eigenmode's field outputs and ratios (`e_fields`, participations,
+  `q_port`) differentiate by the other regions' materials, the mesh nodes and
+  lumped values: their mode energy carries the magnetic term. By a law's
+  numbers, or on a periodic model, they raise
+  ({py:obj}`gfem.NonDifferentiableError`); the frequency and Q differentiate
+  by the law.
 
 (mu-port-modes)=
 
@@ -71,9 +75,9 @@ Gradients follow the same paths as for a permittivity law:
   every path, and $Z_{PV}$ by the law's own parameters. Traced $Z_{PI}$ and
   $Z_{VI}$ by the law's own parameters raise
   {py:obj}`gfem.NonDifferentiableError`; read the mode's $Z_{PV}$ instead;
-- the eigenfrequency and Q by the $\varepsilon_r$ and the nodes of regions off
-  a law port face. The law's own parameters at the face, and eigen `q_port`
-  gradients on such a section, raise.
+- the eigenfrequency and Q, and the eigen `q_port`, by the $\varepsilon_r$
+  and the nodes of regions off a law port face. The law's own parameters at
+  the face raise.
 
 ## Next
 

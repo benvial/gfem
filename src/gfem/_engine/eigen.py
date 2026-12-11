@@ -75,7 +75,7 @@ from gfem._linalg import Handle, Operator, ResolvedLinearSolver, Symmetry
 from gfem._linalg.base import free_mask, host_bytes
 from gfem._linalg.layout import ONE_PROCESS, DofLayout, RankLayout
 from gfem._linalg.petsc import FreeNumbering
-from gfem._materials import PermittivityLaw
+from gfem._materials import PermeabilityLaw, PermittivityLaw
 from gfem._periodic import bloch_phases
 from gfem._pml import Stretch, layer_tetrahedra
 from gfem.model import Model
@@ -95,6 +95,7 @@ __all__ = [
     "law_axis_scale",
     "law_scale",
     "layer_energy",
+    "magnetic_parts",
     "matvec",
     "principal_energy",
     "projector",
@@ -969,15 +970,12 @@ def curl_energy(
     The mode energy weighs it per law region
     (`gfem._engine.dispersion.mu_energy_weight`).
     """
-    regions = dispersion.mu_law_regions(model)
-    if not regions:
+    masks = _mu_law_masks(model)
+    if not masks:
         return None
     mask = np.zeros(len(model.mesh.volume_elements), bool)
-    for mlr in regions:
-        mask |= mlr.mask
-    layer = layer_tetrahedra(model.mesh, model.pml)
-    if layer is not None:
-        mask &= ~layer
+    for _, inside in masks:
+        mask |= inside
     built = op.built
     indicator = coefficient(built, mask.astype(float))
     gf = ngs.GridFunction(op.space)
@@ -996,6 +994,19 @@ def curl_energy(
         return values.NumPy()
 
     return density
+
+
+def _mu_law_masks(model: Model) -> list[tuple[dispersion.MuLawRegion, np.ndarray]]:
+    """Each permeability-law region and its tetrahedra the mode energy counts.
+
+    The region's tetrahedra on the solve domain, out of a perfectly matched
+    layer (the energies count the physical regions only).
+    """
+    regions = dispersion.mu_law_regions(model)
+    if not regions:
+        return []
+    layer = layer_tetrahedra(model.mesh, model.pml)
+    return [(mlr, mlr.mask if layer is None else mlr.mask & ~layer) for mlr in regions]
 
 
 class EnergyPart:
@@ -1046,6 +1057,33 @@ class EnergyPart:
         (self._op.layout or ONE_PROCESS).mark_state(source)
         self._form.Apply(source, target)
         return target.FV().NumPy().copy()
+
+
+class CurlEnergyPart(EnergyPart):
+    r"""One permeability-law region's curl form of the mode energy.
+
+    :math:`\int C\,\nabla\times u\cdot\nabla\times v`, ``C`` (``values``)
+    the region's indicator on the tetrahedra `curl_energy` integrates (out of
+    a perfectly matched layer), zero elsewhere: the mode energy weighs its
+    integral by :math:`W_\mu(\omega)/k_0^2`
+    (`gfem._engine.dispersion.mu_energy_weight`).
+    """
+
+    def _integrand(self, u: Any, v: Any) -> Any:
+        return (self.coefficient * ngs.curl(u)) * ngs.curl(v)
+
+
+def magnetic_parts(
+    model: Model, op: DrivenOperator
+) -> list[tuple[str, PermeabilityLaw, CurlEnergyPart]]:
+    """Each permeability-law region, its law and its curl form, in model order.
+
+    Empty without a permeability law. The forms add up to `curl_energy`'s.
+    """
+    return [
+        (mlr.region, mlr.law, CurlEnergyPart(op, inside.astype(float), inside))
+        for mlr, inside in _mu_law_masks(model)
+    ]
 
 
 class GradientEnergyPart(EnergyPart):

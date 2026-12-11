@@ -1,4 +1,4 @@
-"""The loads of the mode-field adjoint for the eigenmode ratios.
+r"""The loads of the mode-field adjoint for the eigenmode ratios.
 
 The ratios on an `EigenmodeResult` (``q_port``, ``participation``,
 ``bulk_participation``, ``principal_participation``,
@@ -17,7 +17,13 @@ energy permittivity eps_W at the mode's ``Re omega``: the region's
 form is built on eps_inf (`gfem._engine.eigen.real_eps`) and scaled by
 ``s = eps_W / eps_inf`` per mode, so its explicit term's weight carries
 ``s`` and ``kappa`` gains ``1/2 dG/dE_r dE_r/dRe k`` with ``dE_r/dRe k =
-1/2 eps0 (d eps_W / d omega) (c / scale) int_r |u|^2``. A sheet's
+1/2 eps0 (d eps_W / d omega) (c / scale) int_r |u|^2``. On a
+permeability-law region the energy adds a magnetic term,
+:math:`\tfrac12\varepsilon_0\,\mathrm{scale}\,W_\mu(\omega)\,
+(\operatorname{Re}k)^{-2}\int_r|\nabla\times u|^2`
+(`gfem._engine.dispersion.mu_energy_weight`), in the total energy only and in
+no region's share: its explicit term is the region's curl form, and
+``kappa`` gains its slope in ``Re k``. A sheet's
 participation is its L piece's form ``u^H A_L u / (2 mu0 scale
 Re(omega)^2 E)``. A real objective ``G = sum ct g`` of them gives the load
 of the mode-field adjoint: its Wirtinger partial ``w = dG/du`` (``dG = 2
@@ -71,14 +77,21 @@ import scipy.constants as const
 
 from gfem._engine import dispersion, terms
 from gfem._engine.driven import DrivenOperator
-from gfem._engine.eigen import energy_parts, energy_parts_hz
+from gfem._engine.eigen import energy_parts, energy_parts_hz, magnetic_parts
 from gfem._engine.port_term import PortTerm
 from gfem._engine.sensitivity import Derivative, Term, energy_term
 from gfem._sign import largest_entry
 from gfem.errors import NonDifferentiableError
 from gfem.model import Model
 
-__all__ = ["Load", "Ratios", "energy_name", "sheet_capacitors", "sheet_inductors"]
+__all__ = [
+    "Load",
+    "Ratios",
+    "energy_name",
+    "magnetic_name",
+    "sheet_capacitors",
+    "sheet_inductors",
+]
 
 #: The prefix of the explicit energy terms' names (no piece has it).
 _ENERGY = "mode energy"
@@ -89,6 +102,11 @@ def energy_name(region: str, axis: int | None = None) -> str:
     if axis is None:
         return f"{_ENERGY} {region}"
     return f"{_ENERGY} {region} axis {axis}"
+
+
+def magnetic_name(region: str) -> str:
+    """The name of a permeability-law region's magnetic energy term."""
+    return f"{energy_name(region)} magnetic"
 
 
 def _add_region(
@@ -241,6 +259,10 @@ class Ratios:
             anisotropic.index(region) if region in by_axis else None
             for region in regions
         ]
+        #: Each permeability-law region, its law and its curl form: the mode
+        #: energy's magnetic term, in the total energy only (empty without a
+        #: law; a 2D mesh holds none).
+        self.magnetic = magnetic_parts(model, op) if polarization is None else []
         self._op = op
         self.rlc = {data.port.name: data.port.rlc for data in op.ports}
         #: The capacitive sheets' C pieces and the ``kinetic`` sheets' L
@@ -312,6 +334,12 @@ class Ratios:
                 )
                 for part in parts
             ]
+        # the magnetic terms' weight depends on the law alone: no material
+        # derivative, only the node pass's transport
+        out += [
+            Term(magnetic_name(region), "curl", coefficient=part.coefficient)
+            for region, _, part in self.magnetic
+        ]
         return out
 
     def voltages(self, u: np.ndarray) -> dict[str, complex]:
@@ -511,6 +539,7 @@ class _Mode:
         self.inductor_form = [
             float(np.real(np.conj(u) @ a)) for a in self.inductor_applied
         ]
+        self._magnetic(ratios)
         #: The mode energy, J.
         self.energy = (
             self.region_energy.sum()
@@ -520,7 +549,36 @@ class _Mode:
             )
             + sum(self.sheet_energy)
         )
+        if self.magnetic_energy:
+            # the magnetic term belongs to the total energy, no region's share
+            self.energy = self.energy + sum(self.magnetic_energy)
         self.omega = k.real * ratios.per_k
+
+    def _magnetic(self, ratios: Ratios) -> None:
+        """The permeability-law regions' curl forms on the mode.
+
+        Per region: its form applied to the mode, the form's energy per unit
+        integral (``unit`` W_mu / Re(k)^2), its energy, and that energy's
+        derivative in Re k. Empty lists without a law.
+        """
+        u, k = self.u, self.k
+        omega = k.real * ratios.per_k
+        self.magnetic_applied = [part.apply(u) for _, _, part in ratios.magnetic]
+        self.magnetic_weight: list[float] = []
+        self.magnetic_energy: list[float] = []
+        self.magnetic_slope: list[float] = []
+        for (_, law, _), a in zip(ratios.magnetic, self.magnetic_applied, strict=True):
+            form = float(np.real(np.conj(u) @ a))
+            weight = dispersion.mu_energy_weight(law, omega)
+            slope = dispersion.d_mu_energy_weight(law, omega)
+            self.magnetic_weight.append(self.unit * weight / k.real**2)
+            self.magnetic_energy.append(self.magnetic_weight[-1] * form)
+            # d/dRe k of W_mu(omega) / Re(k)^2, omega = Re(k) c / scale
+            self.magnetic_slope.append(
+                self.unit
+                * form
+                * (slope * ratios.per_k / k.real**2 - 2 * weight / k.real**3)
+            )
 
     def _weigh(self, ratios: Ratios, r: int) -> np.ndarray:
         """Region ``r``'s part applied to the mode, at its energy weight."""
@@ -654,6 +712,7 @@ class _Partials:
                 weights[name] = weights.get(name, 0.0) + c * scale
                 # a tensor of laws' axis energy depends on Re k through eps_W
                 kappa += 0.5 * c * mode.axis_slope[r, a]
+        kappa = _add_magnetic(ratios, mode, self.energy, (w, weights), kappa)
         # the energy's sheet terms, and the sheets' L forms
         sheets = [
             (piece, applied, self.energy * mode.unit)
@@ -680,6 +739,36 @@ class _Partials:
             if c:
                 lumped[name, "capacitance"] = c
         return Load(w=w, kappa=complex(kappa), energy=weights, lumped=lumped)
+
+
+def _add_magnetic(
+    ratios: Ratios,
+    mode: _Mode,
+    c: float,
+    into: tuple[np.ndarray, dict[str, Any]],
+    kappa: Any,
+) -> Any:
+    """``c`` times the magnetic terms' energy into ``into``'s ``w`` and weights.
+
+    The permeability laws' magnetic terms belong to the total energy only:
+    ``c`` is ``dG`` by it. Returns ``kappa`` plus their slopes' part, the same
+    object without a law or without ``c``.
+    """
+    if not (c and ratios.magnetic):
+        return kappa
+    w, weights = into
+    for (region, _, _), applied, weight, slope in zip(
+        ratios.magnetic,
+        mode.magnetic_applied,
+        mode.magnetic_weight,
+        mode.magnetic_slope,
+        strict=True,
+    ):
+        w += c * weight * np.conj(applied)
+        name = magnetic_name(region)
+        weights[name] = weights.get(name, 0.0) + c * weight
+        kappa += 0.5 * c * slope
+    return kappa
 
 
 def _normalized(
@@ -731,12 +820,21 @@ def _normalized(
         w_u = w_u + 0.5 * c * np.conj(mode.volts[name]) * ratios.voltage[name]
     for applied in mode.sheet_applied:
         w_u = w_u + mode.unit * np.conj(applied)
+    for applied, weight in zip(
+        mode.magnetic_applied, mode.magnetic_weight, strict=True
+    ):
+        w_u = w_u + weight * np.conj(applied)
     w = w + mu1 * w_u - 1j * mu2 * multiplier
     energy = dict(load.energy)
     for piece in ratios.capacitors:
         name = ratios.piece_name(piece)
         energy[name] = energy.get(name, 0.0) + mu1 * mode.unit
     phase = {}
+    for (region, _, _), weight in zip(
+        ratios.magnetic, mode.magnetic_weight, strict=True
+    ):
+        name = magnetic_name(region)
+        energy[name] = energy.get(name, 0.0) + mu1 * weight
     for r, region in enumerate(ratios.regions):
         _add_region(energy, region, mode, r, mu1 * mode.unit)
         if gauge == "energy" and ratios.phase_parts is None:
@@ -746,6 +844,8 @@ def _normalized(
     for name in mode.capacitors:
         key = (name, "capacitance")
         lumped[key] = lumped.get(key, 0.0) + mu1 * 0.5 * abs(mode.volts[name]) ** 2
-    # mu1 dE/dRe k: a law region's eps_W
+    # mu1 dE/dRe k: a law region's eps_W, a permeability law's magnetic term
     kappa = load.kappa + 0.5 * mu1 * float(mode.slope.sum())
+    if mode.magnetic_slope:
+        kappa = kappa + 0.5 * mu1 * sum(mode.magnetic_slope)
     return Load(w=w, kappa=kappa, energy=energy, phase=phase, lumped=lumped)

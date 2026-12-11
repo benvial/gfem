@@ -341,7 +341,7 @@ def test_omega_differentiates_by_the_mu_law_parameters(core_box):
     ],
     ids=["bulk_participation", "e_fields"],
 )
-def test_mode_field_outputs_refuse_a_model_with_a_mu_law(core_box, read):
+def test_mode_field_outputs_refuse_the_mu_laws_own_parameters(core_box, read):
     def objective(delta):
         law = gfem.PermeabilityLaw(
             mu_inf=1.2,

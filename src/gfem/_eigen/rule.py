@@ -231,12 +231,13 @@ class _InputRefusal:
 
     Attributes:
         kind: ``"law"`` (a permittivity law's parameter: the mode-field
-            outputs read the mode energy) or ``"periodic"`` (a periodic
-            model's lumped value or wave port's coupling Q).
+            outputs read the mode energy), ``"mu_law"`` (a permeability law's
+            parameter, likewise) or ``"periodic"`` (a periodic model's lumped
+            value or wave port's coupling Q).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["law", "periodic"]
+    kind: Literal["law", "mu_law", "periodic"]
     message: str
 
 
@@ -451,7 +452,8 @@ class EigenmodeRule:
         #: converged pair be a longitudinal mode (`ModeSearch._longitudinal`).
         self._laws = bool(dispersion.law_regions(model))
         #: The first region with a permeability law, or None: the mode energy
-        #: then has a magnetic term the mode-field gradients do not carry.
+        #: then has a magnetic term, which the mode-field gradients carry on
+        #: a model without periodic pairs.
         mu_regions = dispersion.mu_law_regions(model)
         self._mu_region = mu_regions[0].region if mu_regions else None
 
@@ -1617,10 +1619,11 @@ class EigenmodeRule:
         ``eigen_tolerance`` at most 1e-10, periodic pairs and a Bloch wave
         vector included, with respect to materials, sheet fills, node
         coordinates (port surfaces held) and lumped values, but none of them
-        with respect to a permittivity law's parameter, and on a periodic
-        model none with respect to a lumped value and no wave port's
-        ``q_port`` (no verified cell; the eigenfrequencies still
-        differentiate). What depends on the modes
+        with respect to a permittivity or a permeability law's parameter, and
+        on a periodic model none with respect to a lumped value and no wave
+        port's ``q_port`` (no verified cell; the eigenfrequencies still
+        differentiate). With a permeability law, none on a periodic model.
+        What depends on the modes
         (a cluster, a near pair, a port without voltage) raises in the
         backward.
 
@@ -1665,23 +1668,23 @@ class EigenmodeRule:
                 "gradient there"
             )
         refusal = None if why is not None else self._input_refusal(kinds)
-        if refusal is not None and refusal.kind == "law":
+        if refusal is not None and refusal.kind in ("law", "mu_law"):
+            noun = "permittivity" if refusal.kind == "law" else "permeability"
             return (
                 f"{head} {refusal.message}: the mode fields and the ratios of a "
-                "dispersive model have no verified gradient by its permittivity "
+                f"dispersive model have no verified gradient by its {noun} "
                 "law in this version. Differentiate the eigenfrequency or Q "
                 "(omega) instead, or wrap the value in jax.lax.stop_gradient to "
                 "use it without its derivative."
             )
-        if why is None and refusal is None and self._mu_region is not None:
+        if why is None and refusal is None and self._mu_periodic():
             return (
-                f"{head} of a model with the permeability law of "
-                f"model.materials[{self._mu_region!r}]: the mode energy of a "
-                "permeability-law region has a magnetic term whose derivative is "
-                "not implemented, so the mode fields and the ratios have no "
-                "verified gradient in this version. Differentiate the "
-                "eigenfrequency or Q (omega) instead, or wrap the value in "
-                "jax.lax.stop_gradient to use it without its derivative."
+                f"{head} of a periodic model with the permeability law of "
+                f"model.materials[{self._mu_region!r}]: the mode fields and the "
+                "ratios have no verified gradient there in this version. "
+                "Differentiate the eigenfrequency or Q (omega) instead, or wrap "
+                "the value in jax.lax.stop_gradient to use it without its "
+                "derivative."
             )
         if why is None and refusal is None:
             refusal = self._periodic_refusal(name, kinds)
@@ -1692,6 +1695,17 @@ class EigenmodeRule:
         return (
             f"{head} {why}. The eigenfrequencies (omega, so frequency and q) "
             "keep their gradients. " + opt_out
+        )
+
+    def _mu_periodic(self) -> bool:
+        """Whether a permeability law sits in a periodic model.
+
+        A periodic pair or a Bloch wave vector beside a permeability law has
+        no verified mode-field cell; elsewhere the mode energy's magnetic
+        term is carried.
+        """
+        return self._mu_region is not None and bool(
+            self._periodic_surfaces or self.problem.wave_vector is not None
         )
 
     def _periodic_refusal(
@@ -1751,15 +1765,18 @@ class EigenmodeRule:
     def _input_refusal(kinds: frozenset[tuple] | set[tuple]) -> _InputRefusal | None:
         """Why the mode-field outputs do not differentiate by ``kinds``, or ``None``.
 
-        Every mode-field output by a permittivity law's parameter.
+        Every mode-field output by a permittivity or a permeability law's
+        parameter: the mode energy's weights of a law region are not
+        differentiated in the law.
         """
-        laws = [k for k in kinds if k[0] == "law"]
-        if laws:
-            region = min(laws, key=str)[1]
-            return _InputRefusal(
-                "law",
-                f"with respect to the permittivity law of model.materials[{region!r}]",
-            )
+        for head, noun in (("law", "permittivity"), ("mu_law", "permeability")):
+            laws = [k for k in kinds if k[0] == head]
+            if laws:
+                region = min(laws, key=str)[1]
+                return _InputRefusal(
+                    head,
+                    f"with respect to the {noun} law of model.materials[{region!r}]",
+                )
         return None
 
     def backward(

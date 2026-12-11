@@ -910,9 +910,13 @@ def susceptibility_taylor(law: PermittivityLaw, omega: float) -> np.ndarray:
 
 
 def _derivatives(
-    law: PermittivityLaw, omega: float
+    law: PermittivityLaw | PermeabilityLaw, omega: float
 ) -> tuple[complex, complex, complex]:
-    """``(eps, omega eps', omega^2 eps'')`` of ``law`` at real ``omega`` (rad/s)."""
+    """``(eps, omega eps', omega^2 eps'')`` of ``law`` at real ``omega`` (rad/s).
+
+    Of a permeability law, ``(mu, omega mu', omega^2 mu'')``: its terms are a
+    permittivity law's, on its high-frequency value mu_inf.
+    """
     f = omega / _TWO_PI
     with np.errstate(all="ignore"):
         try:
@@ -921,7 +925,8 @@ def _derivatives(
         except ZeroDivisionError:
             nan = complex(math.nan, math.nan)
             return nan, nan, nan
-    eps = complex(law.eps_inf) + sum(chi for chi, _ in pairs)
+    high = law.mu_inf if isinstance(law, PermeabilityLaw) else law.eps_inf
+    eps = complex(high) + sum(chi for chi, _ in pairs)
     # omega d/d omega = f d/d f
     return eps, f * sum(d for _, d in pairs), f * f * second
 
@@ -985,6 +990,25 @@ def mu_energy_weight(law: PermeabilityLaw, omega: float) -> float:
     """
     _, slope = _inverse_mu(law, omega)
     return float((-0.5 * omega * slope).real)
+
+
+def d_mu_energy_weight(law: PermeabilityLaw, omega: float) -> float:
+    r"""The slope of `mu_energy_weight` in the frequency, per rad/s, at ``omega``.
+
+    :math:`W_\mu' = \mathrm{Re}[-\tfrac12\nu' - \tfrac{\omega}{2}\nu'']` with
+    :math:`\nu = 1/\mu`, :math:`\nu' = -\mu'/\mu^2` and
+    :math:`\nu'' = -\mu''/\mu^2 + 2\mu'^2/\mu^3`: what the mode energy's
+    magnetic term adds to its slope in the frequency. Non-finite (never
+    raising) on a lossless pole and at a zero of mu.
+    """
+    mu, slope, curve = _derivatives(law, omega)
+    # omega W' = Re[(omega mu') / (2 mu^2) + (omega^2 mu'') / (2 mu^2)
+    #             - (omega mu')^2 / mu^3]
+    try:
+        value = (slope + curve) / (2 * mu**2) - slope**2 / mu**3
+    except ZeroDivisionError:
+        return math.nan
+    return float(value.real) / omega
 
 
 def brillouin_eps(law: PermittivityLaw, omega: float) -> float:

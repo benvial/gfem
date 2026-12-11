@@ -177,7 +177,7 @@ def test_permeability_loss_tangent_and_lumped_values_are_off_the_grid(derived):
             ["permittivity and permeability of a Floquet port's half-spaces"],
             2,
         ),
-        ("eigenmode_participation", ["lumped values"], 7),
+        ("eigenmode_participation", ["lumped values"], 8),
         ("eigenmode_field", ["lumped values"], 1),
         ("electric_energy", ["loss tangent"], 1),
         ("electric_energy", ["permittivity-law parameters"], 1),
