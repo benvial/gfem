@@ -12,8 +12,9 @@ raises at once ({ref}`distributed-what-runs`).
 {{ install_mpi }}
 
 The extra adds mpi4py, on Linux x86_64. The MPI library comes from your
-machine and must be **Open MPI**: load the cluster's module (never the
-`openmpi` wheel) or install your distribution's. `direct`, `petsc` and every
+machine and must be **Open MPI**, because NGSolve's PyPI wheel gives wrong
+numbers on MPICH, Intel MPI and the other MPICH-based libraries: load the
+cluster's module (never the `openmpi` wheel) or install your distribution's. `direct`, `petsc` and every
 eigenmode solve also need the {term}`MPI PETSc stack`
 ({ref}`petsc-with-mpi`), run under the Open MPI it was built with.
 
@@ -24,6 +25,11 @@ machine needs none:
 
 That environment runs `bddc_gmres` across ranks. It has no PETSc, so `direct`,
 `petsc` and eigenmode solves still need the {term}`MPI PETSc stack`.
+
+The channel also has NGSolve and Netgen built with MPICH
+(`"ngsolve=*=mpi_mpich_*" mpich` in place of the Open MPI pair). An NGSolve
+built against its MPI is right on any vendor, and gfem releases after 0.3.0
+accept it; 0.3.0 still refuses every MPI but Open MPI.
 
 ## Run the script
 
@@ -86,7 +92,8 @@ rank before any mesh is built. Catch it, or run the feature as
 A periodic model is partitioned in up to 8 tries so each pair's surfaces
 share ranks; when none passes, every rank raises `RuntimeError`: change the
 rank count. {py:obj}`gfem.SolverUnavailableError` means the ranks cannot be
-used (no mpi4py or MPI, not Open MPI, no PETSc stack for `direct` or `petsc`);
+used (no mpi4py or MPI, not Open MPI under NGSolve's PyPI wheel, no PETSc
+stack for `direct` or `petsc`);
 its message says which.
 
 ## Write files
@@ -156,8 +163,11 @@ How gfem itself is checked across ranks: {doc}`../verification`.
 
 ## Limits
 
-- Open MPI on Linux x86_64 only: NGSolve's wheel is wrong under
-  MPICH, so another MPI raises `gfem.SolverUnavailableError` above one rank.
+- Linux x86_64 only. With NGSolve's PyPI wheel, Open MPI only: the wheel's
+  MPI wrapper is wrong under MPICH-based libraries
+  ([NGSolve/netgen#259](https://github.com/NGSolve/netgen/issues/259)), so
+  another MPI raises `gfem.SolverUnavailableError` above one rank. An NGSolve
+  built against its MPI, as the conda channel's, runs on any vendor.
 - `direct` across ranks is MUMPS through PETSc, not the `mkl` extra.
 - Reactive lumped ports, `gfem.characteristic_impedance`, `"petsc"` on an
   electrostatic, eigenmode or periodic solve, and a periodic eigenmode solve

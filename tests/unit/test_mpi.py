@@ -172,11 +172,53 @@ def test_a_launched_world_of_one_names_pmix_and_comm_self(monkeypatch):
         _mpi.resolve_comm(None)
 
 
+WHEEL = "NETGEN_PYTHON;NG_PYTHON;PARALLEL;NG_MPI_WRAPPER"
+DIRECT = "NETGEN_PYTHON;NG_PYTHON;PARALLEL"
+
+
+def netgen_built(monkeypatch, definitions: str | None) -> None:
+    """Make ``netgen.config`` report ngcore's compile definitions; None: no field."""
+    config = types.ModuleType("netgen.config")
+    if definitions is not None:
+        config.ngcore_compile_definitions = definitions
+    monkeypatch.setitem(sys.modules, "netgen.config", config)
+
+
 @pytest.mark.parametrize("vendor", ["MPICH", "Intel MPI"])
-def test_any_mpi_but_open_mpi_is_refused_above_one_rank(vendor, monkeypatch):
+def test_the_wheels_mpi_wrapper_refuses_any_mpi_but_open_mpi(vendor, monkeypatch):
+    netgen_built(monkeypatch, WHEEL)
     use_mpi(monkeypatch, fake_mpi(vendor))
-    with pytest.raises(gfem.SolverUnavailableError, match=vendor):
+    with pytest.raises(gfem.SolverUnavailableError, match=rf"{vendor}.*wrapper"):
         _mpi.resolve_comm(Stub(2))
+
+
+@pytest.mark.parametrize("vendor", ["MPICH", "Intel MPI", "Open MPI"])
+def test_an_ngsolve_built_against_its_mpi_runs_on_any_vendor(vendor, monkeypatch):
+    netgen_built(monkeypatch, DIRECT)
+    use_mpi(monkeypatch, fake_mpi(vendor))
+    comm = Stub(2)
+    assert _mpi.resolve_comm(comm) is comm
+
+
+def test_open_mpi_passes_through_the_wheels_wrapper(monkeypatch):
+    netgen_built(monkeypatch, WHEEL)
+    use_mpi(monkeypatch, fake_mpi("Open MPI"))
+    comm = Stub(2)
+    assert _mpi.resolve_comm(comm) is comm
+
+
+@pytest.mark.parametrize("definitions", [None, ""], ids=["no field", "empty"])
+def test_an_unknown_ngsolve_build_counts_as_the_wrapper(definitions, monkeypatch):
+    netgen_built(monkeypatch, definitions)
+    use_mpi(monkeypatch, fake_mpi("MPICH"))
+    with pytest.raises(gfem.SolverUnavailableError, match="MPICH"):
+        _mpi.resolve_comm(Stub(2))
+
+
+def test_the_installed_pypi_wheel_reports_its_mpi_wrapper():
+    # The test environments install NGSolve from PyPI, whose ngcore is built
+    # with the run-time MPI wrapper; the check must see it there.
+    assert _mpi.ngsolve_wraps_mpi()
 
 
 def test_no_vendor_refusal_at_size_one(monkeypatch):
