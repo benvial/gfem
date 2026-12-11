@@ -221,12 +221,28 @@ def test_a_port_mode_solve_on_a_mu_law_face_runs(mesh):
     assert np.isfinite(np.asarray(result.gamma)).all()
 
 
-def test_a_traced_input_of_a_port_mode_on_a_mu_law_face_refuses(mesh):
-    """The rule names the region for every input; the concrete refusal comes first."""
+def test_a_traced_input_of_a_port_mode_on_a_mu_law_face_is_differentiable(mesh):
+    """Every input has a rule: the face's law has cotangents."""
+    model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
+    rule = PortModeRule(model, gfem.PortMode("p1", frequency=[12e9]), OPTIONS)
+    for kind in (
+        ("material", "fill", "eps_r"),
+        ("nodes",),
+        ("mu_law", "fill", "mu_inf"),
+    ):
+        assert rule.unsupported_input(kind) is None
+
+
+def test_a_traced_input_of_a_port_mode_beside_a_mu_law_absorbing_edge_refuses(
+    open_mesh,
+):
+    """The edge's admittance has no cotangent yet: the rule names the region."""
     from gfem._adjoint.solve_vjp import _wanted
     from gfem.errors import NonDifferentiableError
 
-    model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
+    model = _model(
+        open_mesh, gfem.Material(eps_r=2.0, mu_r=LAW), gfem.Absorbing("sides")
+    )
     rule = PortModeRule(model, gfem.PortMode("p1", frequency=[12e9]), OPTIONS)
     for kind in (("material", "fill", "eps_r"), ("nodes",)):
         reason = rule.unsupported_input(kind)
