@@ -264,7 +264,7 @@ def test_a_design_off_the_ports_has_the_full_devices_gradient_beside_a_borrowed_
     # constant depends on moves: the split gradient is the full device's to
     # the round-off of the two solves, eager and jitted, and the finite
     # difference agrees to FD_RTOL (bounds printed). Measured split vs full:
-    # 3.7e-15 (S[out,out]), 2.8e-15 (S[out_m,out]), 1.3e-14 (S[p2,p1]);
+    # 3.7e-15 for the entry (out, out), 2.8e-15 for (out_m, out), 1.3e-14 for (p2, p1);
     # |fd - f'| / |f'| 1.8e-8, 3.6e-9, 2.0e-8 at h* of 5e-4 to 8e-4
     # (truncation 1e-11 to 7e-10, round-off 3e-11 to 1.3e-9).
     split_entry, full_entry = GHOST_ENTRIES[name]
