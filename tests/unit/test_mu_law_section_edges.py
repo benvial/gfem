@@ -79,8 +79,8 @@ def test_the_edge_scalar_is_ik0_sqrt_mu_inf_over_re_mu(law):
     assert abs(scalar(K0) - want) <= 1e-14 * abs(want)
     taylor = scalar.taylor(K0)
     assert taylor.shape == (4,)
-    # c0 is the same closed form through the series type: a few ulps;
-    # measured <= 3e-16
+    # c0 is the same closed form through the series type: a few ulps
+    # (3e-16 measured)
     assert abs(taylor[0] - scalar(K0)) <= 1e-15 * abs(scalar(K0))
     # c1..c3 against Richardson on the natural scale |c0| / k0^n (round-off
     # eps / 5e-3^3 = 1e-9 and truncation 4e-9 at worst, 25x under the bound)

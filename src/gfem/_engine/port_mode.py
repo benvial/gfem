@@ -296,7 +296,7 @@ class LawEdgeScalar:
 
 @dataclasses.dataclass(frozen=True)
 class MuLawEdgeScalar:
-    r""":math:`ik_0\sqrt{\mu_\infty/\operatorname{Re}\mu(\omega)}` of the edges beside a mu law.
+    r""":math:`ik_0\sqrt{\mu_\infty/\operatorname{Re}\mu}` of the edges beside a mu law.
 
     The factor that takes an absorbing edge's stored admittance, computed at
     :math:`\mu_\infty`, to that of :math:`\operatorname{Re}\mu(\omega)`
@@ -595,8 +595,17 @@ class PortModeSpace:
             ]
             extra.append(MuLawScalar(law, self.section.scale))
             slopes.append(mu_law_slope(law, self.section.scale))
-        # after every mu-law volume slot: the edges beside a mu law, at their
-        # stored admittance (mu_inf), scaled by the law's own factor
+        self._mu_edge_items(items, extra, slopes)
+        return items, extra, slopes
+
+    def _mu_edge_items(
+        self, items: list[FormItem], extra: list[PencilScalar], slopes: list[Any]
+    ) -> None:
+        """Append one slot per mu law that has absorbing edges beside it.
+
+        After every mu-law volume slot. The edges keep their stored
+        admittance (at mu_inf), which the law's own scalar scales.
+        """
         absorbing_mu = self.section.absorbing_mu_law
         for g, (_, law) in enumerate(self.section.mu_laws):
             if absorbing_mu is None or not (absorbing_mu == g).any():
@@ -610,7 +619,6 @@ class PortModeSpace:
             ]
             extra.append(MuLawEdgeScalar(law, self.section.scale))
             slopes.append(None)  # reads Re mu: not analytic
-        return items, extra, slopes
 
     def _mu_edge_admittance(
         self, g: int

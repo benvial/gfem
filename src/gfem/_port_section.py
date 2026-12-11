@@ -1487,26 +1487,7 @@ def _edges(
             names.append(name)
             m = mu_law_index[k // 3]
             g = law_index[k // 3]
-            if m >= 0 and g >= 0:
-                raise NotImplementedError(
-                    f"WavePort {port.name!r}: the absorbing surface {name!r} "
-                    f"meets region {mu_laws[m][0]!r}, which holds both a "
-                    "permittivity law and a permeability law, along the port's "
-                    "cross-section: the face's admittance, sqrt(eps / mu), then "
-                    "depends on two laws, which the port mode problem does not "
-                    "read. Put a constant layer between the region and the "
-                    "boundary, a perfect conductor wall, or a gfem.PML."
-                )
-            if m >= 0 and "absorbing2" in absorbing_types:
-                raise NotImplementedError(
-                    f"WavePort {port.name!r}: the second-order absorbing surface "
-                    f"{name!r} meets region {mu_laws[m][0]!r}, whose mu_r is a "
-                    "permeability law, along the port's cross-section; a "
-                    "second-order absorbing edge beside a dispersive region is not "
-                    "supported in the port mode problem. Use Absorbing(order=1) "
-                    "there, or put a constant-permeability layer between the "
-                    "region and the boundary."
-                )
+            _check_mu_law_edge(port, name, absorbing_types, mu_laws, m=m, g=g)
             if g >= 0 and law_axes[g] is not None:
                 raise ValueError(
                     f"WavePort {port.name!r}: the absorbing surface {name!r} "
@@ -1548,6 +1529,35 @@ def _edges(
     fill = np.asarray(fills, float) if sheet_fill else None
     impedance = (pairs[2], np.asarray(imp_group, np.int64), tuple(terms), fill)
     return pairs[0], pairs[1], admittance, impedance, absorbing_law, absorbing_mu_law
+
+
+def _check_mu_law_edge(port, name, absorbing_types, mu_laws, *, m, g) -> None:
+    """Refuse an absorbing edge beside the permeability-law triangle ``m``.
+
+    ``g`` is the permittivity-law index of the same triangle (-1 off them).
+    """
+    if m < 0:
+        return
+    if g >= 0:
+        raise NotImplementedError(
+            f"WavePort {port.name!r}: the absorbing surface {name!r} "
+            f"meets region {mu_laws[m][0]!r}, which holds both a "
+            "permittivity law and a permeability law, along the port's "
+            "cross-section: the face's admittance, sqrt(eps / mu), then "
+            "depends on two laws, which the port mode problem does not "
+            "read. Put a constant layer between the region and the "
+            "boundary, a perfect conductor wall, or a gfem.PML."
+        )
+    if "absorbing2" in absorbing_types:
+        raise NotImplementedError(
+            f"WavePort {port.name!r}: the second-order absorbing surface "
+            f"{name!r} meets region {mu_laws[m][0]!r}, whose mu_r is a "
+            "permeability law, along the port's cross-section; a "
+            "second-order absorbing edge beside a dispersive region is not "
+            "supported in the port mode problem. Use Absorbing(order=1) "
+            "there, or put a constant-permeability layer between the "
+            "region and the boundary."
+        )
 
 
 def _absorbing_admittance(port, points, edges, owners, *, surfaces, tensors, isotropic):
