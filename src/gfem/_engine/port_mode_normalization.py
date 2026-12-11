@@ -228,7 +228,7 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
             gamma_bar[i] += -1j * g_bar * (lt @ row.z1)
             lifted = w @ row.z1
             if slopes is not None:
-                # the gauge reads theta(omega): d g / d omega = -i (dl_n + gamma dl_t) z1
+                # the gauge reads theta: dg/domega = -i (dl_n + gamma dl_t) z1
                 dln, dlt = slopes[2], slopes[3]
                 omega_bar[i] += float(
                     (g_bar * (-1j) * (dln @ row.z1 + gam * (dlt @ row.z1))).real

@@ -1371,7 +1371,7 @@ class FullReduction:
     def form_slopes(
         self, omega: complex
     ) -> tuple[Any, Any, np.ndarray, np.ndarray] | None:
-        r"""The :math:`\omega`-derivatives of `forms` (`SectionReduction.form_slopes`)."""
+        r"""The :math:`\omega`-derivatives of `forms` (as `SectionReduction`)."""
         return _combine_forms(self, omega, 2)
 
     def coords(self, y: np.ndarray, gamma: complex) -> np.ndarray:

@@ -204,7 +204,7 @@ def _pairing(model: Model, spec: _Spec, mode: _Mode, radius: float) -> _Pairing:
         float(section.scale),
         space.free,
         space.space.ndof,
-        lambda omega: space.mu_thetas(omega),
+        space.mu_thetas,
     )
 
 

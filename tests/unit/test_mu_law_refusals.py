@@ -114,11 +114,15 @@ def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
     where = MENTIONS.format(region="g")
     # the section holds the law (it reads 1/mu_inf and the law at a frequency)
     assert [r for r, _ in port_section(model, model.ports[0]).mu_laws] == ["g"]
-    # a solve refuses before it reads the port's permeability as a number
+    # a driven solve refuses before it reads the port's permeability as a number
     with pytest.raises(NotImplementedError, match=r"WavePort 'p'.*" + where):
         _solve_driven(model, excite=["p"])
+    # an eigenmode problem with the wave port refuses the same way
     with pytest.raises(NotImplementedError, match=where):
-        gfem.solve(model, gfem.PortMode("p", frequency=[12e9]), options=OPTIONS)
+        gfem.solve(model, gfem.Eigenmode(target=12e9, n_modes=1), options=OPTIONS)
+    # a port mode reads the law at its own frequency (above the guide's cutoff)
+    result = gfem.solve(model, gfem.PortMode("p", frequency=[20e9]), options=OPTIONS)
+    assert np.isfinite(np.asarray(result.gamma)).all()
 
 
 def test_both_faces_of_a_guide_with_a_mu_law_region_build_a_section(tmp_path):
