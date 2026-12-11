@@ -926,16 +926,6 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             "characteristic_impedance is not available for this traced port mode."
         )
     space = planar(field._real())  # noqa: SLF001
-    if space.section.mu_laws:
-        # the host functionals read the permeability at the mode's frequency
-        # (the current path's magnetic field and the power form): a traced
-        # impedance has no such rule on a law's face yet
-        raise NonDifferentiableError(
-            "characteristic_impedance of a traced port mode (Z_PI, Z_VI) is not "
-            "differentiable in a section with a permeability law (region "
-            f"{space.section.mu_laws[0][0]!r}) in this version. Differentiate "
-            "the mode's Z_PV output instead, which is."
-        )
     vector = jnp.asarray(field._vector)  # noqa: SLF001
     scale = space.section.scale
     omega = 2 * jnp.pi * jnp.asarray(mode.frequency, float)
@@ -952,6 +942,17 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             space, rule, lambda c, loc: (space.evaluate(c, loc),), (rule[1],)
         )
         volts = vector @ jnp.asarray(row)
+    # permeability laws: nu_tt is its stored piece plus theta_g(omega) times the
+    # region piece of each law g, read at the mode's own (fixed) frequencies on
+    # the host; the current is linear in nu_tt, the power conjugates it
+    laws = bool(space.section.mu_laws)
+    if laws:
+        omega_host = 2 * np.pi * np.atleast_1d(np.asarray(mode.frequency, float))
+        thetas = np.array([space.mu_thetas(w) for w in omega_host]).reshape(
+            len(omega_host), -1
+        )
+        ones = np.ones((len(omega_host), 1))
+        weights = np.concatenate([ones, thetas], axis=1)
     if "current_path" in paths:
         rule = path_rule(
             space.section,
@@ -960,31 +961,63 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             "current_path",
             "characteristic_impedance",
         )
-        ln, lt = path_rows(
-            space, rule, space.magnetic_parts, (rule[1][:, :2], rule[1][:, :2])
-        )
-        amps = (
-            1j
-            / (omega * const.mu_0 * scale)
-            * (vector @ jnp.asarray(ln) + gamma * scale * (vector @ jnp.asarray(lt)))
-        )
+        if not laws:
+            ln, lt = path_rows(
+                space, rule, space.magnetic_parts, (rule[1][:, :2], rule[1][:, :2])
+            )
+            amps = (
+                1j
+                / (omega * const.mu_0 * scale)
+                * (
+                    vector @ jnp.asarray(ln)
+                    + gamma * scale * (vector @ jnp.asarray(lt))
+                )
+            )
+        else:
+            n_piece = weights.shape[1]
+            rows = path_rows(
+                space,
+                rule,
+                lambda c, loc: [
+                    part for pair in space.magnetic_part_pieces(c, loc) for part in pair
+                ],
+                (rule[1][:, :2],) * (2 * n_piece),
+            )
+            w = jnp.asarray(weights)
+            total = 0.0
+            for k in range(n_piece):
+                ln, lt = rows[2 * k], rows[2 * k + 1]
+                total = total + w[:, k] * (
+                    vector @ jnp.asarray(ln)
+                    + gamma * scale * (vector @ jnp.asarray(lt))
+                )
+            amps = 1j / (omega * const.mu_0 * scale) * total
     if volts is not None and amps is not None:
         return impedance(jnp, volts, amps, None)
     # the power form lives on the free DOFs: P = 1/2 s i / (omega mu_0) *
     # (z G z^* + gamma^* s z T z^*), as `PortModeSpace.power`
-    g_form, t_form = space.power_forms
     z = vector[:, jnp.asarray(space.free)]
 
     def bilinear(form: Any) -> jax.Array:
         matrix = jsparse.BCOO.from_scipy_sparse(form.tocsr())
         return jnp.einsum("fi,fi->f", z, (matrix @ z.conj().T).T)
 
+    if not laws:
+        g_form, t_form = space.power_forms
+        g_part, t_part = bilinear(g_form), bilinear(t_form)
+    else:
+        # the form conjugates nu_tt: piece g takes conj(theta_g)
+        w = jnp.asarray(np.conj(weights))
+        g_part = t_part = 0.0
+        for k, (g_form, t_form) in enumerate(space.power_pieces):
+            g_part = g_part + w[:, k] * bilinear(g_form)
+            t_part = t_part + w[:, k] * bilinear(t_form)
     power = (
         0.5
         * scale
         * 1j
         / (omega * const.mu_0)
-        * (bilinear(g_form) + jnp.conj(gamma * scale) * bilinear(t_form))
+        * (g_part + jnp.conj(gamma * scale) * t_part)
     )
     return impedance(jnp, volts, amps, power)
 

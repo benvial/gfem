@@ -98,6 +98,7 @@ from gfem._linalg.superlu import (
     backward_error,
 )
 from gfem._line_section import LineSection, line_elements, line_section
+from gfem._materials import PermeabilityLaw
 from gfem._port_section import (
     PLANE_RTOL,
     PortSection,
@@ -884,9 +885,15 @@ class PortModeRule:
             what
             for what, value in (
                 ("node coordinates", model.mesh.nodes),
-                (
-                    "mu_r",
-                    [getattr(model.materials[r], "mu_r", None) for r in sorted(read)],
+                *(
+                    (
+                        f"permeability law of region {r!r}"
+                        if isinstance(mu, PermeabilityLaw)
+                        else "mu_r",
+                        mu,
+                    )
+                    for r in sorted(read)
+                    for mu in (getattr(model.materials[r], "mu_r", None),)
                 ),
                 ("bend", None if bend is None else (bend.radius, bend.at)),
                 ("PML", model.pml),

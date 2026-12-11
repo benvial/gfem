@@ -305,23 +305,6 @@ def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(halves):
         jax.grad(objective)(3.0)
 
 
-@pytest.mark.parametrize(
-    "paths",
-    [{"current_path": CURRENT}, {"voltage_path": VOLTAGE, "current_path": CURRENT}],
-    ids=["Z_PI", "Z_VI"],
-)
-def test_a_traced_path_impedance_on_a_mu_law_section_is_refused(halves, paths):
-    import jax
-
-    def objective(eps):
-        model = halves_model(halves, eps, side=gfem.PEC("sides"))
-        result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
-        return jax.numpy.abs(gfem.characteristic_impedance(result, **paths)).sum()
-
-    with pytest.raises(gfem.NonDifferentiableError, match=r"'fill'.*Z_PV"):
-        jax.grad(objective)(3.0)
-
-
 def test_explicit_pairs_are_grouped_by_frequency_only_with_a_mu_law(
     halves, monkeypatch
 ):
