@@ -831,7 +831,13 @@ class _FarFieldKernel(RoleKernel):
                 out["coefficients"][: len(g)] += g
             if nodes:
                 grad += float(ct_p) * pf.node_pullback(
-                    flux, model, self.where, local, omega, comm=self.comm
+                    flux,
+                    model,
+                    local,
+                    omega,
+                    elements=self.where.layer,
+                    faces=self.where.faces,
+                    comm=self.comm,
                 )
         if nodes:
             out[nodes[0]] = grad.reshape(np.shape(values[nodes[0]]))

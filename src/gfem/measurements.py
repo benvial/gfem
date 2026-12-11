@@ -1038,8 +1038,10 @@ def power_flow(
     per metre along z, the fraction of the 1 W/m fed at the excited port.
     The surface is read on the triangles that share a vertex with the
     side, and the identity is the same residual one (the Hz power is the Ez
-    one under duality, with :math:`\varepsilon_0` for :math:`\mu_0`). The
-    node coordinates are not differentiable on 2D.
+    one under duality, with :math:`\varepsilon_0` for :math:`\mu_0`). On 2D
+    the power is differentiable in the node coordinates and, through the
+    solve and the lossy regions of its element layer, in their loss tangent,
+    conductivity and permittivity (a permittivity law's parameters are not).
 
     With a perfectly matched layer (`gfem.PML`), ``side`` set to the layer
     regions gives the power they absorb, with the stretch the field was
@@ -1636,6 +1638,9 @@ def dissipated_power(
     field carries the gradient through the sweep's full solves, exact at the
     solved frequencies; the field's frequency and the node coordinates
     raise.
+    On a 2D model the node coordinates are differentiable, as are the loss
+    tangent, conductivity and permittivity of a lossy region, not a
+    permittivity law's parameters.
 
     With symmetry planes (`gfem.SymmetryPlane`) the value is the full
     device's: the meshed part's value times :math:`2^n` for :math:`n` planes,
