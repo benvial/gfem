@@ -253,8 +253,10 @@ class ShapeForm:
             if item.region == "dx":
                 # a bent or layered law's susceptibility carries the metric as
                 # eps does
-                stretched = item.input[0] in ("eps", "sigma", "nu") or (
-                    item.input[0] == "law" and "law_tt" in self.space._coef  # noqa: SLF001
+                stretched = (
+                    item.input[0] in ("eps", "sigma", "nu")
+                    or (item.input[0] == "law" and "law_tt" in self.space._coef)  # noqa: SLF001
+                    or (item.input[0] == "mu_law" and "mu_law_tt" in self.space._coef)  # noqa: SLF001
                 )
                 self.add_value(
                     item.coefficient,
@@ -293,7 +295,12 @@ class ShapeForm:
         nedelec = pair.form.startswith("coupling")
         left = self.fields(pair.left, nedelec=nedelec)
         rt, rn = self.fields(pair.right)
-        nu = space._coef["nu_tt"]  # noqa: SLF001
+        # each permeability law read at the frequency the pair's form read it
+        nu = (
+            space._coef["nu_tt"]  # noqa: SLF001
+            if pair.omega is None
+            else space.nu_tt_at(pair.omega)
+        )
         if pair.form.startswith("power"):
             phys = space._coef["physical"]  # noqa: SLF001
             coef = phys * ngs.Conj(nu)

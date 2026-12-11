@@ -45,7 +45,7 @@ import scipy.constants
 from gfem._boundaries import sheet_of, surfaces_of
 from gfem._engine import quadrature
 from gfem._engine.anisotropy import CROSS_N
-from gfem._engine.dispersion import d_eps
+from gfem._engine.dispersion import d_eps, d_mu, mu_at
 from gfem._engine.port_mode import (
     PortModeSpace,
     _section_congruence,
@@ -439,13 +439,13 @@ class BendDerivative:
         }
         for item in space.form_items:
             # a law's susceptibility carries the bend's metric as eps does
-            if item.input[0] not in ("eps", "sigma", "nu", "law"):
+            if item.input[0] not in ("eps", "sigma", "nu", "law", "mu_law"):
                 continue
             moved = dataclasses.replace(item, coefficient=item.coefficient.Diff(u))
             forms[item.side][item.slot].append(space._integrand(moved))  # noqa: SLF001
         self.a = tuple(space._matrix(f) for f in forms["A"])  # noqa: SLF001
         self.b = tuple(space._matrix(f) for f in forms["B"])  # noqa: SLF001
-        self._pairs: dict[str, Any] = {}
+        self._pairs: dict[tuple, Any] = {}
 
     def pencil(
         self, theta: Sequence[complex], lam: complex, q: np.ndarray, x: np.ndarray
@@ -464,18 +464,21 @@ class BendDerivative:
         if pair.form not in ("power_g", "power_t", "gauge_n", "gauge_t"):
             msg = f"The form {pair.form!r} has no derivative by the bend radius."
             raise ValueError(msg)
-        if pair.form not in self._pairs:
-            self._pairs[pair.form] = self._form(pair.form)
-        form = self._pairs[pair.form]
+        if (pair.form, pair.omega) not in self._pairs:
+            self._pairs[pair.form, pair.omega] = self._form(pair.form, pair.omega)
+        form = self._pairs[pair.form, pair.omega]
         if pair.left is None:
             return complex(pair.weight * (form @ pair.right))
         return complex(pair.weight * (pair.left @ (form @ pair.right)))
 
-    def _form(self, name: str) -> Any:
-        r"""The matrix (power) or vector (gauge) of a form, :math:`\partial_u`."""
+    def _form(self, name: str, omega: complex | None = None) -> Any:
+        r"""The matrix (power) or vector (gauge) of a form, :math:`\partial_u`.
+
+        With ``omega`` (rad/s) the form reads each permeability law there.
+        """
         space = self.space
         (et, en), (vt, vn) = space.space.TnT()
-        nu = space._coef["nu_tt"]  # noqa: SLF001
+        nu = space._coef["nu_tt"] if omega is None else space.nu_tt_at(omega)  # noqa: SLF001
         dnu = nu.Diff(self._u)
         dx = space._dx()  # noqa: SLF001
         if name.startswith("power"):
@@ -682,6 +685,43 @@ def law_cotangents(
     return out
 
 
+def mu_law_cotangents(
+    section: PortSection, cot: SectionCotangents, omega: float
+) -> dict[tuple, float]:
+    r"""The gradient by each permeability-law parameter of the section.
+
+    By input kind ``("mu_law", region, "mu_inf")`` and ``("mu_law", region,
+    term_index, name)``. On the rows of a law the per-triangle
+    :math:`\nu` cotangents are those of the effective
+    :math:`\nu = 1/\mu(\omega)` at the frequency of the pairs that produced
+    them (the stored :math:`1/\mu_\infty` and the pencil's law piece add to it),
+    so every parameter, :math:`\mu_\infty` included, moves it by
+    :math:`-\partial_p\mu/\mu^2`:
+
+    .. math::
+
+        \frac{\partial L}{\partial p} = \operatorname{Re}\sum_{t}
+        \Big(\bar c_{nn,t} + \operatorname{tr}\bar c_{tt,t}\Big)
+        \Big(-\frac{\partial_p\mu}{\mu^2}\Big).
+
+    ``omega`` is the angular frequency (rad/s) of the pairs: rows at several
+    frequencies are mapped one frequency at a time. The pencil's
+    ``("mu_law", g)`` slot cotangent is not read (it is the same sum).
+    """
+    out: dict[tuple, float] = {}
+    for g, (region, law) in enumerate(section.mu_laws):
+        rows = section.mu_law_rows(g)
+        bar = (
+            cot.nu_nn[rows].sum()
+            + cot.nu_tt[rows][:, 0, 0].sum()
+            + cot.nu_tt[rows][:, 1, 1].sum()
+        )
+        mu = mu_at(law, omega)
+        for key, value in d_mu(law, omega).items():
+            out[("mu_law", region, *key)] = float(np.real(bar * (-value / mu**2)))
+    return out
+
+
 def _chi_real(law: Any, omega: float) -> float:
     from gfem._engine.dispersion import susceptibility
 
@@ -736,6 +776,11 @@ def owned(cot: SectionCotangents, section: PortSection) -> SectionCotangents:
     solve, and a constant owner takes none.
     """
     out = dataclasses.replace(cot)
+    if section.mu_laws:
+        # a law's region has no mu_r leaf: its nu goes through `mu_law_cotangents`
+        rows = np.asarray(section.mu_law_index) >= 0
+        out.nu_tt = np.where(rows[:, None, None], 0.0, out.nu_tt)
+        out.nu_nn = np.where(rows, 0.0, out.nu_nn)
     index = section.law_index
     if index is not None and len(section.laws):
         # number entries of a tuple of laws are static aux data, not pytree

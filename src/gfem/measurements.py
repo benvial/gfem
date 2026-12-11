@@ -926,6 +926,16 @@ def _traced_impedance(mode: Any, field: Any, paths: dict[str, np.ndarray]) -> ja
             "characteristic_impedance is not available for this traced port mode."
         )
     space = planar(field._real())  # noqa: SLF001
+    if space.section.mu_laws:
+        # the host functionals read the permeability at the mode's frequency
+        # (the current path's magnetic field and the power form): a traced
+        # impedance has no such rule on a law's face yet
+        raise NonDifferentiableError(
+            "characteristic_impedance of a traced port mode (Z_PI, Z_VI) is not "
+            "differentiable in a section with a permeability law (region "
+            f"{space.section.mu_laws[0][0]!r}) in this version. Differentiate "
+            "the mode's Z_PV output instead, which is."
+        )
     vector = jnp.asarray(field._vector)  # noqa: SLF001
     scale = space.section.scale
     omega = 2 * jnp.pi * jnp.asarray(mode.frequency, float)
