@@ -29,6 +29,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import scipy.constants
 import scipy.sparse as sp
 import wave_port_cases as wp
 
@@ -423,3 +424,155 @@ def test_a_traced_input_at_a_mu_law_port_face_refuses_naming_the_region(
         # the port faces hold no law: the guard leaves these inputs alone
         # (the law's own parameters are served by the volume piece)
         assert np.isfinite(float(jax.grad(objective)(x0)))
+
+
+# --- the eigenmode pieces of a wave port surface -------------------------------
+#
+# `PortTerm.robin_pieces` read the port mode at a complex frequency:
+# theta_0 = gamma_0(k), theta_g = gamma_0(k) nu_shift_g(omega), with
+# k = omega s / c. At a band frequency they are the driven Tabulated values
+# (the term is the sweep's tabulated mode there up to the reduced pair's
+# round-trip of k); between, the slopes are checked by fourth-order differences
+# of the pieces themselves.
+
+
+def eigen_term(mesh, material, target=16e9):
+    from gfem._engine.port_term import port_terms
+
+    model = guide(mesh, material)
+    op = driven.driven_operator(model, 2)
+    term, _ = port_terms(
+        model, op.built, op.space, order=2, target=target, tolerance=1e-10
+    )
+    return model, op, term
+
+
+def five_point(fn, x, h):
+    """The fourth-order central difference of ``fn`` at ``x``, step ``h``."""
+    f = [fn(x + s * h) for s in (-2, -1, 1, 2)]
+    return (f[0] - 8 * f[1] + 8 * f[2] - f[3]) / (12 * h)
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_eigen_pieces_have_the_driven_theta_at_each_band_frequency(mesh, name):
+    model, op, term = eigen_term(mesh, gfem.Material(eps_r=EPS, mu_r=LAWS[name]))
+    pieces = term.robin_pieces(model, op.built, 2)
+    omegas = 2 * np.pi * term.band
+    driven_pieces = terms.wave_port_pieces(
+        model,
+        op.built,
+        2,
+        port="p1",
+        surface="port1",
+        gamma0=term.sweeps[0].gamma * term.modes.section.scale,
+        omegas=omegas,
+    )
+    assert [p.name for p in pieces] == [p.name for p in driven_pieces]
+    assert [p.name for p in pieces] == ["waveport p1", "waveport p1 mu fill"]
+    worst = 0.0
+    for piece, ref in zip(pieces, driven_pieces, strict=True):
+        assert piece.frequency_class == "nonpolynomial"
+        assert piece.kind == "port"
+        for w in omegas:
+            want = ref.theta(w)
+            worst = max(worst, abs(piece.theta(w) - want) / abs(want))
+    # measured (lorentz, lossless, debye): 3.0e-16, 3.5e-16, 1.0e-15; the
+    # band frequency's k = omega s / c may differ from the sweep's by an ulp,
+    # and a ulp-moved pair is the same tabulated mode to a few ulp
+    assert worst <= 1e-14, worst
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_eigen_pieces_d_theta_matches_a_fourth_order_difference(mesh, name):
+    model, op, term = eigen_term(mesh, gfem.Material(eps_r=EPS, mu_r=LAWS[name]))
+    pieces = term.robin_pieces(model, op.built, 2)
+    omega = 2 * np.pi * 16.3e9 * (1 + 0.02j)
+    # a fourth-order difference: truncation about (h/omega)^4 times the ratio
+    # of the fifth derivative to the first on the scale omega, round-off
+    # delta |f| / h with delta the reduced model's few-1e-14 error. Measured
+    # (piece 0 / the law's) at h = 1e-3 omega: 6.0e-12 / 6.6e-12 (lorentz),
+    # 2.5e-12 / 3.8e-12 (lossless), 4.1e-11 / 5.7e-11 (debye); at 2e-3: 9.6e-11
+    # / 1.1e-10, 4.0e-11 / 6.3e-11, 6.5e-10 / 9.1e-10 (16x: truncation-dominated);
+    # bound 1e-6
+    errors = []
+    for h_rel in (1e-3, 2e-3):
+        h = h_rel * abs(omega)
+        for piece in pieces:
+            version = term.version
+            slope = five_point(piece.theta, omega, h)
+            assert term.version == version
+            errors.append(abs(piece.d_theta(omega) - slope) / abs(slope))
+    assert max(errors) <= 1e-6, errors
+
+
+@pytest.mark.parametrize("name", sorted(LAWS))
+def test_the_correction_slope_matches_a_fourth_order_difference(mesh, name):
+    _, _, term = eigen_term(mesh, gfem.Material(eps_r=EPS, mu_r=LAWS[name]))
+    scale = term.modes.section.scale
+    k = 2 * math.pi * 16.3e9 * (1 + 0.02j) * scale / scipy.constants.c
+    value = term.at(k)
+    errors = []
+    for h_rel in (1e-3, 2e-3):
+        h = h_rel * abs(k)
+        steps = {s: term.at(k + s * h) for s in (-2, -1, 1, 2)}
+        assert all(v.version == value.version for v in steps.values())
+        d_c = (steps[-2].c - 8 * steps[-1].c + 8 * steps[1].c - steps[2].c) / (12 * h)
+        errors.append(
+            np.linalg.norm(value.d_c - d_c)
+            / max(np.linalg.norm(d_c), np.linalg.norm(value.c))
+        )
+    # measured at steps 1e-3 and 2e-3 of |k|: 1e-11 and 2e-10 (lorentz), 9e-12
+    # and 1.5e-10 (lossless), 4e-11 and 6e-10 (debye); truncation-dominated
+    assert max(errors) <= 1e-6, errors
+    # C is complex symmetric: W = U C U^T
+    assert np.linalg.norm(value.c - value.c.T) <= 1e-12 * np.linalg.norm(value.c)
+
+
+def test_without_laws_the_eigen_piece_is_main_s_one_piece(mesh):
+    model, op, term = eigen_term(mesh, gfem.Material(eps_r=EPS, mu_r=1.7))
+    (piece,) = term.robin_pieces(model, op.built, 2)
+    assert piece.name == "waveport p1"
+    assert piece.frequency_class == "nonpolynomial"
+    omega = 2 * np.pi * 16.3e9 * (1 + 0.02j)
+    per_omega = term.modes.section.scale / scipy.constants.c
+    value = term.at(omega * per_omega)
+    # the same operations as the one piece of main: gamma_0 and its slope
+    assert piece.theta(omega) == value.gamma0
+    assert piece.d_theta(omega) == value.d_gamma0 * per_omega
+    assert term.piece_thetas(omega * per_omega, [piece]) == [value.gamma0]
+
+
+def test_an_absorbing_edge_beside_a_mu_law_refuses_at_a_complex_wavenumber(tmp_path):
+    from gfem._engine.port_term import port_terms
+
+    a, b = anisotropy.WR28
+    length = 2.0
+    tol = 1e-9 * a
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - length) < tol:
+            return "port2"
+        if abs(c[0]) < tol or abs(c[0] - a) < tol:
+            return "sides"
+        return "walls"
+
+    import structured_meshes as sm
+
+    edges = (np.linspace(0, a, 9), np.linspace(0, b, 5), np.linspace(0, length, 3))
+    mesh = sm.structured(edges, lambda _: "fill", surface)
+    path = sm.write_msh22(tmp_path / "open.msh", mesh)
+    model = gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="mm"),
+        materials={"fill": gfem.Material(eps_r=EPS, mu_r=LOSSLESS)},
+        boundaries=[gfem.PEC("walls"), gfem.Absorbing("sides", order=1)],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+    op = driven.driven_operator(model, 2)
+    (term1, _) = port_terms(
+        model, op.built, op.space, order=2, target=16e9, tolerance=1e-6
+    )
+    k = 2 * math.pi * 16e9 / scipy.constants.c * 1e-3 * (1 + 0.05j)
+    with pytest.raises(NotImplementedError, match=r"'p1'.*absorbing edge beside a dis"):
+        term1.at(k)

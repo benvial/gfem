@@ -127,13 +127,14 @@ class EigenPort:
         term: Its Robin scalar and modal correction at complex wavenumbers
             (a wave port surface's), or its order operator (a Floquet
             surface's, `FloquetTerm`).
-        piece: Its Robin term, a nonpolynomial driven piece of ``kind``
-            ``"port"`` (`PortTerm.robin_piece`), or a Floquet surface's
-            (linear in ``k``: it lands in the damping).
+        pieces: Its Robin term's pieces, nonpolynomial driven pieces of
+            ``kind`` ``"port"`` (`PortTerm.robin_pieces`: one, and one more per
+            permeability law on the face), or a Floquet surface's one (linear
+            in ``k``: it lands in the damping).
     """
 
     term: PortTerm | FloquetTerm
-    piece: terms.Piece
+    pieces: tuple[terms.Piece, ...]
 
     def seed_order(self, sigma: complex) -> Literal[0, 1]:
         r"""How the seed freezes this surface's terms at ``sigma``.
@@ -331,9 +332,9 @@ class FloquetTerm:
         """``(n,)`` the power each declared port's column carries out, W."""
         return self.column_powers(k, x, pair)[list(self.columns)]
 
-    def robin_piece(self, model: Model, built: Any, order: int) -> terms.Piece:  # noqa: ARG002
+    def robin_pieces(self, model: Model, built: Any, order: int) -> list[terms.Piece]:  # noqa: ARG002
         """The face's Robin term (`gfem._engine.floquet_ports.floquet_piece`)."""
-        return floquet_piece(built, order, self.table)
+        return [floquet_piece(built, order, self.table)]
 
 
 def floquet_eigen_ports(
@@ -364,7 +365,7 @@ def floquet_eigen_ports(
     out = []
     for coupling, orders in zip(couplings, table.values(), strict=True):
         term = FloquetTerm(coupling, orders, op.built.scale)
-        out.append(EigenPort(term, coupling.piece))
+        out.append(EigenPort(term, (coupling.piece,)))
     return tuple(out)
 
 
@@ -396,7 +397,8 @@ def eigen_ports(
         stretch=stretch,
     )
     return tuple(
-        EigenPort(term, term.robin_piece(model, op.built, op.order)) for term in found
+        EigenPort(term, tuple(term.robin_pieces(model, op.built, op.order)))
+        for term in found
     )
 
 
@@ -424,9 +426,9 @@ def eigen_operator(
     (`gfem._engine.fields.one_process_dofs`).
     """
     space, scale = op.space, op.built.scale
-    robin = [p.piece for p in ports]
+    robin = [piece for p in ports for piece in p.pieces]
     pieces = [*op.pieces, *robin]
-    seed_orders = {p.piece.name: p.seed_order(sigma) for p in ports}
+    seed_orders = {piece.name: p.seed_order(sigma) for p in ports for piece in p.pieces}
     classes = split(pieces, scale, sigma)
     powers = classes.powers
     # the constant θ of polynomial law pieces (lossless Drude), out of the
@@ -501,10 +503,10 @@ def eigen_operator(
         ),
         low_rank=tuple(
             LowRank(
-                p.piece.name,
+                p.pieces[0].name,
                 p.term,
                 free,
-                seed_order=seed_orders[p.piece.name],
+                seed_order=seed_orders[p.pieces[0].name],
             )
             for p in ports
         ),

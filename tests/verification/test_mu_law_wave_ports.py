@@ -19,12 +19,16 @@ to :math:`\mu(f)` at each checked frequency.
 """
 
 import math
+import warnings
 
 import anisotropy
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import scipy.constants
 import structured_meshes as sm
+import wave_port_cases as wp
 
 import gfem
 from gfem._engine.dispersion import mu_at
@@ -224,3 +228,121 @@ def test_the_adaptive_sweep_matches_the_direct_sweep(mesh, name):
     # entry; measured (lossless, lowloss): 3.3e-14, 5.9e-14 (the basis spans
     # this narrow band, as in the 3D volume-law twin's 5e-14)
     assert np.abs(adaptive - direct).max() < 1e-3 * np.abs(direct).max()
+
+
+# --- eigenmode wave ports on a face holding the law ------------------------------
+#
+# A resonator between two wave ports, the law in the two end layers (so both
+# faces hold it) and a high-permittivity window between. The eigen operator
+# reads the law at the complex eigenfrequency omega*: the Robin term's
+# gamma_0(omega) theta_g(omega) pieces and the modal correction's law blocks.
+# At the root omega* the problem is that of the same model with
+# MaterialField(mu_r=mu(omega*)) held constant, so its root is omega* again.
+#
+# The law is damped enough (damping 5 GHz against 2 Im omega* of the Q 5
+# mode, 2.2 GHz) that mu(omega*) has Im <= 0: a constant material that
+# MaterialField accepts as passive. A weaker damping makes the frozen number
+# a gain at the decaying root, and no public constant material holds it.
+
+E_EPS = 1.5
+E_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.2,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=30e9, damping=5e9)],
+)
+E_OPTIONS = gfem.SolverOptions(
+    order=2,
+    linear_solver="direct",
+    port_mode_tolerance=1e-10,
+    eigen_tolerance=1e-12,
+)
+E_TARGET = 10e9
+
+
+def _stack(material):
+    return (("a", material, 5.0), ("win", 10.0, 3.0), ("b", material, 5.0))
+
+
+def _eigen_model(mesh, material):
+    materials = {"a": material, "b": material, "win": gfem.Material(eps_r=10.0)}
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=[gfem.PEC("walls")],
+        ports=list(wp.TWO_PORTS),
+    )
+
+
+@pytest.fixture(scope="module")
+def eigen_mesh(tmp_path_factory):
+    path = tmp_path_factory.mktemp("eigen") / "stack.msh"
+    material = gfem.Material(eps_r=E_EPS, mu_r=E_LAW)
+    return wp.ported_guide(path, _stack(material), left_port=True, nx=8)
+
+
+@pytest.fixture(scope="module")
+def eigen_roots(eigen_mesh):
+    model = _eigen_model(eigen_mesh, gfem.Material(eps_r=E_EPS, mu_r=E_LAW))
+    problem = gfem.Eigenmode(target=E_TARGET, n_modes=3)
+    with warnings.catch_warnings():
+        # two of the three roots are modes trapped between the ports: the
+        # unrequested-mode warning is about their Q, not the root
+        warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
+        result = gfem.solve(model, problem, options=E_OPTIONS)
+    return np.asarray(result.omega)
+
+
+@pytest.mark.parametrize("j", [0, 2])
+def test_the_eigen_root_is_the_frozen_models_root_at_its_own_mu(
+    eigen_mesh, eigen_roots, j
+):
+    omega = complex(eigen_roots[j])
+    mu = complex(mu_at(E_LAW, omega))
+    # the law moves the root: mu(omega*) is far from mu_inf, so a model with
+    # the law at mu_inf (or at a real frequency's value) has another root
+    assert abs(mu - E_LAW.mu_inf) > 0.1 * E_LAW.mu_inf
+    model = _eigen_model(eigen_mesh, gfem.MaterialField(eps_r=E_EPS, mu_r=mu))
+    problem = gfem.Eigenmode(target=E_TARGET, n_modes=3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
+        frozen = np.asarray(gfem.solve(model, problem, options=E_OPTIONS).omega)
+    found = frozen[int(np.argmin(np.abs(frozen - omega)))]
+    error = abs(found - omega) / abs(omega)
+    # measured 8.5e-16 (mode 2, Q 4.7), 5.2e-16 (mode 0, Q 120); the two
+    # problems agree at omega* up to the eigen tolerance 1e-12 and the port
+    # mode tolerance 1e-10 acting on the same reduced model, so 1e-8 leaves
+    # four orders over round-off
+    assert error <= 1e-8, error
+
+
+def _eigen_objective(mesh, what):
+    """Re omega of a resonator whose law has the traced number ``what``."""
+
+    def objective(x):
+        term = gfem.Lorentz(
+            delta_eps=x if what == "delta_eps" else 0.5,
+            resonance_frequency=30e9,
+            damping=5e9,
+        )
+        law = gfem.PermeabilityLaw(
+            mu_inf=x if what == "mu_inf" else E_LAW.mu_inf, terms=[term]
+        )
+        model = _eigen_model(mesh, gfem.Material(eps_r=E_EPS, mu_r=law))
+        result = gfem.solve(
+            model, gfem.Eigenmode(target=E_TARGET, n_modes=1), options=E_OPTIONS
+        )
+        return jnp.real(result.omega[0])
+
+    return objective
+
+
+@pytest.mark.parametrize("what", ["mu_inf", "delta_eps"])
+def test_an_eigen_gradient_by_the_law_at_a_mu_law_port_face_refuses(eigen_mesh, what):
+    x0 = E_LAW.mu_inf if what == "mu_inf" else 0.5
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
+        with pytest.raises(
+            gfem.PortGeometryError,
+            match=r"differentiate with respect to the permeability law of "
+            r"model\.materials\['a'\]",
+        ):
+            jax.grad(_eigen_objective(eigen_mesh, what))(x0)

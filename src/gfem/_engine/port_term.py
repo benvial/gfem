@@ -43,7 +43,7 @@ from __future__ import annotations
 import cmath
 import dataclasses
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import ngsolve as ngs
 import numpy as np
@@ -52,13 +52,15 @@ import scipy.linalg
 
 from gfem._boundaries import WavePort, lead_port, wave_port_label, wave_port_surfaces
 from gfem._engine import terms
+from gfem._engine.dispersion import d_susceptibility, mu_at, nu_shift
 from gfem._engine.line_mode import mode_space
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_mode import PortModeSpace
 from gfem._engine.wave_ports import face_vectors
 from gfem._linalg.superlu import shift_invert_eigs
+from gfem._materials import PermeabilityLaw
 from gfem._pml import Stretch
-from gfem._port_section import port_section, refuse_mu_laws
+from gfem._port_section import port_section
 from gfem._sweep.port_mode import (
     _AMBIGUOUS,
     PortModeSweep,
@@ -261,7 +263,7 @@ class PortTerm:
     """One wave port surface's Robin term and modal correction at complex k.
 
     Built by `port_terms`. `at` evaluates; `vectors` is :math:`U`, fixed
-    until an enrichment (`version` counts them); `robin_piece` is the Robin
+    until an enrichment (`version` counts them); `robin_pieces` are the Robin
     term as a nonpolynomial driven piece.
 
     Attributes:
@@ -527,7 +529,7 @@ class PortTerm:
             dys.append(dy)
             gammas.append(gamma)
             d_gammas.append(d_lam / (2 * gamma))
-        c, d_c = self._correction(ys, dys, gammas, d_gammas)
+        c, d_c = self._correction(k, ys, dys, gammas, d_gammas)
         return PortTermValue(
             k=k,
             gamma=np.array(gammas),
@@ -541,12 +543,68 @@ class PortTerm:
             d_y=np.stack(dys, axis=1),
         )
 
-    def _correction(self, ys, dys, gammas, d_gammas) -> tuple[np.ndarray, np.ndarray]:
+    def _law_weights(self, k: complex) -> tuple[np.ndarray, np.ndarray]:
+        r"""The weights :math:`\theta_g` and slopes :math:`\theta_g'\,c/s` of the laws.
+
+        :math:`\theta_g(\omega) = 1/\mu_g - 1/\mu_{\infty,g}` at
+        :math:`\omega = k c/s`; the slope per file-unit wavenumber is
+        :math:`\theta_g'(\omega)\,c/s`. Empty without laws.
+        """
+        omega = k * scipy.constants.c / self.modes.section.scale
+        per_k = scipy.constants.c / self.modes.section.scale
+        return self.modes.mu_thetas(omega), self.modes.mu_theta_slopes(omega) * per_k
+
+    def _weighted(
+        self, k: complex, base: np.ndarray, d_base: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        r"""The columns of ``base`` on every block of ``r``, and their :math:`k`-slope.
+
+        Block :math:`g` of a permeability law carries :math:`\theta_g(\omega)`
+        times ``base``, so its slope is :math:`\theta_g\,` ``d_base`` plus
+        :math:`\theta_g'` ``base``. Without laws the one block, unchanged.
+        """
+        if not self.modes.section.mu_laws:
+            return base, d_base
+        theta, d_theta = self._law_weights(k)
+        value = np.concatenate([base, *(t * base for t in theta)])
+        slope = np.concatenate(
+            [
+                d_base,
+                *(t * d_base + dt * base for t, dt in zip(theta, d_theta, strict=True)),
+            ]
+        )
+        return value, slope
+
+    def _phi(self, k: complex, y: np.ndarray, gamma: np.ndarray) -> np.ndarray:
+        r"""``(M, n)`` each port mode's n x H on the columns of ``r`` at ``k``.
+
+        Without a permeability law :math:`(y, y)`; with laws `PortModeSpace.phi`
+        at :math:`\omega = k c/s`, one block per piece.
+        """
+        if not self.modes.section.mu_laws:
+            return np.concatenate([y, y])
+        omega = np.array([k * scipy.constants.c / self.modes.section.scale])
+        coords = np.concatenate([y / gamma, y])
+        return np.stack(
+            [
+                self.modes.phi(coords[None, :, p], gamma[p : p + 1], omega)[0]
+                for p in range(y.shape[1])
+            ],
+            axis=1,
+        )
+
+    def _correction(
+        self, k, ys, dys, gammas, d_gammas
+    ) -> tuple[np.ndarray, np.ndarray]:
         r""":math:`C = P D P^\mathsf{T}` and :math:`C'`, as on the real grid.
 
         The field coordinates are :math:`(y/\gamma, y)`, so a mode's n x H
         on the columns is :math:`(y, y)` and its tangential trace
-        :math:`y/\gamma`.
+        :math:`y/\gamma`. With permeability laws the columns hold one block
+        per piece, block :math:`g` weighted by :math:`\theta_g(\omega)`
+        (`PortModeSpace.phi`, `PortModeSpace.scalar`); the slope adds
+        :math:`\theta_g'\,c/s` times each block to :math:`\theta_g` times the
+        slope of ``y`` and ``t``.
         """
         n, lead = len(ys), self._lead
         g0, dg0 = gammas[lead], d_gammas[lead]
@@ -555,10 +613,17 @@ class PortTerm:
         t = y / g
         dt = (dy * g - y * dg) / g**2
         zero = np.zeros_like(t)
-        p = np.concatenate([np.concatenate([y, y]), np.concatenate([g0 * t, zero])], 1)
-        dp = np.concatenate(
-            [np.concatenate([dy, dy]), np.concatenate([dg0 * t + g0 * dt, zero])], 1
+        omega = k * scipy.constants.c / self.modes.section.scale
+        phi = self._phi(k, y, g)
+        scalar = self.modes.scalar(t, g0, omega)
+        _, d_phi = self._weighted(k, np.concatenate([y, y]), np.concatenate([dy, dy]))
+        _, d_scalar = self._weighted(
+            k,
+            np.concatenate([g0 * t, zero]),
+            np.concatenate([dg0 * t + g0 * dt, zero]),
         )
+        p = np.concatenate([phi, scalar], 1)
+        dp = np.concatenate([d_phi, d_scalar], 1)
         rt, rdt = self._reaction @ t, self._reaction @ dt
         reactions = p.T @ rt
         d_reactions = dp.T @ rt + p.T @ rdt
@@ -616,7 +681,7 @@ class PortTerm:
         r"""Each mode's amplitude (SI) and :math:`\mathrm{Re}\,P_\text{mode}`."""
         # the field coordinates (y / gamma, y): n x H is (y, y) on the columns
         t = y / gamma
-        phi = np.concatenate([y, y])
+        phi = self._phi(k, y, gamma)
         amplitude = np.linalg.solve(phi.T @ (self._reaction @ t), phi.T @ ux)
         scale = self.modes.section.scale
         omega = k * scipy.constants.c / scale
@@ -657,7 +722,7 @@ class PortTerm:
         y, gamma, dy, dg = value.y, value.gamma, value.d_y, value.d_gamma
         ux = pair(self.vectors, x)
         amplitude, power = self._amplitude(k, y, gamma, ux)
-        phi = np.concatenate([y, y])
+        phi = self._phi(k, y, gamma)
         m = phi.T @ (self._reaction @ (y / gamma))
         scale = self.modes.section.scale
         # d a_p / dx: U Phi M^-T e_p, the amplitude in SI
@@ -703,19 +768,24 @@ class PortTerm:
 
     # --- the driven piece -------------------------------------------------------
 
-    def robin_piece(self, model: Model, built: EngineMesh, order: int) -> terms.Piece:
-        r"""The Robin term with :math:`\theta(\omega) = \gamma_0(k)`, nonpolynomial.
+    def robin_pieces(
+        self, model: Model, built: EngineMesh, order: int
+    ) -> list[terms.Piece]:
+        r"""The Robin term's pieces, nonpolynomial, :math:`\gamma_0(k)\theta_g(\omega)`.
 
-        :math:`k = \omega s / c` with :math:`s` the scale; ``d_theta`` is
-        :math:`\gamma_0'(k)\,s/c`. Its ``kind`` stays ``"port"``.
+        Piece 0 has :math:`\theta = \gamma_0(k)` and, per permeability law
+        with a face on the surface, one more has :math:`\theta = \gamma_0(k)
+        \theta_g(\omega)` with :math:`\theta_g = 1/\mu_g - 1/\mu_{\infty,g}`
+        (`terms.wave_port_pieces`). With :math:`k = \omega s/c`, :math:`s` the
+        scale, ``d_theta`` is :math:`\gamma_0'(k)\,(s/c)\,\theta_g +
+        \gamma_0\theta_g'`, with :math:`\theta_0 = 1`. Their ``kind`` stays
+        ``"port"``; the probe is the middle of the band.
         """
         lead = self.ports[self._lead]
         scale = self.modes.section.scale
         per_omega = scale / scipy.constants.c
         omegas = 2 * np.pi * self.band
-        # a section with a permeability law is refused at `port_terms`: the
-        # first piece is the whole term here
-        piece = terms.wave_port_pieces(
+        pieces = terms.wave_port_pieces(
             model,
             built,
             order,
@@ -724,13 +794,57 @@ class PortTerm:
             gamma0=self.sweeps[self._lead].gamma * scale,
             omegas=omegas,
             stretch=self.modes.section.stretch,
-        )[0]
+        )
+        return [
+            self._nonpolynomial(piece, self._law_of(piece), per_omega, omegas)
+            for piece in pieces
+        ]
 
-        def theta(omega: complex) -> complex:
-            return self.at(omega * per_omega).gamma0
+    def _law_of(self, piece: terms.Piece) -> PermeabilityLaw | None:
+        """The permeability law of one of `robin_pieces` (``None`` for piece 0)."""
+        prefix = f"waveport {self.ports[self._lead].name} mu "
+        return dict(self.modes.section.mu_laws).get(piece.name.removeprefix(prefix))
 
-        def d_theta(omega: complex) -> complex:
-            return self.at(omega * per_omega).d_gamma0 * per_omega
+    def piece_thetas(self, k: complex, pieces: Sequence[terms.Piece]) -> list[complex]:
+        r"""``theta`` of each of `robin_pieces` at the complex wavenumber ``k``.
+
+        :math:`\gamma_0(k)` for piece 0 and :math:`\gamma_0(k)\theta_g(\omega)`
+        for a law's, with :math:`\omega = k c/s` and the exact :math:`\gamma_0`
+        of `at` (no round trip through :math:`\omega`).
+        """
+        gamma0 = self.at(k).gamma0
+        omega = k * scipy.constants.c / self.modes.section.scale
+        return [
+            gamma0 if law is None else gamma0 * nu_shift(law, omega)
+            for law in map(self._law_of, pieces)
+        ]
+
+    def _nonpolynomial(
+        self,
+        piece: terms.Piece,
+        law: PermeabilityLaw | None,
+        per_omega: float,
+        omegas: np.ndarray,
+    ) -> terms.Piece:
+        r"""``piece`` with :math:`\theta = \gamma_0(k)\theta_g(\omega)` at complex ω."""
+        if law is None:
+
+            def theta(omega: complex) -> complex:
+                return self.at(omega * per_omega).gamma0
+
+            def d_theta(omega: complex) -> complex:
+                return self.at(omega * per_omega).d_gamma0 * per_omega
+
+        else:
+
+            def theta(omega: complex) -> complex:
+                return self.at(omega * per_omega).gamma0 * nu_shift(law, omega)
+
+            def d_theta(omega: complex) -> complex:
+                value = self.at(omega * per_omega)
+                shift = nu_shift(law, omega)
+                slope = -d_susceptibility(law, omega) / mu_at(law, omega) ** 2
+                return value.d_gamma0 * per_omega * shift + value.gamma0 * slope
 
         return dataclasses.replace(
             piece,
@@ -797,7 +911,6 @@ def port_terms(
     for group in wave_port_surfaces(model.ports).values():
         ports = tuple(group)
         section = port_section(model, lead_port(list(ports)), stretch)
-        refuse_mu_laws(section)
         modes = planar(mode_space(section, order, None))
         label = wave_port_label(list(ports), lone_surface=True)
         band = sweep_band(modes, target, max(p.mode for p in ports), label)

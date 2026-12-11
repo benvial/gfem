@@ -107,11 +107,10 @@ def test_a_2d_line_port_section_refuses(tmp_path):
         _line_section._materials(model, port, cells)
 
 
-def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
+def test_a_wave_port_or_port_mode_on_a_mu_law_face_solves(tmp_path):
     from gfem._port_section import port_section
 
     model = _guide(tmp_path, RING_MATERIAL)
-    where = MENTIONS.format(region="g")
     # the section holds the law (it reads 1/mu_inf and the law at a frequency)
     assert [r for r, _ in port_section(model, model.ports[0]).mu_laws] == ["g"]
     # a driven solve reads the law in the port's Robin term at each frequency:
@@ -120,9 +119,8 @@ def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
     # (20 GHz: mu(12 GHz) is near zero, below the guide's cutoff)
     solved = gfem.solve(model, gfem.Driven([20e9], excite=["p"]), options=OPTIONS)
     assert np.isfinite(np.asarray(solved.s.values)).all()
-    # an eigenmode problem with the wave port refuses the same way
-    with pytest.raises(NotImplementedError, match=where):
-        gfem.solve(model, gfem.Eigenmode(target=12e9, n_modes=1), options=OPTIONS)
+    # an eigenmode problem reads it at the complex eigenfrequency: the root
+    # against the frozen model is tests/verification/test_mu_law_wave_ports.py
     # a port mode reads the law at its own frequency (above the guide's cutoff)
     result = gfem.solve(model, gfem.PortMode("p", frequency=[20e9]), options=OPTIONS)
     assert np.isfinite(np.asarray(result.gamma)).all()

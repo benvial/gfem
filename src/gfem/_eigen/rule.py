@@ -1932,7 +1932,7 @@ class EigenmodeRule:
         if own:
             first = wanted[0]
             ports = tuple(
-                EigenPort(p.term, p.term.robin_piece(model, op.built, op.order))
+                EigenPort(p.term, tuple(p.term.robin_pieces(model, op.built, op.order)))
                 for p in held
             )
             eop = self.operator(
