@@ -21,7 +21,7 @@ Error estimates:
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).
-- **Permeability laws.** `gfem.PermeabilityLaw` as a scalar `Material(mu_r=...)` gives a region a Drude, Lorentz, Debye or Djordjevic-Sarkar permeability in 3D driven and eigenmode solves, with gradients to the law's numbers ({doc}`../recipes/dispersive-permeability`).
+- **Permeability laws.** `gfem.PermeabilityLaw` as a scalar `Material(mu_r=...)` gives a region a Drude, Lorentz, Debye or Djordjevic-Sarkar permeability in 3D driven and eigenmode solves, and at port modes, wave ports (driven and eigenmode) and driven `Absorbing` faces, with gradients to the law's numbers ({doc}`../recipes/dispersive-permeability`).
 
 Heat:
 

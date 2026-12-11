@@ -21,24 +21,57 @@ s = gfem.solve(magnetic, gfem.Driven(frequency=below)).s
 mu = ring.mu_r(below)  # complex, Im mu <= 0, the value each frequency sees
 ```
 
-- **What runs.** 3D {py:obj}`gfem.Driven` solves (lumped ports, sources,
-  incident fields, a perfectly matched layer, both sweeps) and 3D
-  {py:obj}`gfem.Eigenmode` solves (frequency, Q, mode energy with the magnetic
-  dispersion term, participation). `jax.grad` reaches the law's numbers
-  through driven outputs and the eigenfrequency and Q, and the mesh nodes
-  through driven outputs.
+- **What runs.** 3D {py:obj}`gfem.Driven` solves (lumped ports, wave ports,
+  sources, incident fields, a perfectly matched layer, `Absorbing` faces of
+  order 1 and 2, both sweeps), 3D {py:obj}`gfem.Eigenmode` solves (frequency,
+  Q, mode energy with the magnetic dispersion term, participation, wave ports)
+  and {py:obj}`gfem.PortMode` solves ({ref}`below <mu-port-modes>`).
+  `jax.grad` reaches the law's numbers through driven outputs, port modes and
+  the eigenfrequency and Q, and the mesh nodes through driven outputs.
 - **Loss.** Under $e^{+i\omega t}$ a lossy law has $\mathrm{Im}\,\mu_r < 0$.
 - **Where $\mu_r$ is zero.** A frequency where $|\mu_r|$ is at round-off of zero
   raises `ValueError`; above the resonance $\mathrm{Re}\,\mu_r$ changes sign
-  and the medium is evanescent.
-- **What raises, naming the region.** A port mode or wave port with a
-  permeability-law region on its face, a 2D model, a Floquet face, an
-  `Absorbing` face on the region, estimators and refinement, Kerr, the
-  first-order shifts, a Purcell dipole in the region, a background layer, a
-  `MaterialField` or blend, and a permeability law per axis. A permittivity law
-  as `mu_r`, or a permeability law as `eps_r`, raises `TypeError`.
+  and the medium is evanescent. A pole, $\mu_r=0$ or $\mathrm{Re}\,\mu_r\le0$
+  in a port cross-section, or behind an `Absorbing` face, raises `ValueError`
+  too.
+- **What raises, naming the region.** A 2D model, a Floquet face, an
+  eigenmode `Absorbing` face on the region, a second-order port absorbing edge
+  beside the region, a region with both a permittivity and a permeability law
+  beside an absorbing boundary, a split-symmetry wave port on a law section,
+  estimators and refinement, Kerr, the first-order shifts, a Purcell dipole in
+  the region, a background layer, a `MaterialField` or blend, and a
+  permeability law per axis. A permittivity law as `mu_r`, or a permeability
+  law as `eps_r`, raises `TypeError`.
 - An eigenmode's field outputs do not differentiate by a law's numbers
   ({py:obj}`gfem.NonDifferentiableError`); its frequency and Q do.
+
+(mu-port-modes)=
+
+## Port modes and wave ports
+
+A {py:obj}`gfem.PortMode` on a guide whose face holds the law solves the 2D
+cross-section problem with $\mu_r(\omega)$ read at each frequency, so
+$n_\mathrm{eff}(\omega)$ follows the dispersion of the medium. The call is
+the one of {doc}`waveguide-dispersion`, `gfem.PortMode("p1", frequency)`, on
+a model whose `Material` carries the law.
+
+A wave port on such a face runs in a {py:obj}`gfem.Driven` and in a
+{py:obj}`gfem.Eigenmode` solve: the port's boundary term uses the mode at
+each frequency, and the eigenmode solve sees the frequency dependence of the
+term. A driven `Absorbing` face on the region runs at order 1 and 2, and so
+does the order-1 absorbing edge of a port section beside a law.
+
+Gradients follow the same paths as for a permittivity law:
+
+- by the law's parameters, the mesh nodes and the $\varepsilon_r$ of a
+  neighbouring region, through port modes and driven wave ports, including an
+  absorbing edge beside a law;
+- the traced characteristic impedance by the $\varepsilon_r$ of a neighbour on
+  every path, and $Z_{PV}$ by the law's own parameters. Traced $Z_{PI}$ and
+  $Z_{VI}$ by the law's own parameters raise
+  {py:obj}`gfem.NonDifferentiableError`; read the mode's $Z_{PV}$ instead;
+- the eigenfrequency and Q by the law's parameters and by the $\varepsilon_r$
+  at a law port face. Eigen `q_port` gradients on such a section raise.
 
 ## Next
 
