@@ -1276,7 +1276,7 @@ class DrivenRule:
         self.borrowed = _borrowed_design(model)
         #: The parity character of the sector (``+1`` PMC, ``-1`` PEC per split plane).
         self._character = tuple(
-            1 if p.wall == "PMC" else -1
+            -1 if _symmetry.is_pec(p) else 1
             for p, declared in zip(model.symmetry_planes, model._split, strict=False)  # noqa: SLF001
             if _symmetry.is_split(declared)
         )
