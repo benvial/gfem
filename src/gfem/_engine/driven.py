@@ -1270,16 +1270,7 @@ class DrivenRule:
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
         #: What the wave ports' modes read, which the design must stay off.
         self.port_design = PortDesign.of(model)
-        #: What the sector's borrowed Robin leads read (`Model._robin_leads`):
-        #: the port design over the lead ports, whose face the sector holds no
-        #: mode of.
-        self.borrowed = _borrowed_design(model)
-        #: The parity character of the sector (``+1`` PMC, ``-1`` PEC per split plane).
-        self._character = tuple(
-            -1 if _symmetry.is_pec(p) else 1
-            for p, declared in zip(model.symmetry_planes, model._split, strict=False)  # noqa: SLF001
-            if _symmetry.is_split(declared)
-        )
+        self._init_sector(model, sheets=True)
         # The fields live on the mesh as given (traced or not).
         self._mesh = model.mesh
         self._materials = dict(model.materials)
@@ -2642,6 +2633,24 @@ class DrivenRule:
         if kind == ("nodes",):
             return self._periodic_source_unsupported(kind) or self.nodes_unsupported
         return self._periodic_source_unsupported(kind)
+
+    def _init_sector(self, model: Model, *, sheets: bool) -> None:
+        """Set what a split sector's gradient refusals read.
+
+        Shared by the 3D and the 2D rule, so no rule reaches
+        `unsupported_input` without them: a missing ``borrowed`` would read as
+        "no borrowed port coefficient" and give a silently partial gradient.
+        """
+        #: What the sector's borrowed Robin leads read (`Model._robin_leads`):
+        #: the port design over the lead ports, whose face the sector holds no
+        #: mode of.
+        self.borrowed = _borrowed_design(model, sheets=sheets)
+        #: The parity character of the sector (``+1`` PMC, ``-1`` PEC per split plane).
+        self._character = tuple(
+            -1 if _symmetry.is_pec(p) else 1
+            for p, declared in zip(model.symmetry_planes, model._split, strict=False)  # noqa: SLF001
+            if _symmetry.is_split(declared)
+        )
 
     def _borrowed_unsupported(self, kind: tuple) -> str | None:
         r"""Why a borrowed port coefficient cannot follow input ``kind``, or ``None``.
@@ -6285,7 +6294,7 @@ class PortDesign:
         return wave_port_label(self.groups[port])
 
 
-def _borrowed_design(model: Model) -> PortDesign | None:
+def _borrowed_design(model: Model, *, sheets: bool = True) -> PortDesign | None:
     """The `PortDesign` over the lead ports a sector borrows, or ``None``."""
     leads = [lead for _, lead, _ in model._robin_leads]  # noqa: SLF001
     if not leads:
@@ -6294,7 +6303,7 @@ def _borrowed_design(model: Model) -> PortDesign | None:
     shim = object.__new__(type(model))
     shim.__dict__.update(model.__dict__)
     object.__setattr__(shim, "ports", tuple(leads))
-    return PortDesign.of(shim)
+    return PortDesign.of(shim, sheets=sheets)
 
 
 def _sheet_ports(model: Model) -> dict[int, tuple[str, ...]]:

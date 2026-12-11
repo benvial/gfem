@@ -28,6 +28,8 @@ from gfem import _petsc
 #: distributed sums' order, round-off times conditioning, far below it).
 S_GATE = 1e-9
 BOTH_X = gfem.SymmetryPlane("x", "both")
+#: The torque's arm scale, m: the block's half diagonal (as in the serial test).
+ARM = 1e-6 * float(np.hypot(0.4, 0.2))
 
 #: A direct solve above one rank needs the MPI PETSc stack.
 pytestmark = pytest.mark.skipif(not _petsc.has_mpi(), reason="needs the MPI stack")
@@ -123,3 +125,10 @@ def test_the_split_force_on_ranks_is_the_one_process_value(tmp_path):
     error = np.abs(force[:3] - one[:3]).max() / np.abs(one[:3]).max()
     print(f"split optical_force ranks=2 error={error:.3g}")  # noqa: T201
     assert error < S_GATE, f"force off by {error:.3g} relative"
+    # the torque is the shell sum of r x f about the origin, so its rank-to-rank
+    # round-off is the force's times the lever arm: the gate is S_GATE of the
+    # largest force times ARM (the serial test's scale), not of the torque's own
+    # largest entry, which a cancelling sum may leave far below that
+    error = np.abs(force[3:] - one[3:]).max() / (np.abs(one[:3]).max() * ARM)
+    print(f"split optical_torque ranks=2 error={error:.3g}")  # noqa: T201
+    assert error < S_GATE, f"torque off by {error:.3g} of |F| ARM"

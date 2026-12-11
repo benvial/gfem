@@ -218,6 +218,7 @@ class Driven2DRule(DrivenRule):
         self.lumped_loads = ()
         self.modes = {p.name: p.mode for p in model.ports if isinstance(p, WavePort)}
         self.port_design = PortDesign.of(model, sheets=False)
+        self._init_sector(model, sheets=False)
         self.nodes_unsupported = _NO_GRADIENTS
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001

@@ -96,8 +96,13 @@ def test_the_far_field_of_a_split_box_is_the_full_boxs(box):
         a, b = np.asarray(getattr(got, name)), np.asarray(getattr(want, name))
         np.testing.assert_allclose(a, b, rtol=RTOL, atol=RTOL * np.abs(b).max())
     # lossless: the accepted power is the emitted one, so gain is directivity
+    # lossless: the accepted power is the emitted one, so gain is directivity.
+    # They are not the same operations: gain divides by the dipole's emitted
+    # power, directivity by the far-field layer's flux, and the two agree only
+    # to the solve's round-off kappa * eps = 2e-10 (see above), so RTOL, not a
+    # few eps. Measured 9.7e-16 (free) and 0.0 (ground).
     np.testing.assert_allclose(
-        np.asarray(got.gain), np.asarray(got.directivity), rtol=1e-12
+        np.asarray(got.gain), np.asarray(got.directivity), rtol=RTOL
     )
 
 

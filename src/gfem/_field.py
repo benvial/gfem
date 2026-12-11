@@ -754,9 +754,16 @@ class SplitField:
 
         # the first part raises the refusals (traced values, ranks)
         done = tuple(part.recovered() for part in self.parts)
-        squares = [r._squares or (0.0, 0.0) for r in done]  # noqa: SLF001
-        error = sum(e for e, _ in squares)
-        norm = sum(n for _, n in squares)
+        squares = [r._squares for r in done]  # noqa: SLF001
+        if any(q is None for q in squares):
+            # `recover` sets the squares of every recovery: a part without them
+            # would drop out of the indicator, not count as an exact part
+            raise RuntimeError(
+                "a recovered part of a split field has no error squares; "
+                "the part's recovery did not come from gfem._recovery."
+            )
+        error = sum(q[0] for q in squares if q is not None)
+        norm = sum(q[1] for q in squares if q is not None)
         return RecoveredField(
             field=self,
             error_indicator=float(np.sqrt(error / norm)) if norm > 0 else 0.0,

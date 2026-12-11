@@ -10,8 +10,8 @@ Tolerances. A direct sparse solve of condition number $\kappa \lesssim 10^{6}$
 between two operation sequences by $\kappa\epsilon \lesssim 2\times10^{-10}$
 per entry, and a recombined column adds at most $2^m \le 8$ parts of weight at
 most 1: ``RTOL = 1e-8`` leaves a margin of about 6 over that bound and about
-six orders over the measured discrepancies (largest 2.4e-14 over C1 to C5;
-every failure message quotes its own). The
+six orders over the measured discrepancies (largest 2.4e-14 over the field,
+adaptive, 2D and export checks; every failure message quotes its own). The
 absolute floor is ``RTOL`` times the largest reference entry, for the entries
 that are zero by parity. The field readings add the same parts in another
 order than the reference's single coefficient vector, so they take the same
@@ -88,7 +88,7 @@ def _walls(field):
     ]
 
 
-# --- C1: the plate, port and source columns, x and x-and-y planes ------------------
+# --- the plate, port and source columns, x and x-and-y planes ------------------
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +115,7 @@ def plates(tmp_path_factory):
 
 @pytest.mark.parametrize("key", ["half", "quarter"])
 @pytest.mark.parametrize("column", ["p1", "p2", "d"])
-def test_c1_port_and_source_fields_equal_the_full_plates_on_both_halves(
+def test_port_and_source_fields_equal_the_full_plates_on_both_halves(
     plates, key, column
 ):
     result, reference = plates[key], plates["reference"]
@@ -134,7 +134,7 @@ def test_c1_port_and_source_fields_equal_the_full_plates_on_both_halves(
         )
 
 
-def test_c1_the_parts_are_the_sectors_in_order_and_one_part_is_not_the_field(plates):
+def test_the_parts_are_the_sectors_in_order_and_one_part_is_not_the_field(plates):
     half = plates["half"].e_field(F[0], "d")
     # PMC before PEC, x most significant
     assert _walls(half) == [("PMC",), ("PEC",)]
@@ -152,7 +152,7 @@ def test_c1_the_parts_are_the_sectors_in_order_and_one_part_is_not_the_field(pla
     assert _worst(alone, want) > 1e-3
 
 
-def test_c1_a_port_lives_in_the_sectors_that_hold_its_mode(plates):
+def test_a_port_lives_in_the_sectors_that_hold_its_mode(plates):
     # the plate's TEM mode is even in x and odd in y: one sector holds each
     # port, with weight 1
     assert _walls(plates["half"].e_field(F[0], "p1")) == [("PMC",)]
@@ -161,7 +161,7 @@ def test_c1_a_port_lives_in_the_sectors_that_hold_its_mode(plates):
     assert [label for _, label in plates["half"].kept] == ["p1", "p2", "d"] * 2
 
 
-# --- C2: the T splitter, the side port and its image --------------------------------
+# --- the T splitter, the side port and its image --------------------------------
 
 
 @pytest.fixture(scope="module")
@@ -184,7 +184,7 @@ def tee(tmp_path_factory):
     ("column", "renamed"),
     [("p1", "p1"), ("p2", "p2"), ("out", "out"), ("out~x", "out_m")],
 )
-def test_c2_t_splitter_fields_of_the_side_port_and_its_image_equal_the_full_plates(
+def test_t_splitter_fields_of_the_side_port_and_its_image_equal_the_full_plates(
     tee, column, renamed
 ):
     result, reference = tee["result"], tee["reference"]
@@ -214,13 +214,13 @@ def test_c2_t_splitter_fields_of_the_side_port_and_its_image_equal_the_full_plat
     )
 
 
-# --- C3: adaptive sweeps -------------------------------------------------------------
+# --- adaptive sweeps -------------------------------------------------------------
 
 ADAPTIVE = gfem.SolverOptions(order=1, linear_solver="direct")
 GRID = tuple(float(f) for f in np.linspace(1.5e12, 2.0e12, 9))
 
 
-def test_c3_adaptive_split_fields_match_the_uniform_sweep_and_are_reduced(plates):
+def test_adaptive_split_fields_match_the_uniform_sweep_and_are_reduced(plates):
     # Each sector's reduced model reproduces its uniform solve to the adaptive
     # tolerance in the field (a relative l2 error), and a split column adds at
     # most 2^m parts of weight at most 1, so the readings agree within about
@@ -252,7 +252,7 @@ def test_c3_adaptive_split_fields_match_the_uniform_sweep_and_are_reduced(plates
     assert worst > 0.0  # the sweep is not a copy of the uniform one
 
 
-# --- C4: a 2D slab, Ez and Hz, port driven --------------------------------------------
+# --- a 2D slab, Ez and Hz, port driven --------------------------------------------
 
 THICK, CLEAR, LENGTH = 0.4, 0.6, 0.8  # um
 CENTRE = LENGTH / 2 * 1e-6  # m
@@ -301,7 +301,7 @@ def _line_port(name, surface, x):
 
 @pytest.mark.parametrize("polarization", ["Ez", "Hz"])
 @pytest.mark.parametrize("quarter", [False, True], ids=["x", "x-and-y"])
-def test_c4_slab_fields_of_the_port_and_its_image_equal_the_full_slabs(
+def test_slab_fields_of_the_port_and_its_image_equal_the_full_slabs(
     tmp_path, polarization, quarter
 ):
     from scipy.constants import c
@@ -366,7 +366,7 @@ def test_c4_slab_fields_of_the_port_and_its_image_equal_the_full_slabs(
         getattr(result, other)(frequency, "p1")
 
 
-# --- C5: exports ---------------------------------------------------------------
+# --- exports ---------------------------------------------------------------
 
 
 def _cells(sample):
@@ -407,7 +407,7 @@ def _match(split, full, label):
 
 
 @pytest.mark.parametrize("key", ["half", "quarter"])
-def test_c5_unfolded_export_equals_the_full_plates_at_the_shared_points(plates, key):
+def test_unfolded_export_equals_the_full_plates_at_the_shared_points(plates, key):
     field = plates[key].e_field(F[0], "d")
     want = plates["reference"].e_field(F[0], "d")
     mesh = field.to_meshio(unfold=True)
@@ -436,7 +436,7 @@ def test_c5_unfolded_export_equals_the_full_plates_at_the_shared_points(plates, 
 
 
 @pytest.mark.parametrize("key", ["half", "quarter"])
-def test_c5_the_meshed_export_is_the_sum_of_the_parts_samples(plates, key):
+def test_the_meshed_export_is_the_sum_of_the_parts_samples(plates, key):
     field = plates[key].e_field(F[0], "d")
     meshed = field.to_meshio(unfold=False)
     assert "image" not in meshed.cell_data
@@ -458,7 +458,7 @@ def test_c5_the_meshed_export_is_the_sum_of_the_parts_samples(plates, key):
         _same(got[name], aligned[name], f"{key} meshed {name}")
 
 
-def test_c5_the_export_writes_one_file_of_the_unfolded_field(plates, tmp_path):
+def test_the_export_writes_one_file_of_the_unfolded_field(plates, tmp_path):
     import meshio
 
     field = plates["half"].e_field(F[0], "d")
@@ -495,7 +495,7 @@ def _view_same(got, want, label):
 
 @pytest.fixture(scope="module")
 def slab(tmp_path_factory):
-    """The half slab of C4 (Ez, order 2), its x = LENGTH / 2 plane split."""
+    """The half slab of the 2D checks (Ez, order 2), its x = LENGTH / 2 plane split."""
     from scipy.constants import c
 
     folder = tmp_path_factory.mktemp("split_slab")
@@ -688,7 +688,7 @@ def test_recorder_refuses_a_split_field_read_at_points(split_3d):
     split_3d.at(PLATE_POINTS)  # outside a recording it reads
 
 
-# --- C8: the readers of a split result ------------------------------------------------
+# --- the readers of a split result ------------------------------------------------
 #
 # A reading of the device's field that is quadratic in it is the sum of the readings
 # of the parts, and a linear one is the sum too. The reference reads the full mirrored
@@ -734,7 +734,7 @@ SIDES = ("block", lambda c: c[:, 2] < L / 2, lambda c: c[:, 2] > L / 2)
 
 @pytest.mark.parametrize("key", ["half", "quarter"])
 @pytest.mark.parametrize("which", [0, 1])
-def test_c8_readers_of_a_split_plate_equal_the_full_plates(lossy, key, which):
+def test_readers_of_a_split_plate_equal_the_full_plates(lossy, key, which):
     full_model, full = lossy["full"]
     model, result = lossy[key]
     field = result.e_field(F[which], "p1")
@@ -766,10 +766,10 @@ def test_c8_readers_of_a_split_plate_equal_the_full_plates(lossy, key, which):
         )
 
 
-def test_c8_a_split_plates_power_flow_reads_more_than_one_part(lossy):
+def test_a_split_plates_power_flow_reads_more_than_one_part(lossy):
     model, result = lossy["half"]
     field = result.e_field(F[0], "p1")
-    # the plate's TEM mode lives in the even sector alone (C1): the odd part is
+    # the plate's TEM mode lives in the even sector alone: the odd part is
     # absent and the one part is the whole field; the sum is that part's reading
     (part,) = field.parts
     side = SIDES[1]
@@ -781,7 +781,7 @@ def test_c8_a_split_plates_power_flow_reads_more_than_one_part(lossy):
 
 
 @pytest.mark.parametrize("column", ["p1", "out", "out~x"])
-def test_c8_t_splitter_power_flow_equals_the_full_plates(tee, column):
+def test_t_splitter_power_flow_equals_the_full_plates(tee, column):
     renamed = {"out~x": "out_m"}.get(column, column)
     # the stretches towards port 1, at least two elements from the side ports
     # (the reading refuses a side within one element of a port's surface)
@@ -799,7 +799,7 @@ def test_c8_t_splitter_power_flow_equals_the_full_plates(tee, column):
             _read_same(got, want, f"tee {column} power_flow {k} at {frequency:g} Hz")
 
 
-def test_c8_a_one_part_field_is_read_as_its_sector(tmp_path):
+def test_a_one_part_field_is_read_as_its_sector(tmp_path):
     # the plate's TEM mode of port p1 is the PMC sector's field, weight 1: the one
     # part read on the split model is the field of a private PMC half solve read on
     # the PMC model. The same discrete problem solved twice (the split solve hands
@@ -862,7 +862,7 @@ def _box_readings(model, result):
     }
 
 
-def test_c8_a_tangential_dipole_on_the_plane_reads_as_the_full_box(boxes):
+def test_a_tangential_dipole_on_the_plane_reads_as_the_full_box(boxes):
     # a moment along the plane loads the same tangential edge functions from either
     # cell that share the face, so the full box's single load is the split's
     moment = (0.0, 2e-15, 3e-15)
@@ -874,7 +874,7 @@ def test_c8_a_tangential_dipole_on_the_plane_reads_as_the_full_box(boxes):
         _read_same(got[name], value, f"box {name}")
 
 
-def test_c8_a_dipole_on_the_plane_reads_as_the_sum_of_the_wall_solves(boxes):
+def test_a_dipole_on_the_plane_reads_as_the_sum_of_the_wall_solves(boxes):
     # the normal moment sees a PEC wall and the tangential one a PMC wall: the split
     # reading of a power or an energy is the sum of the two fixed-wall readings of the
     # projected moments (the tangential and the normal parts do not interfere).
@@ -941,9 +941,7 @@ def slab_pair(tmp_path_factory, slab):
 
 
 @pytest.mark.parametrize("region", ["core", "clad"])
-def test_c8_2d_element_mean_is_the_full_slabs_on_the_matching_elements(
-    slab_pair, region
-):
+def test_2d_element_mean_is_the_full_slabs_on_the_matching_elements(slab_pair, region):
     field, want_field, full = slab_pair
     got = np.asarray(gfem.element_mean(field, region))
     want = np.asarray(gfem.element_mean(want_field, region))
@@ -962,7 +960,7 @@ def test_c8_2d_element_mean_is_the_full_slabs_on_the_matching_elements(
     np.testing.assert_allclose(got, parts, rtol=1e-12, atol=1e-12 * np.abs(parts).max())
 
 
-def test_c8_region_mean_and_element_mean_of_a_split_field_need_no_model(plates):
+def test_region_mean_and_element_mean_of_a_split_field_need_no_model(plates):
     field = plates["half"].e_field(F[0], "d")
     assert np.asarray(gfem.region_mean(field, "block")).shape == (3,)
     # a 3D field is a vector: the scalar refusal comes through the first part
@@ -970,7 +968,7 @@ def test_c8_region_mean_and_element_mean_of_a_split_field_need_no_model(plates):
         gfem.element_mean(field, "block")
 
 
-def test_c8_error_estimate_refuses_a_split_model(plates):
+def test_error_estimate_refuses_a_split_model(plates):
     mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
     model = split_plate_model(mesh, (BOTH_X,))
     with pytest.raises(NotImplementedError, match="error_estimate"):
@@ -980,7 +978,7 @@ def test_c8_error_estimate_refuses_a_split_model(plates):
 # the rows the table refuses --------------------------------------------------------
 
 
-def test_c8_the_refused_readers_raise_on_a_split_result(plates):
+def test_the_refused_readers_raise_on_a_split_result(plates):
     mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
     model = split_plate_model(mesh, (BOTH_X,))
     calls = {

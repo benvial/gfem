@@ -124,14 +124,14 @@ def _assert_same(got, want, label):
 
 @pytest.mark.parametrize("key", ["half", "quarter"])
 @pytest.mark.parametrize("shifted", [False, True], ids=["centroid", "origin"])
-def test_c9_split_force_and_torque_are_the_full_blocks(off_plane, key, shifted):
+def test_split_force_and_torque_are_the_full_blocks(off_plane, key, shifted):
     kwargs = {"origin": ORIGIN} if shifted else {}
     want = _force(off_plane["full"], **kwargs)
     got = _force(off_plane[key], **kwargs)
     _assert_same(got, want, f"{key} {'origin' if shifted else 'centroid'}")
 
 
-def test_c9_the_force_along_the_split_normal_is_live_and_needs_the_images(off_plane):
+def test_the_force_along_the_split_normal_is_live_and_needs_the_images(off_plane):
     half = _force(off_plane["half"])
     f = np.asarray(half.force)
     # non-vacuity: the block feels a force along the split plane's normal
@@ -156,7 +156,7 @@ def test_c9_the_force_along_the_split_normal_is_live_and_needs_the_images(off_pl
 
 
 @pytest.mark.parametrize("shifted", [False, True], ids=["centroid", "origin"])
-def test_c9_mixed_split_x_and_fixed_pmc_y_is_the_full_blocks(mixed, shifted):
+def test_mixed_split_x_and_fixed_pmc_y_is_the_full_blocks(mixed, shifted):
     kwargs = {"origin": ORIGIN} if shifted else {}
     want = _force(mixed["full"], **kwargs)
     got = _force(mixed["split"], **kwargs)
@@ -166,7 +166,7 @@ def test_c9_mixed_split_x_and_fixed_pmc_y_is_the_full_blocks(mixed, shifted):
     assert abs(float(got.force[0])) > 1e-3 * np.linalg.norm(np.asarray(got.force))
 
 
-def test_c9_the_reader_derivative_is_the_central_difference_of_a_quadratic(off_plane):
+def test_the_reader_derivative_is_the_central_difference_of_a_quadratic(off_plane):
     field, model = off_plane["half"]
     rng = np.random.default_rng(7)
     parts = field.parts
@@ -223,7 +223,7 @@ def _block_force(meshes, key, planes):
     return fx
 
 
-def test_c9_the_chain_gradient_of_the_split_force_is_the_full_blocks(meshes):
+def test_the_chain_gradient_of_the_split_force_is_the_full_blocks(meshes):
     one = jnp.asarray(1.0)
     full_value, full_slope = jax.value_and_grad(_block_force(meshes, "full", ()))(one)
     value, slope = jax.value_and_grad(_block_force(meshes, "half", (BOTH_X,)))(one)

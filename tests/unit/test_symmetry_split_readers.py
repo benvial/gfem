@@ -23,6 +23,10 @@ import gfem.plot
 #: `MaterialField`, `SplitField` and `RecoveredFields` out.
 _READS = re.compile(r"(?<!\w)(Field|RecoveredField|DrivenResult)(?!\w)")
 
+#: A parameter named for the thing it reads, whatever its annotation: ``Any``
+#: hides the type (`gfem.error_estimate`, `gfem.joule_heating`).
+_READ_NAMES = frozenset({"result", "field"})
+
 SUPPORTED = "supported"  # read part by part: equal to the full device
 REFUSED = "refused"  # raises NotImplementedError, TypeError or AttributeError
 UNREACHABLE = "unreachable"  # the split result cannot reach it: an earlier refusal
@@ -42,6 +46,12 @@ TABLE = {
     "gfem.plot.arrows3d": SUPPORTED,
     "gfem.optical_force": SUPPORTED,
     "gfem.far_field": SUPPORTED,
+    # the admission check stops a model with a split plane before any field is read
+    "gfem.error_estimate": REFUSED,
+    "gfem.electromagnetic_heating": REFUSED,
+    # a DC conduction problem refuses every symmetry plane when it is solved, so
+    # no split result of it exists
+    "gfem.joule_heating": UNREACHABLE,
     # the model's split plane stops each of these before any field is read
     "gfem.multipoles": REFUSED,
     "gfem.current_moments": REFUSED,
@@ -56,6 +66,10 @@ TABLE = {
     "gfem.thermo_optic_shift": UNREACHABLE,
     "gfem.route_phase": UNREACHABLE,
     "gfem.electro_optic_shift": UNREACHABLE,
+    "gfem.heat_flow": UNREACHABLE,
+    "gfem.heat_flow_per_length": UNREACHABLE,
+    # a sampled aperture grid: it carries no mesh field and no symmetry plane
+    "gfem.diffraction.propagate": UNREACHABLE,
     "gfem.cascade": SCATTERING,
 }
 
@@ -87,7 +101,10 @@ def _readers():
             if not inspect.isfunction(function) or function in seen:
                 continue
             parameters = inspect.signature(function).parameters.values()
-            if any(_READS.search(_annotation(p)) for p in parameters):
+            if any(
+                p.name in _READ_NAMES or _READS.search(_annotation(p))
+                for p in parameters
+            ):
                 seen.add(function)
                 found.add(f"{module.__name__}.{name}")
     return found
@@ -104,3 +121,12 @@ def test_every_public_reader_of_a_field_or_a_result_is_classified():
 @pytest.mark.parametrize("kind", [SUPPORTED, REFUSED, UNREACHABLE, SCATTERING])
 def test_every_kind_has_a_row(kind):
     assert kind in TABLE.values()
+
+
+def test_readers_with_an_untyped_result_are_found():
+    # an ``Any`` annotation hides the type, so the parameter name finds them
+    assert {
+        "gfem.error_estimate",
+        "gfem.electromagnetic_heating",
+        "gfem.joule_heating",
+    } <= _readers()

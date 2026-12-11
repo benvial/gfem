@@ -15,7 +15,7 @@ from scipy.spatial import KDTree
 
 import gfem
 from gfem import _probe
-from gfem._field import Field, FieldMap
+from gfem._field import Field, FieldMap, SplitField
 from gfem.plot._colormaps import ramp_name
 from gfem.plot._draw import (
     ARROW_LENGTH,
@@ -124,8 +124,8 @@ class _Plan:
     kind: str
 
 
-def _need_field(field: Any, name: str) -> Field:
-    if isinstance(field, (Field, gfem.SplitField)):
+def _need_field(field: Any, name: str) -> Field | SplitField:
+    if isinstance(field, (Field, SplitField)):
         return field
     head = f"gfem.plot.{name} draws"
     if isinstance(field, gfem.FieldSample):
@@ -144,7 +144,9 @@ def _need_field(field: Any, name: str) -> Field:
     raise TypeError(msg)
 
 
-def _plane(field: Field, name: str, x: Any, y: Any, z: Any) -> tuple[str | None, float]:
+def _plane(
+    field: Field | SplitField, name: str, x: Any, y: Any, z: Any
+) -> tuple[str | None, float]:
     given = {a: v for a, v in zip(AXES, (x, y, z), strict=True) if v is not None}
     if len(given) > 1:
         msg = "give at most one of x=, y=, z=: a cut is one axis-aligned plane"
@@ -169,7 +171,9 @@ def _plane(field: Field, name: str, x: Any, y: Any, z: Any) -> tuple[str | None,
     return axis, float(value)
 
 
-def _regions(field: Field, regions: str | Sequence[str] | None) -> list[str]:
+def _regions(
+    field: Field | SplitField, regions: str | Sequence[str] | None
+) -> list[str]:
     if regions is None:
         return list(field.support)
     names = [regions] if isinstance(regions, str) else list(regions)
@@ -197,7 +201,7 @@ def _check(
     component: str | None = None,
     kind: str | None = None,
     phase: float = 0.0,
-) -> tuple[Field, _Plan]:
+) -> tuple[Field | SplitField, _Plan]:
     """Every check that needs no pyvista and no data, in the documented order."""
     field = _need_field(field, name)
     field._refuse_export()  # noqa: SLF001
@@ -238,7 +242,7 @@ def _check(
     )
 
 
-def _scalar(field: Field, grid: Any, component: str | None) -> np.ndarray:
+def _scalar(field: Field | SplitField, grid: Any, component: str | None) -> np.ndarray:
     """The drawn scalar at the sample points: one component or the magnitude."""
     point = grid.point_data
     if field.is_complex:
@@ -258,7 +262,9 @@ def _scalar(field: Field, grid: Any, component: str | None) -> np.ndarray:
     return values
 
 
-def _selection(grid: Any, field: Field, plan: _Plan, values: np.ndarray) -> Any:
+def _selection(
+    grid: Any, field: Field | SplitField, plan: _Plan, values: np.ndarray
+) -> Any:
     """The cells of the chosen regions, with the scalar as real and imaginary arrays."""
     tags = [field.mesh.region(name).tag for name in plan.regions]
     region = np.asarray(grid.cell_data["region"])
@@ -347,7 +353,7 @@ def _cut(sub: Any, plan: _Plan) -> Any:
 
 
 def field3d(
-    field: gfem.Field,
+    field: Field | SplitField,
     *,
     plotter: pyvista.Plotter,
     regions: str | Sequence[str] | None = None,
@@ -482,7 +488,7 @@ def field3d(
 
 
 def arrows3d(
-    field: gfem.Field,
+    field: Field | SplitField,
     *,
     plotter: pyvista.Plotter,
     regions: str | Sequence[str] | None = None,
