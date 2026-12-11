@@ -2,13 +2,27 @@ name: Release
 # Pushing a version tag (`0.1.0`, no `v`) builds the sdist and wheel, publishes
 # them to PyPI and opens the GitHub release with the same files. The tagged
 # commit needs a passed full CI run first (nightly, or `gh workflow run CI --ref
-# main`): push and pull-request runs leave out the slow jobs.
+# main`): push and pull-request runs leave out the slow jobs. The same tag
+# builds the noarch conda package from the sdist and uploads it to the
+# prefix.dev channel benvial/gfem (once PyPI has the release).
+# A manual dispatch (`gh workflow run release.yml --ref <branch>`) is a dry run:
+# it builds the sdist and the conda package and tests both, and publishes nothing.
 # One-time settings:
 # - PyPI -> gfem -> Publishing: trusted publisher for benvial/gfem, workflow
 #   release.yml, environment pypi (a pending publisher before the first upload).
 # - GitHub -> Settings -> Environments: a `pypi` environment, restricted to tags
 #   and gated on a required reviewer.
+# - GitHub -> Settings -> Environments: a `conda` environment, restricted to
+#   tags, without reviewer (the `pypi` approval gates the release).
+# - prefix.dev -> channel benvial/gfem -> Settings -> trusted publishers: owner
+#   benvial, repository gfem, workflow release.yml, environment conda.
 on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "build and test the sdist and the conda package, publish nothing (the only mode on a branch)"
+        type: boolean
+        default: true
   push:
     tags:
     - "[0-9]+.[0-9]+.[0-9]+*"
@@ -27,7 +41,13 @@ jobs:
       contents: read
       actions: read  # the CI runs of the tagged commit
     steps:
+    - name: A dispatch only runs dry
+      if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run }}
+      run: |
+        echo "::error::publishing happens on a version tag push; dispatch with dry_run=true"
+        exit 1
     - name: A full CI run passed on the tagged commit
+      if: ${{ github.event_name == 'push' }}
       env:
         GH_TOKEN: ${{ github.token }}
         SHA: ${{ github.sha }}
@@ -54,6 +74,7 @@ jobs:
         version: ${{ env.UV_VERSION }}
         python-version: "3.12"
     - name: The tag names the package version
+      if: ${{ github.event_name == 'push' }}
       env:
         TAG: ${{ github.ref_name }}
       run: |
@@ -65,7 +86,8 @@ jobs:
     - name: Build
       run: |
         uv build
-        ls dist/gfem-"$GITHUB_REF_NAME"-py3-none-any.whl dist/gfem-"$GITHUB_REF_NAME".tar.gz
+        version=$(uv version --short)
+        ls dist/gfem-"$version"-py3-none-any.whl dist/gfem-"$version".tar.gz
     - name: The wheel installs and imports
       run: |
         uv venv "$RUNNER_TEMP/smoke"
@@ -79,6 +101,7 @@ jobs:
   pypi:
     name: publish to PyPI
     needs: build
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -95,6 +118,7 @@ jobs:
   github-release:
     name: GitHub release
     needs: pypi
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,3 +139,69 @@ jobs:
         What changed: [release notes](https://bvial.info/gfem/project/release-notes.html).
         EOF
         )"
+
+  conda:
+    name: build and test the conda package
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+      with:
+        persist-credentials: false
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      with:
+        name: dist
+        path: dist/
+    - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e  # v0.11.3
+      with:
+        run-install: false
+    - name: Build and test the package
+      run: |
+        set -euo pipefail
+        # the recipe takes the version and the sdist from the environment: the
+        # package is built from the very sdist PyPI receives, so nothing waits
+        # for PyPI and nothing is written twice
+        sdist=$(ls "$PWD"/dist/gfem-*.tar.gz)
+        version=$(basename "$sdist" .tar.gz)
+        export GFEM_VERSION=${version#gfem-}
+        export GFEM_SDIST=$sdist
+        export GFEM_SDIST_SHA256=$(sha256sum "$sdist" | cut -d' ' -f1)
+        # the channel first: its ngsolve and netgen shadow conda-forge's
+        pixi exec --spec rattler-build==0.79.0 -- rattler-build build \
+          --recipe conda --channel-priority strict \
+          -c https://prefix.dev/benvial/gfem -c conda-forge \
+          --output-dir conda-out --log-style plain
+        ls conda-out/noarch/gfem-"$GFEM_VERSION"-*.conda
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      with:
+        name: conda-package
+        path: conda-out/noarch/gfem-*.conda
+        if-no-files-found: error
+
+  conda-upload:
+    name: publish to prefix.dev
+    needs: [pypi, conda]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: conda
+      url: https://prefix.dev/channels/benvial/gfem
+    permissions:
+      contents: read
+      id-token: write  # trusted publishing, no stored token
+    steps:
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      with:
+        name: conda-package
+        path: conda-package/
+    - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e  # v0.11.3
+      with:
+        run-install: false
+    - name: Upload
+      run: |
+        # silent on success; --skip-existing makes a re-run after a partial
+        # failure safe
+        pixi exec --spec rattler-build==0.79.0 -- rattler-build upload prefix \
+          --channel benvial/gfem --skip-existing conda-package/gfem-*.conda

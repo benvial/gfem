@@ -195,6 +195,8 @@ ignore = [
 select = ["ALL"]
 
 [tool.ruff.lint.per-file-ignores]
+# a script the conda recipe runs against the installed package: asserts and print
+"conda/tests/*.py" = ["INP001", "S101", "T201", "PLR0917"]
 "docs/**/*.ipynb" = [
   "D",  # pydocstyle (tutorial helpers are explained in the prose)
   "T201",  # print (notebooks report results)
