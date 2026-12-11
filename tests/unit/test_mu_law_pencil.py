@@ -378,3 +378,42 @@ def test_the_bend_and_layer_metric_acts_on_a_law_core_as_on_a_constant_one(tmp_p
     # left without the metric
     assert rel(got[0], want[0]) <= PENCIL_RTOL
     assert rel(got[1], want[1]) <= PENCIL_RTOL
+
+
+def _stub_section(regions):
+    from types import SimpleNamespace
+
+    law = object()  # the lookup never reads the law itself
+    return SimpleNamespace(
+        port=SimpleNamespace(name="p1"),
+        mu_laws=tuple((r, law) for r in regions),
+    )
+
+
+def test_a_law_piece_with_an_unknown_region_raises_not_piece_zero():
+    from types import SimpleNamespace
+
+    from gfem._engine.port_term import PortTerm
+
+    term = SimpleNamespace(
+        ports=[SimpleNamespace(name="p1")],
+        _lead=0,
+        modes=SimpleNamespace(section=_stub_section(["core"])),
+    )
+
+    def piece(name):
+        return SimpleNamespace(name=name)  # the lookup reads the name only
+
+    law_of = lambda name: PortTerm._law_of(term, piece(name))  # noqa: E731
+    assert law_of("waveport p1") is None
+    assert law_of("waveport p1 mu core") is term.modes.section.mu_laws[0][1]
+    with pytest.raises(KeyError, match="'clad'"):
+        law_of("waveport p1 mu clad")
+
+
+def test_a_split_solve_refuses_a_law_section_in_its_own_words():
+    from gfem._port_section import refuse_mu_laws
+
+    refuse_mu_laws(_stub_section([]))
+    with pytest.raises(NotImplementedError, match=r"'core'.*split by a symmetry"):
+        refuse_mu_laws(_stub_section(["core"]))

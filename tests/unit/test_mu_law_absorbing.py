@@ -196,7 +196,8 @@ def test_an_isotropic_model_without_a_mu_law_keeps_the_shared_coefficients(mesh,
     e = np.real(coefficients.element_values(model, "eps_r", per_axis=1.0, law=1.0))
     m = np.real(coefficients.element_values(model, "mu_r", per_axis=1.0, mu_law=1.0))
     ok = owner >= 0
-    # the same operations as the shared formulas
+    # the same operations as the shared formulas; exact equality holds only
+    # because the fixture's tan delta is 0 (no loss term enters either side)
     np.testing.assert_array_equal(first[ok], np.sqrt(e / m)[owner[ok]])
     np.testing.assert_array_equal(curl[ok], (1 / (m * np.sqrt(e * m)))[owner[ok]])
     pieces, _ = _pieces(model)

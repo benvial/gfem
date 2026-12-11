@@ -631,7 +631,11 @@ class PortModeSpace:
         s = self.section
         mask = np.asarray(s.absorbing_mu_law) == g
         values = s.absorbing_admittance[mask]
-        if (np.abs(values - values[0]) <= 1e-14 * np.abs(values).max()).all():
+        # Exact: every edge's value is the same sqrt(eps/mu) expression on
+        # equal inputs when the medium is uniform (equal operations, equal
+        # bits), and a non-uniform one differs by far more than round-off, or
+        # falls back to the per-element branch below with the same values.
+        if (values == values[0]).all():
             return ngs.CF(float(values[0, 0])), ngs.CF(float(values[0, 1]))
         space = ngs.SurfaceL2(self.mesh, order=0)
         found = {

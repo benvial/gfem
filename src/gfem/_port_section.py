@@ -461,10 +461,14 @@ def refuse_mu_laws(section: PortSection | LineSection) -> None:
     """
     mu_laws = getattr(section, "mu_laws", ())
     if mu_laws:
-        from gfem._engine.coefficients import mu_law_message  # lazy: no engine
-
+        region = mu_laws[0][0]
         raise NotImplementedError(
-            mu_law_message(f"WavePort {section.port.name!r}'s section", mu_laws[0][0])
+            f"WavePort {section.port.name!r}'s section has a permeability law "
+            f"(region {region!r}); a driven solve split by a symmetry plane "
+            "does not yet read a permeability law in a wave port's "
+            "cross-section. Solve the model without the symmetry plane (the "
+            "unsplit model reads it), or give mu_r as a number (the "
+            "permeability at the frequency of interest)."
         )
 
 

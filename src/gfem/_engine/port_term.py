@@ -801,9 +801,23 @@ class PortTerm:
         ]
 
     def _law_of(self, piece: terms.Piece) -> PermeabilityLaw | None:
-        """The permeability law of one of `robin_pieces` (``None`` for piece 0)."""
+        """The permeability law of one of `robin_pieces` (``None`` for piece 0).
+
+        Raises:
+            KeyError: A law piece whose region is not one of the section's laws
+                (it would otherwise be read as piece 0).
+        """
         prefix = f"waveport {self.ports[self._lead].name} mu "
-        return dict(self.modes.section.mu_laws).get(piece.name.removeprefix(prefix))
+        if not piece.name.startswith(prefix):
+            return None
+        region = piece.name.removeprefix(prefix)
+        laws = dict(self.modes.section.mu_laws)
+        if region not in laws:
+            raise KeyError(
+                f"piece {piece.name!r} names region {region!r}, which is not a "
+                f"permeability law of the port section ({sorted(laws)})"
+            )
+        return laws[region]
 
     def piece_thetas(self, k: complex, pieces: Sequence[terms.Piece]) -> list[complex]:
         r"""``theta`` of each of `robin_pieces` at the complex wavenumber ``k``.

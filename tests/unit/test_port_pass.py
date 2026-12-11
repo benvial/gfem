@@ -14,7 +14,6 @@ from anisotropy import turned
 from gradient_cases import face_line, wave_line, wave_mesh
 
 import gfem
-from gfem import _petsc
 from gfem._engine import port_pass
 from gfem._engine.port_pass import FaceForms, ModeValues, RowInputs, pullback_row
 from gfem._engine.wave_ports import FaceTrace
@@ -314,12 +313,7 @@ def test_a_bloch_problem_no_longer_refuses_a_port_face_input(line, kwargs):
         ("material", "lo", "eps_r"),
         ("law", "lo", "eps_inf"),
         ("nodes",),
-        pytest.param(
-            ("mu_law", "lo", "mu_inf"),
-            marks=pytest.mark.skipif(
-                not _petsc.has_mpi(), reason="needs the MPI stack"
-            ),
-        ),
+        ("mu_law", "lo", "mu_inf"),
     ],
     ids=["face material", "law", "nodes", "mu law"],
 )
