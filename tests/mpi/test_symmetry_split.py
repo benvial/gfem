@@ -10,7 +10,15 @@ is the same on every rank: S then agrees bit for bit across ranks
 import numpy as np
 import pytest
 from ranks import on_ranks
-from symmetry_cases import F, L, plate_mesh, split_plate_model
+from symmetry_cases import (
+    BOX_F,
+    F,
+    L,
+    plate_mesh,
+    source_box_mesh,
+    source_box_model,
+    split_plate_model,
+)
 
 import gfem
 from gfem import _petsc
@@ -86,3 +94,32 @@ def test_the_split_t_splitters_power_flow_on_ranks_is_the_one_process_value(tmp_
     error = np.abs(flow - one).max() / np.abs(one).max()
     print(f"split power_flow ranks=2 error={error:.3g}")  # noqa: T201
     assert error < S_GATE, f"power flow off by {error:.3g} relative"
+
+
+def _box_force(directory):
+    """The force and torque on a block of the source box, a dipole off the plane."""
+    from pathlib import Path
+
+    half = source_box_mesh(Path(directory) / "box.msh", half_x=True, block=True)
+    model = source_box_model(half, (BOTH_X,))
+    dipole = gfem.ElectricDipole(
+        "d", position=(-0.337e-6, -0.413e-6, 0.737e-6), moment=(1e-15, 2e-15, 3e-15)
+    )
+    result = gfem.solve(
+        model,
+        gfem.Driven([BOX_F], sources=[dipole], keep_fields=True),
+        options=gfem.SolverOptions(order=1, linear_solver="direct"),
+    )
+    out = gfem.optical_force(result.e_field(BOX_F, "d"), "block", model=model)
+    return np.concatenate([np.asarray(out.force), np.asarray(out.torque)])
+
+
+def test_the_split_force_on_ranks_is_the_one_process_value(tmp_path):
+    # the images are read in a fixed order, each a collective call; the rank-gate
+    # reasoning of `S_GATE` applies to the sums of each image
+    one = _box_force(tmp_path)
+    force, *_ = on_ranks(_box_force, tmp_path, ranks=2, limit=300)
+    assert abs(one[0]) > 1e-3 * np.abs(one[:3]).max()  # the split normal is live
+    error = np.abs(force[:3] - one[:3]).max() / np.abs(one[:3]).max()
+    print(f"split optical_force ranks=2 error={error:.3g}")  # noqa: T201
+    assert error < S_GATE, f"force off by {error:.3g} relative"

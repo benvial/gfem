@@ -119,6 +119,72 @@ def character(field: Any, model: Model) -> Chi:
     return tuple(chi)
 
 
+def image_fields(field: Any, model: Model) -> tuple[tuple[tuple[int, ...], Any], ...]:
+    r"""The images of a split result a quadratic reader sums over.
+
+    A reader whose density is quadratic in the field and covariant under the
+    reflections (the force and torque on a body) reads the full device as the
+    sum over the images :math:`h`, the subsets of the split planes, of the
+    meshed side's reading of the image field
+
+    .. math::
+
+        \tilde e_h = \sum_s \chi_s(h)\, e_s ,\qquad
+        \chi_s(h) = \prod_{i \in h} \chi_{s,i},
+
+    each weighted by the sign of the reflection. No sector reads alone: a part
+    pair whose characters differ on a plane contributes to a quantity odd in
+    that plane. The weights are static :math:`\pm 1`, so the image is
+    differentiable in each part's coefficients.
+
+    Args:
+        field: A `SplitField`, or a plain `Field` on a model with split planes
+            (one part, the others omitted: they contribute 0).
+        model: The split model the field was solved on.
+
+    Returns:
+        ``(h, image)`` for every :math:`h` in binary order over the split planes
+        (the first most significant, ``h`` the indices of the reflected planes in
+        `split_planes` order). The image is the first part with the combined
+        coefficients and the union of the parts' point sources, to be read on
+        the all-PMC sector (`_sector`). A model without a split plane gives
+        ``(((), field),)``.
+
+    Raises:
+        ValueError: A part was not solved on this model (`character`).
+    """
+    count = len(split_planes(model))
+    if count == 0 and not isinstance(field, SplitField):
+        return (((), field),)
+    parts = field.parts if isinstance(field, SplitField) else (field,)
+    characters = [character(part, model) for part in parts]
+    sources: dict[str, tuple[float, ...]] = {}
+    for part in parts:
+        for name, position in part._point_sources:  # noqa: SLF001
+            sources.setdefault(name, position)
+    out = []
+    for flags in itertools.product((False, True), repeat=count):
+        h = tuple(i for i, flag in enumerate(flags) if flag)
+        total = None
+        for part, chi in zip(parts, characters, strict=True):
+            sign = 1.0
+            for i in h:
+                sign *= chi[i]
+            term = sign * part.coefficients
+            total = term if total is None else total + term
+        out.append(
+            (
+                h,
+                dataclasses.replace(
+                    parts[0],
+                    coefficients=total,
+                    _point_sources=tuple(sources.items()),
+                ),
+            )
+        )
+    return tuple(out)
+
+
 def summed_form(field: Any, model: Any) -> bool:
     """Whether a reader of ``field`` on ``model`` goes through `summed`.
 

@@ -40,7 +40,7 @@ TABLE = {
     "gfem.plot.field": SUPPORTED,
     "gfem.plot.field3d": SUPPORTED,
     "gfem.plot.arrows3d": SUPPORTED,
-    "gfem.optical_force": REFUSED,
+    "gfem.optical_force": SUPPORTED,
     "gfem.far_field": REFUSED,
     # the model's split plane stops each of these before any field is read
     "gfem.multipoles": REFUSED,

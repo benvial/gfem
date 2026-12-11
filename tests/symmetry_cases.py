@@ -292,7 +292,17 @@ BOX_SOURCE_Z = 0.7
 BOX_F = scipy.constants.c / 1e-6
 
 
-def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem.Mesh:
+#: The lossless block of `source_box_mesh`: half side along ``x`` and ``y``, and
+#: the ``z`` interval, um. Two cells from the layer on every side, so that the
+#: block's stress shell (one cell around it) shares no node with the layer.
+BLOCK_HALF, BLOCK_Z = 0.2, (0.8, 1.0)
+#: The block's relative permittivity in `source_box_model`.
+BLOCK_EPS = 4.0
+
+
+def source_box_mesh(
+    path, *, half_x: bool = False, half_y: bool = False, block: bool = False
+) -> gfem.Mesh:
     """Air in a perfectly matched layer, full or cut at ``x = 0`` and ``y = 0``.
 
     The box spans ``|x|, |y| <= BOX_AIR + BOX_PML`` and
@@ -300,9 +310,15 @@ def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem
     ``pml``; ``air`` inside). Every face on the outer side is ``outer``; the
     cut faces carry no name. The cut meshes are the exact upper part of the full
     one (mirror-symmetric cells). Coordinates are in um.
+
+    With ``block`` the cells of a lossless block (region ``block``), straddling
+    ``x = 0`` and ``y = 0`` inside the air, are tagged ``block``.
     """
     half = BOX_AIR + BOX_PML
-    height = BOX_Z + 2 * BOX_PML
+    # a block's stress shell (one cell around it) must stay off the layer's
+    # nodes: the block's air gets one more cell above it
+    air_z = BOX_Z + (BOX_H if block else 0.0)
+    height = air_z + 2 * BOX_PML
     n = round(2 * half / BOX_H)
     x = np.linspace(-half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1)
     y = np.linspace(-half, 0.0 if half_y else half, n // 2 + 1 if half_y else n + 1)
@@ -310,7 +326,14 @@ def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem
 
     def volume(c):
         inside = abs(c[0]) < BOX_AIR and abs(c[1]) < BOX_AIR
-        return "air" if inside and BOX_PML < c[2] < BOX_PML + BOX_Z else "pml"
+        if (
+            block
+            and abs(c[0]) < BLOCK_HALF
+            and abs(c[1]) < BLOCK_HALF
+            and BLOCK_Z[0] < c[2] < BLOCK_Z[1]
+        ):
+            return "block"
+        return "air" if inside and BOX_PML < c[2] < BOX_PML + air_z else "pml"
 
     def surface(c):
         on = (
@@ -331,9 +354,12 @@ def source_box_mesh(path, *, half_x: bool = False, half_y: bool = False) -> gfem
 def source_box_model(mesh, planes=()) -> gfem.Model:
     """The source box's model: vacuum, a layer, PEC outside, optional planes."""
     air = gfem.Material()
+    materials = {"air": air, "pml": air}
+    if "block" in mesh.volumes:
+        materials["block"] = gfem.Material(eps_r=BLOCK_EPS)
     return gfem.Model(
         mesh,
-        materials={"air": air, "pml": air},
+        materials=materials,
         boundaries=[gfem.PEC("outer")],
         pml=gfem.PML("pml"),
         symmetry_planes=planes,

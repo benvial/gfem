@@ -1257,7 +1257,7 @@ register_fields(OpticalForce, ("force", "torque", "origin"))
 
 
 def optical_force(
-    field: Field,
+    field: Field | SplitField,
     body: str | Sequence[str] | Callable[[np.ndarray], np.ndarray],
     *,
     model: Model,
@@ -1308,6 +1308,18 @@ def optical_force(
     force, as on the whole device. The planes are no walls of the body, so
     it slides along them without NaN.
 
+    A split plane (``wall="both"``) cancels no component. The result of such a
+    model is a sum of parity parts :math:`e_s`, and the full body's force is the
+    sum over the images :math:`h`, the subsets of the split planes, of the
+    meshed side's force on the image field :math:`\tilde e_h = \sum_s
+    \chi_s(h)\, e_s`, each with the sign :math:`\sigma_j(h) = \prod_{i \in h}
+    p_j(i)` (:math:`p_j(i) = -1` when plane :math:`i`'s normal is :math:`j`,
+    else :math:`+1`), the torque with :math:`\det R_h\,\sigma_j(h)`. The images
+    carry the parities the planes' fixed counterparts would cancel, so every
+    component is the full body's, one along a split normal included; the
+    components a fixed plane cancels are still exactly 0, and a fixed plane's
+    factor applies as above.
+
     The force and torque are differentiable in the field's coefficients and
     frequency, hence in the body's material and in any design of the solve
     that reaches the field (an eigenmode's frequency moves with the design).
@@ -1332,7 +1344,8 @@ def optical_force(
 
     Args:
         field: A 3D electric field (quantity ``"E"``, in H(curl), complex),
-            of a `gfem.Driven` or `gfem.Eigenmode` solve.
+            of a `gfem.Driven` or `gfem.Eigenmode` solve; a `gfem.SplitField`
+            of a model with split planes.
         body: The volume region name(s), or the centroid predicate.
         model: The model the field was solved with.
         origin: The point the torque is taken about, m, ``(3,)``; ``None``
@@ -1367,14 +1380,13 @@ def optical_force(
     """
     refuse_em_temperature_laws(model, "gfem.optical_force")
     from gfem._field import Field
-    from gfem._optical_force import evaluate
     from gfem.model import Model
 
     refuse_entry(getattr(field, "mesh", None), "optical_force")
     curved.refuse_entry(
         getattr(field, "mesh", None), "optical_force", "gfem.optical_force"
     )
-    if not isinstance(field, Field):
+    if not isinstance(field, Field | SplitField):
         raise TypeError(
             f"optical_force needs a gfem.Field, got {type(field).__name__}."
         )
@@ -1404,7 +1416,7 @@ def optical_force(
             "optical_force needs a complex phasor field, got real coefficients: "
             "solve a gfem.Driven or gfem.Eigenmode problem."
         )
-    force, torque, centroid = evaluate(field, names, model)
+    force, torque, centroid = _images_force(field, names, model)
     if around is None:
         return OpticalForce(force=force, torque=torque, origin=centroid)
     return OpticalForce(
@@ -1412,6 +1424,38 @@ def optical_force(
         torque=torque + _shift(centroid - around, force),
         origin=around,
     )
+
+
+def _images_force(
+    field: Field | SplitField, names: Any, model: Model
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    r"""The full device's force, torque and centroid of a body, summed over images.
+
+    The meshed side's reading of each image field (`_split.image_fields`) on the
+    all-PMC sector, with the sign :math:`\sigma_j(h) = \prod_{i \in h} p_j(i)`
+    on the force (:math:`p_j(i) = -1` when plane :math:`i`'s normal is
+    :math:`j`) and :math:`\det R_h\,\sigma_j(h)` on the torque. A model without
+    split plane has the one image, the field.
+    """
+    from gfem import _split
+    from gfem._optical_force import evaluate
+
+    images = _split.image_fields(field, model)
+    if not _split.is_split_model(model):
+        ((_, image),) = images
+        return evaluate(image, names, model)
+    planes = _split.split_planes(model)
+    sector = _split._sector(model, (1,) * len(planes))  # noqa: SLF001
+    forces, torques, centroids = [], [], []
+    for h, image in images:
+        f, t, c = evaluate(image, names, sector)
+        centroids.append(c)
+        sigma = np.ones(3)
+        for i in h:
+            sigma["xyz".index(planes[i].axis)] *= -1.0
+        forces.append(jnp.asarray(sigma) * f)
+        torques.append((-1.0) ** len(h) * jnp.asarray(sigma) * t)
+    return sum(forces[1:], forces[0]), sum(torques[1:], torques[0]), centroids[0]
 
 
 def _shift(arm: jax.Array, force: jax.Array) -> jax.Array:
@@ -2827,7 +2871,7 @@ def _check_time_harmonic_2d(field: Field) -> None:
         )
 
 
-def _check_time_harmonic(field: Field, who: str, *, static: str) -> None:
+def _check_time_harmonic(field: Field | SplitField, who: str, *, static: str) -> None:
     """Raise unless ``field`` is a time-harmonic electric field.
 
     ``who`` names the measurement in the messages, ``static`` is the remedy

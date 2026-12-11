@@ -48,7 +48,7 @@ from gfem._engine.sides import SideSpec, selection
 from gfem._engine.terms import _bits
 from gfem._materials import Material, _is_law
 from gfem._periodic import tie_classes
-from gfem._symmetry import hull_faces_on_planes
+from gfem._symmetry import hull_faces_on_planes, is_split
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -180,7 +180,9 @@ def parity_scales(model: Model) -> tuple[np.ndarray, np.ndarray]:
     """The factors that turn the meshed part's force and torque into the body's.
 
     A force component along no plane normal is added by each of the
-    :math:`2^n` images; a component along a normal cancels. The torque, a
+    :math:`2^n` images; a component along a normal cancels. Only the planes
+    with a fixed wall count: a model of a split sector has its split planes
+    left to the sum over images. The torque, a
     pseudovector, keeps its component along the normal of a single plane and
     loses the others; with two planes or more every component cancels.
 
@@ -188,8 +190,12 @@ def parity_scales(model: Model) -> tuple[np.ndarray, np.ndarray]:
         The force and torque factors, each ``(3,)``; 0 for a component that
         is exactly zero by symmetry, all ones without planes.
     """
-    normals = {"xyz".index(p.axis) for p in model.symmetry_planes}
-    n = len(model.symmetry_planes)
+    # a split plane is no fixed one: its images are summed one by one by the
+    # reader, each with the parity of the planes it reflects through
+    declared = getattr(model, "_split", ()) or model.symmetry_planes
+    fixed = [p for p in declared if not is_split(p)]
+    normals = {"xyz".index(p.axis) for p in fixed}
+    n = len(fixed)
     force = np.array([0.0 if i in normals else 2.0**n for i in range(3)])
     if n == 0:
         return force, np.ones(3)

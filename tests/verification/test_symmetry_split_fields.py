@@ -981,11 +981,9 @@ def test_c8_error_estimate_refuses_a_split_model(plates):
 
 
 def test_c8_the_refused_readers_raise_on_a_split_result(plates):
-    field = plates["half"].e_field(F[0], "d")
     mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
     model = split_plate_model(mesh, (BOTH_X,))
     calls = {
-        "optical_force": lambda: gfem.optical_force(field, "block", model=model),
         "far_field": lambda: gfem.far_field(plates["half"], model=model),
         "multipoles": lambda: gfem.multipoles(plates["half"], model=model),
     }
