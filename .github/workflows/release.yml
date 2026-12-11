@@ -187,7 +187,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: conda
-      url: https://prefix.dev/channels/benvial/gfem
+      url: https://prefix.dev/channels/@benvial/gfem
     permissions:
       contents: read
       id-token: write  # trusted publishing, no stored token
