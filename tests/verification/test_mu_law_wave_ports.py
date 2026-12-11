@@ -346,3 +346,30 @@ def test_an_eigen_gradient_by_the_law_at_a_mu_law_port_face_refuses(eigen_mesh, 
             r"model\.materials\['a'\]",
         ):
             jax.grad(_eigen_objective(eigen_mesh, what))(x0)
+
+
+def test_an_eigen_q_port_with_a_mu_law_port_face_refuses_naming_the_region(eigen_mesh):
+    # the wave port's coupling Q is a mode-field output: the mode energy of a
+    # permeability-law region has a magnetic term without a derivative, so the
+    # refusal names the region, whatever input is differentiated
+    def objective(eps):
+        material = gfem.Material(eps_r=E_EPS, mu_r=E_LAW)
+        materials = {"a": material, "b": material, "win": gfem.MaterialField(eps_r=eps)}
+        model = gfem.Model(
+            eigen_mesh,
+            materials=materials,
+            boundaries=[gfem.PEC("walls")],
+            ports=list(wp.TWO_PORTS),
+        )
+        result = gfem.solve(
+            model, gfem.Eigenmode(target=E_TARGET, n_modes=1), options=E_OPTIONS
+        )
+        return jnp.real(1.0 / result.q_port["right"][0])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
+        with pytest.raises(
+            gfem.NonDifferentiableError,
+            match=r"permeability law of model\.materials\['a'\]",
+        ):
+            jax.grad(objective)(10.0)
