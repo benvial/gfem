@@ -13,6 +13,8 @@ import math
 from pathlib import Path
 
 import anisotropy
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import structured_meshes as sm
@@ -234,23 +236,45 @@ def test_a_traced_input_of_a_port_mode_on_a_mu_law_face_is_differentiable(mesh):
         assert rule.unsupported_input(kind) is None
 
 
-def test_a_traced_input_of_a_port_mode_beside_a_mu_law_absorbing_edge_refuses(
+def test_a_traced_input_of_a_port_mode_beside_a_mu_law_absorbing_edge_is_differentiable(
     open_mesh,
 ):
-    """The edge's admittance has no cotangent yet: the rule names the region."""
-    from gfem._adjoint.solve_vjp import _wanted
-    from gfem.errors import NonDifferentiableError
-
+    """The edge's admittance has its cotangent: no refusal, and the nodes agree."""
     model = _model(
         open_mesh, gfem.Material(eps_r=2.0, mu_r=LAW), gfem.Absorbing("sides")
     )
     rule = PortModeRule(model, gfem.PortMode("p1", frequency=[12e9]), OPTIONS)
-    for kind in (("material", "fill", "eps_r"), ("nodes",)):
-        reason = rule.unsupported_input(kind)
-        assert reason is not None
-        assert "region 'fill'" in reason
-        with pytest.raises(NonDifferentiableError, match="region 'fill'"):
-            _wanted(rule, [kind], [True])
+    for kind in (
+        ("material", "fill", "eps_r"),
+        ("nodes",),
+        ("mu_law", "fill", "mu_inf"),
+    ):
+        assert rule.unsupported_input(kind) is None
+
+    structure = jax.tree_util.tree_structure(open_mesh)
+    nodes = jnp.asarray(open_mesh.nodes)
+
+    def objective(t):
+        # stretch the cross-section along x: the edges and the face move together
+        x = nodes * jnp.asarray([1.0 + t, 1.0, 1.0])
+        moved = jax.tree_util.tree_unflatten(structure, [x])
+        result = gfem.solve(
+            model.replace(mesh=moved),
+            gfem.PortMode("p1", frequency=[20e9]),
+            options=OPTIONS,
+        )
+        return jnp.imag(result.gamma[0])
+
+    grad = float(jax.grad(objective)(0.0))
+    h = 1e-3
+    # 4th order: truncation h^4 |f^(5)| / 30 with f^(5) of the order of f' for a
+    # gamma smooth in a stretch of order 1 (about 3e-14 |f'|), round-off
+    # 1e-16 |f| / h about 1e-13 |f|; measured 6.5e-11 relative (the polished
+    # mode's tolerance dominates), so 1e-8 leaves a margin of 150
+    fd = (
+        8 * (objective(h) - objective(-h)) - (objective(2 * h) - objective(-2 * h))
+    ) / (12 * h)
+    assert abs(grad - fd) <= 1e-8 * abs(fd), (grad, fd)
 
 
 def test_a_port_mode_away_from_a_mu_law_region_has_no_refusal(mesh):

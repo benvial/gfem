@@ -328,7 +328,7 @@ def frequency_case():
     return pp, omega
 
 
-def _fourth_order(pp, position, omega, s):
+def _frequency_difference(pp, position, omega, s):
     h = s * omega
     values = [
         _face_psi(pp, position, pp.rows[0], omega + j * h) for j in (-2, -1, 1, 2)
@@ -351,7 +351,7 @@ def test_the_frequency_term_at_a_law_face_matches_finite_differences(
     # relative errors (faces 0 and 1, s = 1e-3 and 5e-4): 1.5e-12, 2.0e-12,
     # 2.5e-12, 2.1e-13.
     for s in (1e-3, 5e-4):
-        fd = _fourth_order(pp, position, omega, s)
+        fd = _frequency_difference(pp, position, omega, s)
         assert bar == pytest.approx(fd, rel=1e-6), s
 
 
@@ -362,7 +362,7 @@ def test_the_frequency_term_fails_without_the_slope_of_the_law(
     monkeypatch.setattr(FaceForms, "slope", lambda *_: None)
     for position in (0, 1):
         bar = pp._face(position, pp.faces[position])[3][0]
-        fd = _fourth_order(pp, position, omega, 1e-3)
+        fd = _frequency_difference(pp, position, omega, 1e-3)
         # the dropped theta' term is 1.9e-2 (face 0) and 6.0e-2 (face 1) of the
         # term, measured; the bound leaves a factor 19 under the smaller
         assert abs(bar - fd) > 1e-3 * abs(fd)
