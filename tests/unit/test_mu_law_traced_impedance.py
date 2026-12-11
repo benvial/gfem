@@ -48,7 +48,10 @@ SOLVE = gfem.SolverOptions(order=3, linear_solver="direct")
 
 @pytest.fixture(scope="module")
 def halves(tmp_path_factory):
-    """A WR-28 guide, "fill" (a mu law) below y = b/2 and "other" above it."""
+    """A WR-28 guide, "fill" (a mu law) below y = b/2 and "other" above it.
+
+    The interface between them carries no boundary: the field crosses it.
+    """
     edges = (
         np.linspace(0, A * 1e3, 9),
         np.linspace(0, B * 1e3, 5),
@@ -63,6 +66,8 @@ def halves(tmp_path_factory):
             return "port2"
         if abs(c[0]) < tol or abs(c[0] - A * 1e3) < tol:
             return "sides"
+        if abs(c[1] - B * 500) < tol:
+            return ""  # the interface between the halves is not a wall
         return "walls"
 
     mesh = sm.structured(
@@ -223,9 +228,13 @@ def test_a_mu_law_in_a_stretched_layer_has_the_gradient_of_its_differences(
     workdir, region
 ):
     mesh = gfem.Mesh.from_gmsh(bc.slab_mesh(workdir / "slab.msh", "Hy"))
+    # a weaker law in the layer: the layer stays close to matched to the cladding
+    strength = 0.05 if region == "pml" else 0.3
     law = gfem.PermeabilityLaw(
-        mu_inf=1.2,
-        terms=[gfem.Lorentz(delta_eps=0.3, resonance_frequency=400e12, damping=20e12)],
+        mu_inf=1.02 if region == "pml" else 1.2,
+        terms=[
+            gfem.Lorentz(delta_eps=strength, resonance_frequency=400e12, damping=20e12)
+        ],
     )
 
     def objective(t):
