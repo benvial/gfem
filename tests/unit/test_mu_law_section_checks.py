@@ -3,8 +3,8 @@
 The frequency checks run before any exact solve and name the wave port and the
 region; an absorbing edge beside a permeability-law triangle refuses when the
 section is built; and the solves that cannot yet read a section with a
-permeability law (a wave port in a driven or eigenmode solve, a port mode
-solve, any traced input of one) refuse with the user-facing message.
+permeability law (a wave port in a driven or eigenmode solve, any traced
+input of a port mode) refuse with the user-facing message.
 """
 
 import math
@@ -17,7 +17,6 @@ import structured_meshes as sm
 import wave_port_cases as wp
 
 import gfem
-from gfem._engine.coefficients import mu_law_message
 from gfem._engine.port_mode import PortModeSpace
 from gfem._port_section import port_section
 from gfem._sweep import port_mode as sweep_module
@@ -188,17 +187,11 @@ def test_an_eigenmode_solve_with_a_wave_port_on_a_mu_law_face_refuses(mesh):
         gfem.solve(model, gfem.Eigenmode(target=40e9, n_modes=1), options=OPTIONS)
 
 
-def test_a_port_mode_solve_on_a_mu_law_face_refuses(mesh):
+def test_a_port_mode_solve_on_a_mu_law_face_runs(mesh):
+    """A port mode reads the law at its own frequency (above WR-28's cutoff)."""
     model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
-    with pytest.raises(NotImplementedError, match=MENTIONS):
-        gfem.solve(model, gfem.PortMode("p1", frequency=[12e9]), options=OPTIONS)
-
-
-def test_the_message_is_the_one_of_the_other_readers(mesh):
-    model = _model(mesh, gfem.Material(eps_r=2.0, mu_r=LAW))
-    with pytest.raises(NotImplementedError) as info:
-        gfem.solve(model, gfem.PortMode("p1", frequency=[12e9]), options=OPTIONS)
-    assert str(info.value) == mu_law_message("WavePort 'p1''s section", "fill")
+    result = gfem.solve(model, gfem.PortMode("p1", frequency=[20e9]), options=OPTIONS)
+    assert np.isfinite(np.asarray(result.gamma)).all()
 
 
 def test_a_traced_input_of_a_port_mode_on_a_mu_law_face_refuses(mesh):
