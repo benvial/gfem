@@ -3,7 +3,12 @@
 **Discretizations** (`discretization`): the NGSolve mesh of a `gfem.Mesh` at
 given node coordinates, and its finite-element spaces keyed by
 ``(physics domain, space, order)``. Optimization iterations and batch
-members on one mesh share them. Bounded by count.
+members on one mesh share them. Bounded by count. A backward reads the
+NGSolve meshes its forward looked up, not the cache's: a solve entry records
+them (`Entry.meshes`) and its backward puts them back under their keys and pins
+them against eviction until it returns (`pinned`), so the kept fields and every
+form the backward assembles live on one mesh even after later forwards evicted
+the discretization. The cache may exceed its bound meanwhile.
 
 **Solve entries** (`ENTRIES`): what a differentiated forward solve leaves for
 its backward pass, a solver `Handle` (factors or preconditioner) and the
@@ -86,6 +91,7 @@ handle's own lock only orders a `free` against a running solve.
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import functools
 import hashlib
@@ -93,7 +99,7 @@ import itertools
 import os
 import pathlib
 import sys
-from collections.abc import Callable, Collection, Hashable, Iterable
+from collections.abc import Callable, Collection, Generator, Hashable, Iterable
 from typing import Any
 
 import numpy as np
@@ -112,10 +118,12 @@ __all__ = [
     "Entry",
     "EntryCache",
     "PhaseTemplate",
+    "collecting",
     "default_retain_memory",
     "discretization",
     "memory_limit",
     "peak_rss",
+    "pinned",
     "release_memory",
     "retain_budget",
 ]
@@ -441,6 +449,54 @@ _DISCRETIZATIONS: collections.OrderedDict[tuple, Discretization] = (
 )
 
 
+#: The lists of the active `collecting` contexts, innermost last.
+_COLLECTING: list[list[tuple]] = []
+#: Keys the eviction skips, with the number of `pinned` contexts holding each.
+_PINNED: collections.Counter = collections.Counter()
+
+
+@contextlib.contextmanager
+def collecting() -> Generator[list[tuple]]:
+    """Collect ``(key, EngineMesh, topology)`` of each discretization looked up.
+
+    Yields the list, deduplicated by key, filled while the context runs.
+    Contexts nest: a lookup is recorded in every active one.
+    """
+    found: list[tuple] = []
+    _COLLECTING.append(found)
+    try:
+        yield found
+    finally:
+        # by identity: nested contexts may hold equal lists
+        del _COLLECTING[next(i for i, x in enumerate(_COLLECTING) if x is found)]
+
+
+@contextlib.contextmanager
+def pinned(meshes: Iterable[tuple]) -> Generator[None]:
+    """Serve the lookups of ``meshes`` from them, and keep them from eviction.
+
+    Each ``(key, EngineMesh, topology)`` (see `collecting`) is put back under
+    its key when the cache lacks it or holds another NGSolve mesh there. The
+    mesh is reused as it is (`to_ngsolve` never runs, so nothing is
+    collective), and the spaces on it are built again, on that mesh.
+    Pins are counted, so contexts nest.
+    """
+    meshes = tuple(meshes)
+    for key, built, topology in meshes:
+        now = _DISCRETIZATIONS.get(key)
+        if now is None or now.built is not built:
+            _DISCRETIZATIONS[key] = Discretization(built=built, topology=topology)
+        _DISCRETIZATIONS.move_to_end(key)
+        _PINNED[key] += 1
+    try:
+        yield
+    finally:
+        for key, _, _ in meshes:
+            _PINNED[key] -= 1
+            if _PINNED[key] <= 0:
+                del _PINNED[key]
+
+
 def _digest(nodes: np.ndarray) -> str:
     return hashlib.blake2b(
         np.ascontiguousarray(nodes).tobytes(), digest_size=16
@@ -464,14 +520,30 @@ def discretization(
     found = _DISCRETIZATIONS.get(key)
     if found is not None and found.topology is topology:
         _DISCRETIZATIONS.move_to_end(key)
+        _record(key, found)
         return found
     entry = Discretization(built=to_ngsolve(mesh, periodic, comm), topology=topology)
     _DISCRETIZATIONS[key] = entry
+    _record(key, entry)
     if len(_DISCRETIZATIONS) > _MAX_DISCRETIZATIONS:
+        # a pinned key stays, so the cache may hold more than its bound
         while len(_DISCRETIZATIONS) > _MAX_DISCRETIZATIONS:
-            _DISCRETIZATIONS.popitem(last=False)
+            # never the key just built: a second lookup would build another mesh
+            oldest = next(
+                (k for k in _DISCRETIZATIONS if k not in _PINNED and k != key), None
+            )
+            if oldest is None:
+                break
+            del _DISCRETIZATIONS[oldest]
         ENTRIES.free_plans_off({id(d.topology) for d in _DISCRETIZATIONS.values()})
     return entry
+
+
+def _record(key: tuple, found: Discretization) -> None:
+    """Note a lookup in every active `collecting` context, once per key."""
+    for seen in _COLLECTING:
+        if all(k != key for k, _, _ in seen):
+            seen.append((key, found.built, found.topology))
 
 
 def cached(built: EngineMesh) -> Discretization | None:
@@ -491,12 +563,20 @@ class Entry:
         handle: The prepared solver, or ``None`` if the backward needs none.
         fields: Forward fields as NumPy arrays (DOF vectors), by name.
         consumed: Whether a backward has read the entry.
+        meshes: ``(key, EngineMesh, topology)`` of each discretization the
+            forward looked up (`collecting`): the backward's `pinned` meshes.
+            They are not in `nbytes`: the handle (a factorization or a
+            preconditioner) does not reference them, so the entry is what keeps
+            them alive, but a mesh and its topology are far smaller than the
+            factors of the system on it, and the entry count is bounded by the
+            same budget and freed with the entry.
     """
 
     physics: str
     handle: Any = None
     fields: dict[str, np.ndarray] = dataclasses.field(default_factory=dict)
     consumed: bool = False
+    meshes: tuple = ()
 
     @property
     def nbytes(self) -> int:

@@ -141,7 +141,7 @@ def free_vector(eop, seed=0):
 
 def test_port_piece_is_nonpolynomial_and_never_an_operator_term(hybrid):
     model, _, op, (port,) = hybrid
-    piece = port.piece
+    (piece,) = port.pieces
     assert piece.kind == "port"
     with_port = dataclasses.replace(op, pieces=[*op.pieces, piece])
     k = 2 * math.pi * 12e9 / C0 * op.built.scale

@@ -45,6 +45,7 @@ from gfem._engine.port_mode_sensitivity import (
     SectionCotangents,
     SectionKernel,
     law_cotangents,
+    mu_law_cotangents,
 )
 from gfem._engine.port_mode_shape import ShapeForm, voltage_eulerian
 from gfem.errors import NonDifferentiableError
@@ -285,9 +286,23 @@ def mode_pass(  # noqa: PLR0912, PLR0915
         if isinstance(space, PortModeSpace):
             for key, value in law_cotangents(space.section, row, omega[i]).items():
                 laws[key] = laws.get(key, 0.0) + value
+            for key, value in mu_law_cotangents(space.section, row, omega[i]).items():
+                laws[key] = laws.get(key, 0.0) + value
         total.add(row)
     if pairs_forms:
-        total.add(kernel.explicit(pairs_forms))
+        if isinstance(space, PortModeSpace) and space.section.mu_laws:
+            # the forms read each law at their row's frequency: map the nu
+            # cotangents one frequency at a time
+            groups: dict[Any, list[Any]] = {}
+            for pair in pairs_forms:
+                groups.setdefault(pair.omega, []).append(pair)
+            for w, group in groups.items():
+                part = kernel.explicit(group)
+                for key, value in mu_law_cotangents(space.section, part, w).items():
+                    laws[key] = laws.get(key, 0.0) + value
+                total.add(part)
+        else:
+            total.add(kernel.explicit(pairs_forms))
         if derivative is not None:
             d_u += sum(derivative.pair(pair) for pair in pairs_forms).real
     # u = scale / R in metres: d u / d R = -u^2 / scale

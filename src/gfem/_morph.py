@@ -9,6 +9,8 @@ its plane (or along the line where two planes meet), held nodes not at all.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import scipy.sparse as sp
 
@@ -22,37 +24,44 @@ _RANK_TOL = 1e-8
 
 
 def p1_gradients(nodes: np.ndarray, tets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Gradients of the four P1 hat functions per tet, and the tet volumes.
+    r"""Gradients of the ``d + 1`` P1 hat functions per element, and the measures.
+
+    The dimension ``d`` is that of ``nodes``: tetrahedra in 3D, triangles in 2D.
 
     Returns:
         ``(g, vol)``: ``g[e, i]`` is the gradient of local hat function ``i``
-        on tet ``e`` (shape ``(n_tet, 4, 3)``), ``vol`` the unsigned volume.
+        on element ``e`` (shape ``(n_el, d + 1, d)``), ``vol`` the unsigned
+        volume (3D) or area (2D), :math:`|\det|/d!`.
     """
-    edges = nodes[tets[:, 1:]] - nodes[tets[:, :1]]  # (n_tet, 3, 3), rows = edges
-    inv = np.linalg.inv(edges)  # columns are the gradients of hats 1..3
-    g = np.empty((len(tets), 4, 3))
+    d = nodes.shape[1]
+    edges = nodes[tets[:, 1:]] - nodes[tets[:, :1]]  # (n_el, d, d), rows = edges
+    inv = np.linalg.inv(edges)  # columns are the gradients of hats 1..d
+    g = np.empty((len(tets), d + 1, d))
     g[:, 1:, :] = np.transpose(inv, (0, 2, 1))
     g[:, 0, :] = -g[:, 1:, :].sum(axis=1)
-    return g, np.abs(np.linalg.det(edges)) / 6
+    return g, np.abs(np.linalg.det(edges)) / math.factorial(d)
 
 
 def stiffness(nodes: np.ndarray, tets: np.ndarray, kind: str) -> sp.csr_array:
-    """The stiffened extension operator on all ``3 * n_nodes`` coordinates.
+    """The stiffened extension operator on all ``d * n_nodes`` coordinates.
 
     Each element's modulus scales as ``V_min / V_e`` (Jacobian-based
     stiffening, exponent 1), so small elements, which sit next to the
-    geometry's features, resist deformation most.
+    geometry's features, resist deformation most. In 2D the elasticity is
+    plane strain with the same Lamé pair.
 
     Args:
-        nodes: Imported node coordinates.
-        tets: Tetrahedra.
+        nodes: Imported node coordinates, ``(n, d)``.
+        tets: Tetrahedra, or triangles in 2D.
         kind: ``"elastic"`` (linear elasticity) or ``"laplace"``
             (component-wise harmonic extension).
     """
     g, vol = p1_gradients(nodes, tets)
     weight = vol.min()  # = (V_min / V_e) * V_e
     gg = np.einsum("eid,ejd->eij", g, g)
-    eye = np.eye(3)
+    d = nodes.shape[1]
+    k = d + 1
+    eye = np.eye(d)
     if kind == "laplace":
         ke = np.einsum("eij,ab->eiajb", gg, eye)
     else:
@@ -61,16 +70,25 @@ def stiffness(nodes: np.ndarray, tets: np.ndarray, kind: str) -> sp.csr_array:
             + _MU * np.einsum("eib,eja->eiajb", g, g)
             + _LAMBDA * np.einsum("eia,ejb->eiajb", g, g)
         )
-    ke = (weight * ke).reshape(len(tets), 12, 12)
-    dofs = (3 * tets[:, :, None] + np.arange(3)).reshape(len(tets), 12)
-    rows = np.repeat(dofs, 12, axis=1).ravel()
-    cols = np.tile(dofs, (1, 12)).ravel()
-    n = 3 * len(nodes)
+    ke = (weight * ke).reshape(len(tets), k * d, k * d)
+    dofs = (d * tets[:, :, None] + np.arange(d)).reshape(len(tets), k * d)
+    rows = np.repeat(dofs, k * d, axis=1).ravel()
+    cols = np.tile(dofs, (1, k * d)).ravel()
+    n = d * len(nodes)
     return sp.csr_array((ke.ravel(), (rows, cols)), shape=(n, n))
 
 
 def unit_normals(nodes: np.ndarray, tris: np.ndarray) -> np.ndarray:
-    """Unit normal of each triangle (right-hand rule on its node order)."""
+    """Unit normal of each triangle (right-hand rule on its node order).
+
+    On a 2D mesh ``tris`` are line segments ``a -> b`` and the normal is
+    :math:`(t_y, -t_x)/|t|` with :math:`t = x_b - x_a`, the direction from a
+    segment's column-0 side to its column-1 side.
+    """
+    if nodes.shape[1] == 2:
+        t = nodes[tris[:, 1]] - nodes[tris[:, 0]]
+        n = np.stack([t[:, 1], -t[:, 0]], axis=1)
+        return n / np.linalg.norm(n, axis=1, keepdims=True)
     a, b, c = (nodes[tris[:, k]] for k in range(3))
     n = np.cross(b - a, c - a)
     return n / np.linalg.norm(n, axis=1, keepdims=True)
@@ -85,11 +103,12 @@ def free_directions(
     *,
     curves: np.ndarray | None = None,
 ) -> sp.csr_array:
-    """The map from free coordinates to node displacements, ``(3 n_nodes, k)``.
+    """The map from free coordinates to node displacements, ``(d n_nodes, k)``.
 
     Nodes flagged in ``constrained`` (held or prescribed) get no free
     coordinate. A node on sliding triangles keeps the orthogonal complement of
-    their normals: a plane, a line, or nothing. Every other node moves freely.
+    their normals: a plane, a line, or nothing (in 2D a line or nothing, the
+    sliding elements being segments). Every other node moves freely.
 
     ``ties`` (`gfem._periodic.tie_classes`, the representative of each
     node) makes each tie class move as one: it is constrained if any member
@@ -102,6 +121,7 @@ def free_directions(
     direction along it, so the node gets no free coordinate rather than a
     plane to drift in.
     """
+    d = slide_normals.shape[1]
     ties = np.arange(n_nodes) if ties is None else np.asarray(ties)
     class_constrained = np.zeros(n_nodes, dtype=bool)
     np.logical_or.at(class_constrained, ties, constrained)
@@ -112,11 +132,11 @@ def free_directions(
     free = np.flatnonzero(~class_constrained & (ties == np.arange(n_nodes)))
     on_slide = np.zeros(n_nodes, dtype=bool)
     on_slide[ties[slide_tris.ravel()]] = True
-    # Interior classes: three unit columns each.
+    # Interior classes: d unit columns each.
     interior = free[~on_slide[free]]
     # Sliding classes: group the incident triangle normals per class.
     corner_node = ties[slide_tris.ravel()]
-    corner_normal = np.repeat(slide_normals, 3, axis=0)
+    corner_normal = np.repeat(slide_normals, slide_tris.shape[1], axis=0)
     order = np.argsort(corner_node, kind="stable")
     corner_node, corner_normal = corner_node[order], corner_normal[order]
     starts = np.searchsorted(corner_node, np.arange(n_nodes + 1))
@@ -127,27 +147,27 @@ def free_directions(
         rank = int((s > _RANK_TOL * s[0]).sum())
         if class_curve[v] and rank < 2:
             continue  # a curve node of flat surroundings: no free direction
-        if rank < 3:
-            basis[int(v)] = vt[rank:].T  # (3, 3 - rank), orthonormal
+        if rank < d:
+            basis[int(v)] = vt[rank:].T  # (d, d - rank), orthonormal
     # the members of each class, by representative
     by_class = np.argsort(ties, kind="stable")
     first = np.searchsorted(ties[by_class], np.arange(n_nodes + 1))
     base = np.full(n_nodes, -1)
-    base[interior] = 3 * np.arange(len(interior))
+    base[interior] = d * np.arange(len(interior))
     members = np.flatnonzero(base[ties] >= 0)
-    rows = [(3 * members[:, None] + np.arange(3)).ravel()]
-    cols = [(base[ties[members]][:, None] + np.arange(3)).ravel()]
-    vals = [np.ones(3 * len(members))]
-    k = 3 * len(interior)
+    rows = [(d * members[:, None] + np.arange(d)).ravel()]
+    cols = [(base[ties[members]][:, None] + np.arange(d)).ravel()]
+    vals = [np.ones(d * len(members))]
+    k = d * len(interior)
     for v, b in basis.items():
         for m in by_class[first[v] : first[v + 1]]:
-            rows.append(np.repeat(3 * m + np.arange(3), b.shape[1]))
-            cols.append(np.tile(k + np.arange(b.shape[1]), 3))
+            rows.append(np.repeat(d * m + np.arange(d), b.shape[1]))
+            cols.append(np.tile(k + np.arange(b.shape[1]), d))
             vals.append(b.ravel())
         k += b.shape[1]
     return sp.csr_array(
         (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-        shape=(3 * n_nodes, k),
+        shape=(d * n_nodes, k),
     )
 
 
@@ -157,13 +177,14 @@ def prescribed(
     normals: np.ndarray,
     ties: np.ndarray | None = None,
 ) -> sp.csr_array:
-    """The map from normal displacements to node displacements, ``(3 n, p)``.
+    """The map from normal displacements to node displacements, ``(d n, p)``.
 
     With ``ties`` (the representative of each node, ``nodes`` being
     representatives) parameter p moves every member of its node's tie class
     by ``normals[p]``.
     """
     p = len(nodes)
+    d = normals.shape[1]
     if ties is None:
         members, column = np.asarray(nodes), np.arange(p)
     else:
@@ -171,10 +192,10 @@ def prescribed(
         param[nodes] = np.arange(p)
         members = np.flatnonzero(param[ties] >= 0)
         column = param[ties[members]]
-    rows = (3 * members[:, None] + np.arange(3)).ravel()
-    cols = np.repeat(column, 3)
+    rows = (d * members[:, None] + np.arange(d)).ravel()
+    cols = np.repeat(column, d)
     values = normals[column].ravel()
-    return sp.csr_array((values, (rows, cols)), shape=(3 * n_nodes, p))
+    return sp.csr_array((values, (rows, cols)), shape=(d * n_nodes, p))
 
 
 def vector_extension(

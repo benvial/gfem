@@ -99,13 +99,15 @@ def requested_power_shares(
                     / ((k * per_k).real * MODE_ENERGY)
                 )
             continue
-        face = assemble(space, [(1.0, port.piece)])
+        faces = [assemble(space, [(1.0, piece)]) for piece in port.pieces]
         for j, k in enumerate(ks):
             xj = x[:, j]
             value = term.at(k)
-            bx = value.gamma0 * matvec(face, xj) + term.vectors @ (
-                value.c @ pair(term.vectors, xj)
-            )
+            # the Robin term: gamma_0 on the first piece, gamma_0 theta_g on a
+            # permeability law's
+            thetas = term.piece_thetas(k, port.pieces)
+            bx = sum(t * matvec(f, xj) for t, f in zip(thetas, faces, strict=True))
+            bx = bx + term.vectors @ (value.c @ pair(term.vectors, xj))
             omega = k * per_k
             absorbed = (
                 images

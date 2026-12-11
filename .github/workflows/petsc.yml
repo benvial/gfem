@@ -101,7 +101,9 @@ jobs:
     # to the cold build, so its limit is longer: not measured yet.
     name: MPI PETSc stack and launched direct tests (ubuntu-24.04, py3.12)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # the unit tier (about 2 h) and the launched tests (about 45 min) share
+    # this job, and hosted runners vary by a third
+    timeout-minutes: 240
     env:
       GFEM_TEST_MPI_MAX_RANKS: "4"
     steps:

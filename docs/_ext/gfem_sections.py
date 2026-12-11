@@ -39,6 +39,7 @@ CLASSES = {
         "mu_r",
         "tan_delta",
         "law",
+        "mu_law",
         "blend",
         "thermal_conductivity",
         "mass_density",

@@ -375,10 +375,11 @@ def build(
 def node_pullback(
     flux: Flux,
     model: Model,
-    where: Surface,
     e: np.ndarray,
     omega: float,
     *,
+    elements: np.ndarray,
+    faces: np.ndarray,
     comm: Any = None,
 ) -> np.ndarray:
     r"""The power's gradient in the node coordinates at fixed coefficients.
@@ -393,8 +394,20 @@ def node_pullback(
     as the flux's pieces are. The mask is topology and the field moves with
     the nodes at fixed coefficients.
 
+    Args:
+        flux: The flux whose pieces are differentiated.
+        model: The model the flux was built on.
+        e: The coefficients, held fixed.
+        omega: The angular frequency.
+        elements: The element layer the flux's pieces are restricted to, one
+            boolean per volume element (a region's triangles for a 2D
+            absorbed power).
+        faces: The faces (line segments in 2D) its surface pieces are
+            restricted to, one boolean per surface element.
+        comm: The communicator of a field across ranks.
+
     Returns:
-        ``(n_nodes, 3)``, real, per metre; under ranks summed over them, the
+        ``(n_nodes, dim)``, real, per metre; under ranks summed over them, the
         same on every rank.
     """
     from gfem._engine.domain import em_region
@@ -405,14 +418,25 @@ def node_pullback(
     op = flux.op
     built = op.built
     part = built.comm is not None
+    planar = flux.polarization is not None
     bits = {
-        "volume": _bits(where.layer, built.cell_order, "tetrahedron", part=part),
-        "surface": _bits(where.faces, built.facet_order, "triangle", part=part),
+        "volume": _bits(
+            elements,
+            built.cell_order,
+            "triangle" if planar else "tetrahedron",
+            part=part,
+        ),
+        "surface": _bits(
+            faces,
+            built.facet_order,
+            "line segment" if planar else "triangle",
+            part=part,
+        ),
     }
+    surface_kinds = ("trace", "curl trace", "tangential gradient")
     terms = [
         dataclasses.replace(
-            t,
-            elements=bits["surface" if t.kind in ("trace", "curl trace") else "volume"],
+            t, elements=bits["surface" if t.kind in surface_kinds else "volume"]
         )
         for t in operator_terms(model, op, nodes=False)
     ]

@@ -84,7 +84,7 @@ feature also runs in 2D.
 | Cross sections | {py:obj}`gfem.cross_sections`, {py:obj}`gfem.purcell_factor` | No; on a 2D model widths in m | Yes | {doc}`recipes/cross-sections` |
 | Far field | {py:obj}`gfem.far_field`, {py:obj}`gfem.beam_coupling` | Yes | Yes | {doc}`recipes/far-field` |
 | Multipoles | {py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` | Yes | Partial: multipoles | {doc}`recipes/multipoles` |
-| Optical force | {py:obj}`gfem.optical_force` | Yes | Yes | {doc}`recipes/optical-force`, {doc}`recipes/vortex-beam-torque` |
+| Optical force | {py:obj}`gfem.optical_force` | No; on a 2D model driven port columns, per metre | Yes | {doc}`recipes/optical-force`, {doc}`recipes/vortex-beam-torque` |
 
 ### Periodic surfaces
 
@@ -120,7 +120,7 @@ feature also runs in 2D.
 | Materials, material and sheet fields | {py:obj}`gfem.Material`, {py:obj}`gfem.MaterialField`, {py:obj}`gfem.SheetField` | No | Matrix | {doc}`recipes/sheet-design` |
 | Anisotropic materials, dispersive crystals | {py:obj}`gfem.Material` | No | Matrix (principal values, law parameters) | {doc}`recipes/anisotropic-materials` |
 | Dispersive materials | {py:obj}`gfem.PermittivityLaw` | No | Matrix (law parameters) | {doc}`recipes/dispersive-materials` |
-| Dispersive permeability: a scalar `mu_r` law in 3D driven and eigenmode solves | {py:obj}`gfem.PermeabilityLaw` | Yes | Driven outputs and eigenfrequency, Q by law parameters; driven by nodes; mode fields raise | {doc}`recipes/dispersive-permeability` |
+| Dispersive permeability: a scalar `mu_r` law in 3D driven, eigenmode and port mode solves, wave ports included | {py:obj}`gfem.PermeabilityLaw` | Yes | Driven outputs, port modes, eigenfrequency and Q by law parameters; driven and eigenmode outputs by nodes; mode fields by other inputs, not on periodic models | {doc}`recipes/dispersive-permeability` |
 | Material library and fit | {py:mod}`gfem.materials`, {py:obj}`gfem.fit_permittivity` | n/a | n/a | {doc}`recipes/fit-measured-data` |
 | Symmetry planes: full-device outputs, unfolded fields; wall `"both"` splits parity sectors for any `Driven` drive, with image ports and kept fields ({py:obj}`gfem.SplitField`); refused by other problems and by `gfem.multipoles` | {py:obj}`gfem.SymmetryPlane`, `Model(symmetry_planes=)` with {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode`, {py:obj}`gfem.PortMode` | No; a `z` plane needs 3D | Yes, not the plane position | {doc}`recipes/cross-sections` |
 | Perfectly matched layer | {py:obj}`gfem.PML` | Yes; also 2D sections in mechanical modes | Yes, not layer parameters | {doc}`recipes/perfectly-matched-layer` |
@@ -205,8 +205,8 @@ returning a wrong value:
 | **Designs at wave ports** | Renormalize S where a port meets a fixed line; eigenmode solves raise {py:obj}`gfem.PortGeometryError` | {doc}`recipes/port-mode-gradient` |
 | **Bent port modes** | Materials invariant about the bend axis; no mirror across the guide. Kerr is the only bend-aware overlap: `three_wave_coupling`, `second_harmonic`, `spdc`, `sfwm`, `raman_gain`, `free_carriers`, and Kerr with anisotropy or a birefringent index refuse a bent mode, `kerr_coupling` refuses a straight mode with a bent one, `junction_coupling` refuses line ports and a traced `mu_r`. $n_g$, $\beta_k$, $D$ and node coordinates raise under `jax.grad` | {doc}`recipes/waveguide-bends` |
 | **Group index and dispersion** | `PortMode` results only; not differentiable | {doc}`recipes/waveguide-dispersion` |
-| **2D models** | One polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance, optical force or heating coupling | {doc}`recipes/2d-models` |
-| **Dispersive permeability** | A scalar `mu_r` law in 3D driven and eigenmode solves. Raises: port modes and wave ports with a law region on the face, 2D, Floquet faces, `Absorbing` faces on the region, estimators and refinement, Kerr, first-order shifts, Purcell in the region, background layers, `MaterialField` and blends, a law per axis | {doc}`recipes/dispersive-materials` |
+| **2D models** | One polarization; driven, eigenmode (no line wave ports), electrostatic, piezo and mechanics only; no participations, characteristic impedance or heating coupling; shape gradients move lines | {doc}`recipes/2d-models` |
+| **Dispersive permeability** | A scalar `mu_r` law in 3D driven, eigenmode and port mode solves, wave ports included. Raises: 2D, Floquet faces, an eigenmode `Absorbing` face on the region, a second-order port absorbing edge beside it, a permittivity and a permeability law beside an absorbing boundary, a pole, $\mu_r=0$ or $\mathrm{Re}\,\mu_r\le0$ in a port section or behind an `Absorbing` face, split-symmetry wave ports on it, traced $Z_{PI}$, $Z_{VI}$ by the law, mode-field gradients by the law or on a periodic model, estimators and refinement, Kerr, first-order shifts, Purcell in the region, background layers, `MaterialField` and blends, a law per axis | {doc}`recipes/dispersive-permeability` |
 | **Dispersive materials** | One law, or three along the principal axes of a crystal (2D, Kerr, blends and refinement raise); a target in the {term}`unresolved band` raises; outside the {term}`fitted range`, a solve warns | {doc}`recipes/dispersive-materials` |
 | **Mode-field gradients** | Isolated modes, direct solver, CPU, one process; on periodic models no lumped value or wave-port `q_port` | {doc}`recipes/eigenmode-gradient` |
 | **Quantum metrics** | One junction, transmon regime; checked against identities, not a measured device | {doc}`recipes/quantum-metrics` |

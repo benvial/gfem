@@ -208,21 +208,24 @@ def test_a_traced_material_in_the_layer_raises(mesh):
         jax.grad(objective)(jnp.asarray(3.476**2))
 
 
-def test_a_traced_material_of_a_lossy_region_raises(mesh):
+def test_a_traced_material_of_a_lossy_region_is_differentiated(mesh):
     objective = objective_of(
         mesh,
         "Ez",
         lambda f, m: gfem.dissipated_power(f, model=m)["core_mid"],
         leaf="eps_mid",
     )
-    with pytest.raises(gfem.NonDifferentiableError, match="stop_gradient"):
-        jax.grad(objective)(jnp.asarray(3.476**2))
+    eps = jnp.asarray(3.476**2)
+    assert_gradient_matches(objective, eps, [np.array(1.0)], step=STEP)
 
 
 @pytest.mark.parametrize("pol", ["Ez", "Hz"])
-def test_a_traced_complex_permittivity_at_zero_loss_is_refused(mesh, pol):
+def test_a_traced_complex_permittivity_at_zero_loss_is_differentiated(mesh, pol):
     # eps = n^2 - 1j t has a derivative in t at t = 0 although its value is
-    # real there: a silent zero would be wrong, so it is read and refused
+    # real there: the complex dtype makes the region lossy, so the gradient is
+    # the lossy one, not a silent zero. Negative t is gain, which a material
+    # field refuses, so the difference is taken at t = 0.05, clear of zero by
+    # more than its largest sample offset 2 * STEP.
     def objective(t):
         eps = 3.476**2 - 1j * t
         model = make_model(mesh, eps_left=eps, tan_mid=0.0)
@@ -231,25 +234,22 @@ def test_a_traced_complex_permittivity_at_zero_loss_is_refused(mesh, pol):
         field = result.e_field(F) if pol == "Ez" else result.h_field(F)
         return gfem.dissipated_power(field, model=model)["core_left"]
 
-    with pytest.raises(gfem.NonDifferentiableError, match="stop_gradient"):
-        jax.grad(objective)(jnp.asarray(0.0))
+    assert float(jax.grad(objective)(jnp.asarray(0.0))) != 0.0
+    assert_gradient_matches(objective, jnp.asarray(0.05), [np.array(1.0)], step=STEP)
 
 
-def test_node_coordinates_of_a_measurement_are_not_differentiable_on_2d(mesh):
-    model = make_model(mesh)
-    field, _, _ = solve(model, "Ez")
-
+def test_node_coordinates_of_a_measurement_are_differentiated_on_2d(mesh):
+    # the whole chain: nodes move the solve and the measurement alike
     def objective(shift):
-        nodes = jnp.asarray(mesh.nodes) + shift * jnp.asarray([1.0, 0.0])
+        # a strain along x: a smooth, valid-quality morph
+        nodes = jnp.asarray(mesh.nodes) * (1.0 + shift * jnp.asarray([1.0, 0.0]))
         moved = mesh.with_nodes(nodes)
-        return gfem.power_flow(
-            dataclasses.replace(field, mesh=moved),
-            left_of(0.5),
-            model=make_model(moved),
-        )
+        model = make_model(moved)
+        problem = gfem.Driven([F], excite="p1", polarization="Ez", keep_fields=True)
+        result = gfem.solve(model, problem, options=DIRECT)
+        return gfem.power_flow(result.e_field(F), left_of(0.5), model=model)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="2D measurements"):
-        jax.grad(objective)(0.0)
+    assert_gradient_matches(objective, jnp.asarray(0.0), [np.array(1.0)], step=1e-3)
 
 
 def test_a_field_that_is_not_ez_or_hz_is_refused(mesh):

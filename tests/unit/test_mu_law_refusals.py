@@ -107,23 +107,27 @@ def test_a_2d_line_port_section_refuses(tmp_path):
         _line_section._materials(model, port, cells)
 
 
-def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
+def test_a_wave_port_or_port_mode_on_a_mu_law_face_solves(tmp_path):
     from gfem._port_section import port_section
 
     model = _guide(tmp_path, RING_MATERIAL)
-    where = MENTIONS.format(region="g")
-    # the section build is the one place a port reads the permeability
-    with pytest.raises(NotImplementedError, match=r"WavePort 'p'.*" + where):
-        port_section(model, model.ports[0])
-    # a solve refuses before it reaches the port
-    with pytest.raises(NotImplementedError, match=where):
-        _solve_driven(model, excite=["p"])
-    with pytest.raises(NotImplementedError, match=where):
-        gfem.solve(model, gfem.PortMode("p", frequency=[12e9]), options=OPTIONS)
+    # the section holds the law (it reads 1/mu_inf and the law at a frequency)
+    assert [r for r, _ in port_section(model, model.ports[0]).mu_laws] == ["g"]
+    # a driven solve reads the law in the port's Robin term at each frequency:
+    # a matched guide does not reflect its own mode (tests/verification/
+    # test_mu_law_wave_ports.py has the closed forms)
+    # (20 GHz: mu(12 GHz) is near zero, below the guide's cutoff)
+    solved = gfem.solve(model, gfem.Driven([20e9], excite=["p"]), options=OPTIONS)
+    assert np.isfinite(np.asarray(solved.s.values)).all()
+    # an eigenmode problem reads it at the complex eigenfrequency: the root
+    # against the frozen model is tests/verification/test_mu_law_wave_ports.py
+    # a port mode reads the law at its own frequency (above the guide's cutoff)
+    result = gfem.solve(model, gfem.PortMode("p", frequency=[20e9]), options=OPTIONS)
+    assert np.isfinite(np.asarray(result.gamma)).all()
 
 
-def test_a_wave_port_away_from_a_mu_law_region_is_not_refused(tmp_path):
-    """The port section reads only the regions on its face."""
+def test_both_faces_of_a_guide_with_a_mu_law_region_build_a_section(tmp_path):
+    """The port section reads the regions on its face, a law or not."""
     layers = [("g", gfem.Material(), 6.0), ("h", RING_MATERIAL, 3.0)]
     path = tmp_path / "two.msh"
     mesh = wp.ported_guide(path, layers, left_port=True)
@@ -132,9 +136,8 @@ def test_a_wave_port_away_from_a_mu_law_region_is_not_refused(tmp_path):
     )
     from gfem._port_section import port_section
 
-    port_section(model, model.ports[0])  # the "g" face holds no law
-    with pytest.raises(NotImplementedError, match=MENTIONS.format(region="h")):
-        port_section(model, model.ports[1])
+    assert port_section(model, model.ports[0]).mu_laws == ()  # the "g" face
+    assert [r for r, _ in port_section(model, model.ports[1]).mu_laws] == ["h"]
 
 
 def test_floquet_faces_refuse_a_mu_law_behind_them(tmp_path):
@@ -164,9 +167,13 @@ def test_effective_medium_cannot_meet_a_mu_law_medium(tmp_path):
 
 def test_an_absorbing_face_on_a_mu_law_region_refuses(tmp_path):
     model = _plate(tmp_path, boundaries=[gfem.Absorbing("bottom")])
-    for dispersive in (False, True):
-        with pytest.raises(NotImplementedError, match=r"Absorbing 'bottom'.*'a'"):
-            terms.check_absorbing(model, dispersive=dispersive)
+    # the eigenmode problem refuses it: sqrt(eps / Re mu(omega)) is not analytic
+    with pytest.raises(
+        NotImplementedError, match=r"Absorbing 'bottom'.*'a'.*not analytic"
+    ):
+        terms.check_absorbing(model)
+    # a driven sweep admits it (tests/unit/test_mu_law_absorbing.py solves it)
+    terms.check_absorbing(model, dispersive=True)
     # a face on the constant region of the same model is read as before
     other = _plate(tmp_path, boundaries=[gfem.Absorbing("top")])
     terms.check_absorbing(other)

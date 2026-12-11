@@ -44,6 +44,8 @@ from gfem.errors import NonDifferentiableError
 from gfem.problems import Bend
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from gfem.model import Model
     from gfem.results import PortModeResult
 
@@ -114,32 +116,49 @@ class _Pairing:
     :math:`\nu_{tt}` and the trial gradient of :math:`e_n`, respectively
     the trial tangential field; ``dg`` and ``dt`` their derivatives by the
     radius (metres), ``None`` for a straight mode.
+
+    Each is a tuple over the pieces of :math:`\nu_{tt}`: the stored
+    :math:`1/\mu_\infty` first, then one per permeability law, combined at a
+    frequency with :math:`\theta_g(\omega)` (``thetas``; the pairing is not
+    conjugated). One piece, used as is, without a permeability law.
     """
 
-    g: sp.csr_matrix
-    t: sp.csr_matrix
-    dg: sp.csr_matrix | None
-    dt: sp.csr_matrix | None
+    g: tuple[sp.csr_matrix, ...]
+    t: tuple[sp.csr_matrix, ...]
+    dg: tuple[sp.csr_matrix, ...] | None
+    dt: tuple[sp.csr_matrix, ...] | None
     scale: float
     free: np.ndarray
     ndof: int
+    thetas: Callable[[float], np.ndarray] = lambda _omega: np.zeros(0, complex)
+
+    def _mix(self, pieces: tuple[sp.csr_matrix, ...], omega: float):
+        """``pieces[0] + sum_g theta_g(omega) pieces[1 + g]``."""
+        if len(pieces) == 1:
+            return pieces[0]
+        out = pieces[0]
+        for theta, piece in zip(self.thetas(omega), pieces[1:], strict=True):
+            out = out + complex(theta) * piece
+        return out
 
     def at(self, gamma: complex, omega: float) -> sp.csr_matrix:
         r""":math:`P = c\,(G + \gamma T)`, for ``gamma`` in 1/m."""
         c = complex(-0.5j * self.scale / (omega * scipy.constants.mu_0))
-        return c * (self.g + complex(gamma) * self.scale * self.t)
+        g, t = self._mix(self.g, omega), self._mix(self.t, omega)
+        return c * (g + complex(gamma) * self.scale * t)
 
     def d_gamma(self, omega: float) -> sp.csr_matrix:
         r""":math:`\partial P/\partial\gamma` with ``gamma`` in 1/m."""
         c = complex(-0.5j * self.scale / (omega * scipy.constants.mu_0))
-        return c * self.scale * self.t
+        return c * self.scale * self._mix(self.t, omega)
 
     def d_radius(self, gamma: complex, omega: float) -> sp.csr_matrix | None:
         r""":math:`\partial P/\partial R` at fixed ``gamma``, ``None`` straight."""
         if self.dg is None or self.dt is None:
             return None
         c = complex(-0.5j * self.scale / (omega * scipy.constants.mu_0))
-        return c * (self.dg + complex(gamma) * self.scale * self.dt)
+        dg, dt = self._mix(self.dg, omega), self._mix(self.dt, omega)
+        return c * (dg + complex(gamma) * self.scale * dt)
 
 
 def _pairing(model: Model, spec: _Spec, mode: _Mode, radius: float) -> _Pairing:
@@ -158,21 +177,35 @@ def _pairing(model: Model, spec: _Spec, mode: _Mode, radius: float) -> _Pairing:
     with task_manager(1, None):
         space = PortModeSpace(section, mode.order)
         (et, en), (vt, _) = space.space.TnT()
-        nu = space._coef["nu_tt"]  # noqa: SLF001
         dx = space._dx()  # noqa: SLF001
-        g = space._matrix([vt * (nu * ngs.grad(en)) * dx])  # noqa: SLF001
-        t = space._matrix([vt * (nu * et) * dx])  # noqa: SLF001
+        # a permeability law's region is its own piece of nu_tt, combined with
+        # theta(omega) at each row's frequency
+        pieces = space.nu_tt_pieces
+        g = tuple(space._matrix([vt * (nu * ngs.grad(en)) * dx]) for nu in pieces)  # noqa: SLF001
+        t = tuple(space._matrix([vt * (nu * et) * dx]) for nu in pieces)  # noqa: SLF001
         dg = dt = None
         if bend is not None:
             u = space.bend_u
             assert u is not None  # noqa: S101
             assert section.bend is not None  # noqa: S101
-            dnu = nu.Diff(u)
             # u = scale / R in m: d u / d R = -u^2 / scale
             chain = -(section.bend.inverse_radius**2) * section.scale
-            dg = chain * space._matrix([vt * (dnu * ngs.grad(en)) * dx])  # noqa: SLF001
-            dt = chain * space._matrix([vt * (dnu * et) * dx])  # noqa: SLF001
-    return _Pairing(g, t, dg, dt, float(section.scale), space.free, space.space.ndof)
+            dnus = [nu.Diff(u) for nu in pieces]
+            dg = tuple(
+                chain * space._matrix([vt * (dnu * ngs.grad(en)) * dx])  # noqa: SLF001
+                for dnu in dnus
+            )
+            dt = tuple(chain * space._matrix([vt * (dnu * et) * dx]) for dnu in dnus)  # noqa: SLF001
+    return _Pairing(
+        g,
+        t,
+        dg,
+        dt,
+        float(section.scale),
+        space.free,
+        space.space.ndof,
+        space.mu_thetas,
+    )
 
 
 def _matrices(spec: _Spec, leaves: tuple[Any, ...], radii: np.ndarray):

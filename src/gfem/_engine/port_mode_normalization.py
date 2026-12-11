@@ -191,10 +191,9 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
     ``fields``, ``mass``, ``y``, ``gamma``, ``omega``, ``volts``, ``polarity``
     and ``reference`` are the forward's. The cotangents are those of
     :math:`z`, of the voltage and of the power phase (zeros by default;
-    ``fields`` must expose its forms, `SectionReduction.forms`).
+    ``fields`` must expose its forms, `SectionReduction.forms`, and their slopes).
     """
     n = len(y)
-    g_form, t_form, ln, lt = fields.forms()
     scale = fields.space.section.scale
     mu0 = scipy.constants.mu_0
     images = fields.space.section.images
@@ -212,6 +211,9 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
     for i in reversed(range(n)):
         row = norm.rows[i]
         gam = gamma[i]
+        # the forms read the permeability laws at this row's frequency
+        g_form, t_form, ln, lt = fields.forms(omega[i])
+        slopes = fields.form_slopes(omega[i])
         zb = z_bar[i]
         if volts is not None:
             zb = zb + voltage_bar[i] * volts
@@ -225,8 +227,16 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
             zb1 = zb1 - 1j * g_bar * (ln + gam * lt)
             gamma_bar[i] += -1j * g_bar * (lt @ row.z1)
             lifted = w @ row.z1
-            pairs.append(FormPair("gauge_n", None, lifted, -1j * g_bar))
-            pairs.append(FormPair("gauge_t", None, lifted, -1j * g_bar * gam))
+            if slopes is not None:
+                # the gauge reads theta: dg/domega = -i (dl_n + gamma dl_t) z1
+                dln, dlt = slopes[2], slopes[3]
+                omega_bar[i] += float(
+                    (g_bar * (-1j) * (dln @ row.z1 + gam * (dlt @ row.z1))).real
+                )
+            pairs.append(FormPair("gauge_n", None, lifted, -1j * g_bar, omega=omega[i]))
+            pairs.append(
+                FormPair("gauge_t", None, lifted, -1j * g_bar * gam, omega=omega[i])
+            )
         elif row.kind == "largest":
             zb1 = zb1 + g_bar * _row(w, row.entry)
         elif row.kind == "polarity":
@@ -252,10 +262,16 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
         )
         pref = 0.5 * scale * 1j / (omega[i] * mu0)
         # P = pref Q(z0) with pref proportional to 1/omega, a real omega
-        omega_bar[i] = float((p_bar * (-row.power / omega[i])).real)
+        omega_bar[i] += float((p_bar * (-row.power / omega[i])).real)
         z0 = row.z0
         zc = z0.conj()
         gc = gam.conjugate()
+        if slopes is not None:
+            # the power reads conj(theta(omega)): dP/domega through dG and dT
+            dg, dt = slopes[0], slopes[1]
+            omega_bar[i] += float(
+                (p_bar * pref * (z0 @ (dg @ zc) + gc * (z0 @ (dt @ zc)))).real
+            )
         gz, tz = g_form @ zc, t_form @ zc
         zb0 = zb0 + p_bar * pref * (gz + gc * tz)
         zb0 = zb0 + np.conj(p_bar * pref * (g_form.T @ z0 + gc * (t_form.T @ z0)))
@@ -264,10 +280,22 @@ def normalize_vjp(  # noqa: PLR0915, PLR0917
         # the pairs differentiate the meshed integrals; the forms above are the
         # full port's, `images` times those
         pairs.append(
-            FormPair("power_g", lifted0, lifted0.conj(), p_bar * pref * images)
+            FormPair(
+                "power_g",
+                lifted0,
+                lifted0.conj(),
+                p_bar * pref * images,
+                omega=omega[i],
+            )
         )
         pairs.append(
-            FormPair("power_t", lifted0, lifted0.conj(), p_bar * pref * gc * images)
+            FormPair(
+                "power_t",
+                lifted0,
+                lifted0.conj(),
+                p_bar * pref * gc * images,
+                omega=omega[i],
+            )
         )
         # the coordinates are (y_t / gamma, y_n)
         np.add.at(y_bar[i], src, np.where(tangential, zb0 / gam, zb0))

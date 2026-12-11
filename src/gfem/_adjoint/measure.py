@@ -34,6 +34,7 @@ Each such input has one shape on all ranks, so that every rank runs each callbac
 from __future__ import annotations
 
 import functools
+import weakref
 from collections.abc import Mapping
 from typing import Any
 
@@ -150,12 +151,55 @@ def measure_vjp(kernel: Any, inputs: Mapping[str, Any]) -> dict[str, jax.Array]:
 
 def _forward(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """``kernel.forward``, as a collective call under the kernel's communicator."""
+    from gfem._engine import cache
+
     comm = getattr(kernel, "comm", None)
     with _mpi.section(comm):
         _mpi.check_call(
             comm, f"the forward of {kernel.name}", _replicated(kernel, values)
         )
-        return kernel.forward(values)
+        with cache.collecting() as meshes:
+            out = kernel.forward(values)
+        _remember(kernel, meshes)
+        return out
+
+
+def _remember(kernel: Any, meshes: list[tuple]) -> None:
+    """Keep the NGSolve meshes the kernel's last build looked up, weakly.
+
+    A kernel keeps the finite-element state of its last design (flux, fields,
+    forms) across calls and rebuilds it when the design changes. That state
+    lives on the NGSolve meshes the build looked up, and a backward that reads
+    it must integrate on those same meshes: a mesh looked up again after the
+    discretization cache evicted it is a rebuilt copy, and mixing the two
+    evaluates one on the other by point search, which is wrong on boundary
+    elements.
+
+    A call that finds the state cached (another coefficient set at the same
+    design: ``lax.map``, ``scan``, a sequential ``vmap``) looks nothing up, so
+    only a call that looked something up replaces the kept meshes: they are
+    those of the state in the kernel's cache. They are held by weak reference,
+    because the state's operators hold their meshes: the kept set then lives
+    exactly as long as that state and adds no memory to what the kernel
+    already keeps, however many designs a jitted loop runs. A kernel that
+    keeps no state keeps nothing, and its backward rebuilds all of it from one
+    lookup.
+    """
+    if meshes:
+        kernel.__dict__["_state_meshes"] = tuple(
+            (key, weakref.ref(built), weakref.ref(topology))
+            for key, built, topology in meshes
+        )
+
+
+def _alive(kernel: Any) -> tuple:
+    """The ``(key, EngineMesh, topology)`` the kernel's state still lives on."""
+    out = []
+    for key, built, topology in kernel.__dict__.get("_state_meshes", ()):
+        b, t = built(), topology()
+        if b is not None and t is not None:
+            out.append((key, b, t))
+    return tuple(out)
 
 
 def _replicated(kernel: Any, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -182,7 +226,12 @@ def _host_backward(
             f"the backward of {kernel.name}",
             _replicated(kernel, values) | cotangent,
         )
-        grads = kernel.backward(values, cts, tuple(names[i] for i in wanted))
+        from gfem._engine import cache
+
+        # a backward that finds no state rebuilds it, and keeps its meshes
+        with cache.pinned(_alive(kernel)), cache.collecting() as built:
+            grads = kernel.backward(values, cts, tuple(names[i] for i in wanted))
+        _remember(kernel, built)
     out = []
     for i in wanted:
         leaf = values[names[i]]

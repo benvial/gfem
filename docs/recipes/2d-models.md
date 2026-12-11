@@ -62,7 +62,7 @@ ez = result.e_field(f0, excite="p1")  # E_z in V/m for 1 W/m incident
 values = ez.at(np.array([[0.0, 0.0], [-2e-6, 0.0]]))  # one value per (x, y), m
 ```
 
-Draw $E_z$ on its mesh; a `Field.recovered()` draws the same way:
+Draw $E_z$ on its mesh:
 
 ```python
 import matplotlib.pyplot as plt
@@ -80,7 +80,6 @@ fig.savefig("bend-ez.png")
 
 - In Hz read $H_z$, A/m, with `result.h_field(f0, excite="p1")`; the other
   component raises `ValueError` naming the right one.
-- `ez.to_vtu("bend.vtu")` writes the field for ParaView.
 - S follows the electric field in both polarizations.
 
 ## Line ports
@@ -161,8 +160,7 @@ An exterior line no boundary names is a PMC.
 
 ## Absorbing boundaries
 
-{py:obj}`gfem.Absorbing` works in both polarizations at first or second order;
-the second absorbs oblique waves better.
+{py:obj}`gfem.Absorbing` works in both polarizations, at first or second order.
 
 ## Sources
 
@@ -210,20 +208,41 @@ def material(rho):
 - The solve samples the pixels' bilinear interpolation inside each triangle:
   a material edge is not rounded to whole triangles.
 - `grid.to_elements(rho)` is bound to the grid, not one value per triangle:
-  `np.asarray` of it raises. Plot `rho` on `grid.x` and `grid.y` with the 0.5
-  contour as the material edge.
+  `np.asarray` of it raises.
 - `jax.grad` of any S functional goes through the solve to the pixels, in both
   polarizations. A design at a line port differentiates through the port's
-  mode, `PortMode`'s `n_eff` and field values included. Node
-  coordinates, law parameters and boundary values are not differentiated.
+  mode, `PortMode`'s `n_eff` and field values included. Node coordinates
+  differentiate for port columns ({ref}`shape-gradients-2d`); law parameters
+  and boundary values do not.
 - Hz takes blends of constant permittivities only: a law or a conductivity in
   a blend raises. A {py:obj}`gfem.Material` region with one is accepted.
+
+(shape-gradients-2d)=
+
+## Shape gradients
+
+{py:obj}`gfem.shape.boundary_morph` moves a line of the mesh; line ports stay
+put. `guide` has a core bounded by the line `core_wall`:
+
+```python
+morph = gfem.shape.boundary_morph(guide, "core_wall", grows="core")
+
+
+def transmission(dw):  # the core widens by dw metres
+    moved = guide.replace(mesh=morph(dw / 2 * jnp.ones(morph.n_params)))
+    s = gfem.solve(moved, problem).s
+    return jnp.abs(s["p2", "p1"][0]) ** 2
+
+
+grad = jax.grad(transmission)(0.0)  # per metre of width
+```
+
+See {doc}`shape-gradient`.
 
 ## Check your results
 
 - **Port mode.** `PortMode(...).n_eff` matches the symmetric slab guide's
   closed form, as in the {doc}`bend tutorial <../tutorials/bend>`.
-- **Power balance.** $|S_{11}|^2 + |S_{21}|^2 \le 1$, $S_{12} = S_{21}$.
 - **Element order.** Solve at `order=3`; the change in S bounds the error.
 - **Slab.** Ez gives the same S as a slab; Hz differs by a few $10^{-3}$.
 
@@ -241,10 +260,12 @@ A 2D model raises `NotImplementedError` for these, naming the alternative
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;
-- participations, characteristic impedance, far fields, multipoles, optical
-  force and the heating coupling to thermal problems (slab only);
-- mesh refinement, error estimates, moved nodes (change the mesh in gmsh;
-  {doc}`piezoelectric-gradient` takes node maps).
+- participations, characteristic impedance, far fields, multipoles and the
+  heating coupling to thermal problems (slab only);
+- mesh refinement, error estimates;
+- node gradients of sources, adaptive sweeps, layer grids and symmetry planes,
+  and moved nodes in `Eigenmode`, `Electrostatic` and `PortMode` solves
+  ({doc}`piezoelectric-gradient` takes node maps).
 
 `sweep="adaptive"` works on a 2D model, with `samples=` for gradients; see
 {doc}`adaptive-sweep-gradient`.

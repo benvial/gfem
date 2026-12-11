@@ -2814,8 +2814,9 @@ class DrivenRule:
         """
         if self.comm is None or self.problem.wave_vector is None:
             return None
-        if kind[0] == "law":
-            what = "gradients with respect to a permittivity law's parameters"
+        if kind[0] in ("law", "mu_law"):
+            noun = "permittivity" if kind[0] == "law" else "permeability"
+            what = f"gradients with respect to a {noun} law's parameters"
         elif kind == ("nodes",) and self.port_design.groups:
             what = "gradients with respect to the node coordinates of a wave port face"
         elif self.port_design.reading(kind):
@@ -5275,6 +5276,13 @@ _WAVE_HOLDERS = {
             "unless sliding_ports names them)."
         ),
     ),
+    "line": (
+        "a 2D model",
+        (
+            "Keep every node of a line port's line at its imported position: "
+            "gfem.shape.boundary_morph holds them."
+        ),
+    ),
     "reciprocal": (
         "Driven(source_fields=False)",
         (
@@ -5289,6 +5297,8 @@ _WAVE_HOLDERS = {
 def _reason(waves: str | None, port: Any) -> str:
     """Why a moved wave or Floquet port face is refused, held by ``waves``."""
     holder, remedy = _WAVE_HOLDERS[waves or "eigenmode"]
+    if waves == "line":
+        return f"{holder} holds its line ports' lines. {remedy}"
     if isinstance(port, FloquetPort):
         return f"{holder} holds Floquet port faces. {_FLOQUET_REMEDY}"
     return f"{holder} holds wave port faces. {remedy}"
@@ -5300,9 +5310,9 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
     Shape gradients treat a lumped port's geometry (its terms, excitation
     and voltage) as frozen: exact for every displacement that holds the
     ports. A wave port's or Floquet port's face is held only where ``waves``
-    names who holds it (``"eigenmode"``, ``"incident"`` or ``"reciprocal"``):
-    the driven port pass and the Floquet node pass differentiate a moved face
-    (``None``).
+    names who holds it (``"eigenmode"``, ``"incident"``, ``"reciprocal"`` or
+    ``"line"``): the driven port pass and the Floquet node pass differentiate a
+    moved face (``None``).
 
     Raises:
         PortGeometryError: A node of a held port surface has moved.
@@ -5317,7 +5327,7 @@ def check_ports_held(model: Model, *, waves: str | None = "eigenmode") -> None:
         if wave and waves is None:
             continue
         for surface in surfaces_of(port):
-            on = mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag]
+            on = mesh.surface_elements[mesh.elements(surface)]
             off = np.unique(on)[moved[np.unique(on)]]
             if len(off):
                 distance = np.linalg.norm(
@@ -6243,12 +6253,17 @@ class PortDesign:
     sheets: dict[int, tuple[str, ...]]
     #: The wave ports whose face shares an edge with an `Absorbing` surface.
     absorbing: frozenset[str] = frozenset()
+    #: The wave ports whose face holds a region with a permeability law.
+    mu_law: frozenset[str] = frozenset()
 
     @classmethod
     def of(cls, model: Model, *, sheets: bool = True) -> PortDesign:
         """The port design of ``model``; without ``sheets``, no sheet map."""
+        regions = _port_regions(model)
+        laws = {lr.region for lr in dispersion.mu_law_regions(model)}
         return cls(
-            regions=_port_regions(model),
+            regions=regions,
+            mu_law=frozenset(p for p, rs in regions.items() if laws.intersection(rs)),
             groups={
                 p.name: group
                 for group in wave_port_surfaces(model.ports).values()
@@ -6267,7 +6282,7 @@ class PortDesign:
             return tuple(self.regions)
         if (is_lumped(kind) and kind[0] == "boundary") or is_sheet(kind):
             return self.sheets.get(kind[1], ())
-        if kind[0] not in ("material", "law"):
+        if kind[0] not in ("material", "law", "mu_law"):
             return ()
         return tuple(p for p, regions in self.regions.items() if kind[1] in regions)
 
@@ -6317,8 +6332,9 @@ class PortDesign:
             )
         region = kind[1]
         leaf = (
-            f"the permittivity law of model.materials[{region!r}]"
-            if kind[0] == "law"
+            f"the {'permittivity' if kind[0] == 'law' else 'permeability'} law of "
+            f"model.materials[{region!r}]"
+            if kind[0] in ("law", "mu_law")
             else f"model.materials[{region!r}].{kind[2]}"
         )
         raise PortGeometryError(
