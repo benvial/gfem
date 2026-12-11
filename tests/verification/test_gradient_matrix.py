@@ -138,6 +138,7 @@ from gradient_cases import (  # the port mode cells
     LUMPED,
     LUMPED_TARGET,
     MIRRORED_TARGET,
+    MU_COVER_LAW,
     OMEGA_WEIGHT,
     PORT_MODE_FREQUENCIES,
     PORT_MODE_POLARITY,
@@ -937,6 +938,11 @@ def _port_mode_cells() -> list[Cell]:
         # the face stretches in its plane; the strip's nodes inside the layer
         Cell("port_mode", "nodes", "direct"),
         Cell("port_mode", "nodes", "direct", variant="pml"),
+        # a permeability law on the face: its parameters, a frozen one beside
+        # the eps_r design, the nodes of a face that holds one
+        Cell("port_mode", "mu_law", "direct"),
+        Cell("port_mode", "eps_r", "direct", variant="mu_beside"),
+        Cell("port_mode", "nodes", "direct", variant="mu"),
         # the sheet's fill and the Impedance's R, L, C beside the face
         Cell("port_mode", "fill", "direct", variant="conductor"),
         Cell("port_mode", "fill", "direct", variant="impedance"),
@@ -4909,6 +4915,12 @@ def _port_mode_lower(d: Designs, cell: Cell, options, seed: int) -> Case:
     def objective(p):
         field = gfem.MaterialField(**{**others, name: p}, axes=axes)
         model = port_mode_line(mesh, field, path=polarity is None, polarity=polarity)
+        if cell.variant == "mu_beside":
+            # a frozen permeability law in the layer beside the design: a
+            # MaterialField holds no law, so it sits on "hi"
+            model = model.with_material(
+                "hi", gfem.Material(eps_r=2.0, mu_r=MU_COVER_LAW)
+            )
         result = gfem.solve(model, problem, options=options)
         return port_mode_functional(result, PORT_MODE_FREQUENCIES)
 
@@ -5056,12 +5068,32 @@ def _port_mode_law(
     return _law_case(objective, COVER_LAW, seed)
 
 
+def _port_mode_mu_law(d: Designs, cell: Cell, options, seed: int) -> Case:  # noqa: ARG001
+    """The lower layer's permeability-law parameters, normalized (`MU_COVER_LAW`)."""
+    options = _port_mode_tight(options)
+    mesh = d.wave_mesh
+    problem = gfem.PortMode("p1", PORT_MODE_FREQUENCIES)
+
+    def objective(t):
+        lower = gfem.Material(eps_r=2.5, mu_r=scaled_law(MU_COVER_LAW, t))
+        result = gfem.solve(port_mode_line(mesh, lower), problem, options=options)
+        return port_mode_functional(result, PORT_MODE_FREQUENCIES)
+
+    return _law_case(objective, MU_COVER_LAW, seed)
+
+
 def _port_mode_nodes(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """Gamma and Z_PV of p1 as the side walls move, with the faces sliding."""
+    """Gamma and Z_PV of p1 as the side walls move, with the faces sliding.
+
+    Variant ``mu``: the lower layer holds a frozen permeability law.
+    """
     if cell.variant == "pml":
         return _port_mode_pml_nodes(d, cell, options, seed)
     options = _port_mode_tight(options)
-    model = port_mode_line(d.wave_mesh, gfem.Material(eps_r=4.0, tan_delta=0.05))
+    lower = gfem.Material(eps_r=4.0, tan_delta=0.05)
+    if cell.variant == "mu":
+        lower = gfem.Material(eps_r=4.0, tan_delta=0.05, mu_r=MU_COVER_LAW)
+    model = port_mode_line(d.wave_mesh, lower)
     problem = gfem.PortMode("p1", PORT_MODE_FREQUENCIES)
     morph = boundary_morph(model, "side", sliding_ports=("p1", "p2"))
 
@@ -5143,6 +5175,7 @@ PORT_MODE_BUILDERS = {
         for name in ("eps_r", "conductivity", "tan_delta", "mu_r", "eps_r_axes")
     },
     ("port_mode", "law"): _port_mode_law,
+    ("port_mode", "mu_law"): _port_mode_mu_law,
     ("port_mode", "fill"): _port_mode_sheet,
     ("port_mode", "lumped"): _port_mode_sheet,
 }
@@ -5487,7 +5520,7 @@ def _unsplit(cells):
 def test_gradient_matrix_matches_central_differences(designs, cell):
     case = _case(designs, cell, production=False)
     grad = jax.grad(case.objective)(case.p)
-    if cell.input == "law":
+    if cell.input in ("law", "mu_law"):
         # every normalized law parameter moves the objective; on the
         # electrostatic problem, every one its static permittivity reads, and
         # the frequency parameters are exact zeros

@@ -891,6 +891,13 @@ COVER_LAW = gfem.PermittivityLaw(
     terms=[gfem.Lorentz(delta_eps=1.0, resonance_frequency=40 * GHZ, damping=2 * GHZ)],
 )
 
+#: A permeability Lorentz law (Re mu is about 2.3 at 24 GHz, far from its 40 GHz
+#: pole) for the cells that differentiate a face's permeability law.
+MU_COVER_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40 * GHZ, damping=2 * GHZ)],
+)
+
 #: The ends of the blend cells: a constant dielectric and a
 #: gold-like Drude metal (eps = -14.4 - 3.1j at 5 GHz), at 5 and 12 GHz.
 BLEND_DIELECTRIC = gfem.Material(eps_r=2.0)

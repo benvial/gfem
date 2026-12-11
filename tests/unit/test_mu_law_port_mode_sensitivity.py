@@ -237,3 +237,53 @@ def test_owned_drops_the_nu_cotangent_of_the_mu_law_rows_only():
     np.testing.assert_array_equal(kept.nu_nn[~rows], cot.nu_nn[~rows])
     np.testing.assert_array_equal(kept.nu_tt[~rows], cot.nu_tt[~rows])
     assert np.any(kept.nu_nn[~rows])
+
+
+# --- refusals ----------------------------------------------------------------
+
+
+def wr28_model(mesh, eps, *, wall):
+    return gfem.Model(
+        mesh,
+        materials={"fill": gfem.Material(eps_r=eps, mu_r=LORENTZ)},
+        boundaries=[wall],
+        ports=[
+            gfem.WavePort("p1", "port1", voltage_path=VOLTAGE),
+            gfem.WavePort("p2", "port2"),
+        ],
+    )
+
+
+A, B = (x * 1e-3 for x in anisotropy.WR28[:2])
+VOLTAGE = ((A / 2, 0.0, 0.0), (A / 2, B, 0.0))
+CURRENT = ((A / 4, B / 2, 0.0), (3 * A / 4, B / 2, 0.0))
+SOLVE = gfem.SolverOptions(order=3, linear_solver="direct")
+
+
+def test_a_traced_port_mode_beside_a_mu_law_absorbing_edge_is_refused(mesh):
+    import jax
+
+    def objective(eps):
+        model = wr28_model(mesh, eps, wall=gfem.Absorbing("walls"))
+        result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
+        return result.gamma.real.sum()
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"'fill'"):
+        jax.grad(objective)(3.0)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [{"current_path": CURRENT}, {"voltage_path": VOLTAGE, "current_path": CURRENT}],
+    ids=["Z_PI", "Z_VI"],
+)
+def test_a_traced_path_impedance_on_a_mu_law_section_is_refused(mesh, paths):
+    import jax
+
+    def objective(eps):
+        model = wr28_model(mesh, eps, wall=gfem.PEC("walls"))
+        result = gfem.solve(model, gfem.PortMode("p1", 16e9), options=SOLVE)
+        return jax.numpy.abs(gfem.characteristic_impedance(result, **paths)).sum()
+
+    with pytest.raises(gfem.NonDifferentiableError, match=r"'fill'.*Z_PV"):
+        jax.grad(objective)(3.0)

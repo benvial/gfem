@@ -181,6 +181,7 @@ PORT_FACE_NAMES = (
     "port_mode",
     "port_mode_bend",
     "port_mode_law",
+    "port_mode_mu_law",
     "port_mode_sheet",
     "port_mode_lumped",
     *PORT_FACE_CASES,
@@ -1222,6 +1223,25 @@ EXPECTED |= {
     ("port_mode_law", out, kind): _port_mode_outcome(out, kind, path=True)
     for out in PORT_MODE_OUTPUTS
     for kind in [("nodes",), *PORT_MODE_LAW_KINDS]
+}
+
+# A permeability law in a wave port's cross-section: every law parameter
+# differentiates gamma and Z_PV, as a permittivity law's do. One Lorentz term,
+# with Re mu > 0 at 10 GHz.
+PORT_MODE_MU_LAW = gfem.PermeabilityLaw(
+    mu_inf=1.5,
+    terms=[gfem.Lorentz(delta_eps=0.5, resonance_frequency=40e9, damping=2e9)],
+)
+PORT_MODE_MU_LAW_KINDS = [
+    ("mu_law", "fill", "mu_inf"),
+    ("mu_law", "fill", 0, "delta_eps"),
+    ("mu_law", "fill", 0, "resonance_frequency"),
+    ("mu_law", "fill", 0, "damping"),
+]
+EXPECTED |= {
+    ("port_mode_mu_law", out, kind): _port_mode_outcome(out, kind, path=True)
+    for out in PORT_MODE_OUTPUTS
+    for kind in [("nodes",), *PORT_MODE_MU_LAW_KINDS]
 }
 
 # The stack with a permittivity law on its nitride: the table's
@@ -2831,7 +2851,7 @@ CASE_GROUPS = {
 BARE_CASES = ("eigen_pml_case", "planewave_case")
 
 
-def _port_model(*, law):
+def _port_model(*, law, mu_law=False):
     mesh = gfem.Mesh.from_gmsh(DATA / "parallel_plate.msh", length_unit="um")
     path = ((20e-6, 0.0, 0.0), (20e-6, 10e-6, 0.0))
     port_model = gfem.Model(
@@ -2846,6 +2866,10 @@ def _port_model(*, law):
     if law:
         port_model = port_model.with_material(
             "fill", gfem.Material(eps_r=PORT_MODE_LAW)
+        )
+    if mu_law:
+        port_model = port_model.with_material(
+            "fill", gfem.Material(eps_r=2.5, mu_r=PORT_MODE_MU_LAW)
         )
     return port_model, gfem.PortMode("p1", 10e9)
 
@@ -2872,6 +2896,7 @@ SINGLE_CASES = {
     ),
     "port_mode": lambda _: _port_model(law=False),
     "port_mode_law": lambda _: _port_model(law=True),
+    "port_mode_mu_law": lambda _: _port_model(law=False, mu_law=True),
     "port_mode_bend": _bend_model,
     "driven": lambda r: (
         _fixture(r, "driven_model"),
@@ -2994,6 +3019,7 @@ OFFSET_PORTS = {
     "eigenmode_wave": (0,),
     "port_mode": (0, 1),
     "port_mode_law": (0, 1),
+    "port_mode_mu_law": (0, 1),
     "port_mode_sheet": (0, 1),
     "port_mode_bend": (0,),
     "port_mode_lumped": (0,),
