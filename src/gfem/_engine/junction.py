@@ -39,7 +39,7 @@ from gfem._boundaries import lead_port, wave_port_surfaces
 from gfem._checks import is_traced
 from gfem._engine.port_mode import PortModeSpace
 from gfem._engine.runtime import task_manager
-from gfem._port_section import PortSection, port_section
+from gfem._port_section import PortSection, port_section, refuse_mu_laws
 from gfem.errors import NonDifferentiableError
 from gfem.problems import Bend
 
@@ -154,6 +154,7 @@ def _pairing(model: Model, spec: _Spec, mode: _Mode, radius: float) -> _Pairing:
         else Bend(radius, outward=mode.bend.outward, at=mode.bend.at)
     )
     section = port_section(model, port, stretch, bend)
+    refuse_mu_laws(section)
     assert isinstance(section, PortSection)  # noqa: S101 - a planar port
     with task_manager(1, None):
         space = PortModeSpace(section, mode.order)

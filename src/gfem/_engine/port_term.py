@@ -58,7 +58,7 @@ from gfem._engine.port_mode import PortModeSpace
 from gfem._engine.wave_ports import face_vectors
 from gfem._linalg.superlu import shift_invert_eigs
 from gfem._pml import Stretch
-from gfem._port_section import port_section
+from gfem._port_section import port_section, refuse_mu_laws
 from gfem._sweep.port_mode import (
     _AMBIGUOUS,
     PortModeSweep,
@@ -794,6 +794,7 @@ def port_terms(
     for group in wave_port_surfaces(model.ports).values():
         ports = tuple(group)
         section = port_section(model, lead_port(list(ports)), stretch)
+        refuse_mu_laws(section)
         modes = planar(mode_space(section, order, None))
         label = wave_port_label(list(ports), lone_surface=True)
         band = sweep_band(modes, target, max(p.mode for p in ports), label)

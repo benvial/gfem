@@ -91,7 +91,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
 from gfem._line_section import LineSection
 from gfem._pml import Stretch
-from gfem._port_section import PortSection, port_section
+from gfem._port_section import PortSection, port_section, refuse_mu_laws
 from gfem._sweep.port_mode import (
     GHOST_GAMMA,
     PortModeSweep,
@@ -476,6 +476,7 @@ def port_mode_sweeps(
     out = []
     for k, group in enumerate(groups):
         section = port_section(model, lead_port(group), stretch)
+        refuse_mu_laws(section)
         modes = mode_space(section, order, polarization)
         if handed is not None:
             arrays = handed[k]
@@ -561,6 +562,7 @@ def _with_ghost(
     from gfem import _split
 
     section = port_section(_split.sibling(model, chi), lead, stretch)
+    refuse_mu_laws(section)
     modes = mode_space(section, order, polarization)
     sweeps, _ = swept_once(
         comm,

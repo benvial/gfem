@@ -34,6 +34,7 @@ from gfem._materials import (
     PROPERTIES,
     Material,
     MaterialField,
+    PermeabilityLaw,
     PermittivityLaw,
     _is_law_tuple,
     field_principal_values,
@@ -97,8 +98,10 @@ class PortSection:
         eps_tt: Complex relative permittivity in the plane, ``(n_tri, 2, 2)``,
             without conductivity; a law triangle's eps_inf.
         eps_nn: Complex relative permittivity along ``n``, ``(n_tri,)``.
-        nu_tt: ``R^T mu_tt^-1 R`` with ``R a = a x n``, ``(n_tri, 2, 2)``.
-        nu_nn: ``1 / mu_nn``, ``(n_tri,)``.
+        nu_tt: ``R^T mu_tt^-1 R`` with ``R a = a x n``, ``(n_tri, 2, 2)``; a
+            permeability-law triangle's :math:`1/\mu_\infty`.
+        nu_nn: ``1 / mu_nn``, ``(n_tri,)``; a permeability-law triangle's
+            :math:`1/\mu_\infty`.
         sigma_tt: Electrical conductivity in the plane, S/m, ``(n_tri, 2, 2)``.
         sigma_nn: Electrical conductivity along ``n``, S/m, ``(n_tri,)``.
         pec_edges: ``(n, 2)`` node pairs on perfect conductors.
@@ -137,6 +140,11 @@ class PortSection:
             axis lies along the normal); empty without laws.
         absorbing_law: ``(n,)`` the index in ``laws`` of the triangle beside
             each absorbing edge, -1 off them; ``None`` without laws.
+        mu_laws: ``(region, law)`` per region of the section whose mu_r is a
+            `gfem.PermeabilityLaw` (a scalar: no axes), in region-tag order;
+            empty without one.
+        mu_law_index: ``(n_tri,)`` each triangle's index in ``mu_laws``, -1
+            off them; ``None`` without mu laws.
         stretch: The perfectly matched layer's stretch of the solve the
             section serves (`gfem._pml.stretch`), or ``None`` without a
             layer. The material arrays keep the background; the port mode
@@ -181,6 +189,8 @@ class PortSection:
     law_axes: tuple[int | None, ...] = ()
     law_blocks: tuple[tuple[np.ndarray, float] | None, ...] = ()
     absorbing_law: np.ndarray | None = None
+    mu_laws: tuple[tuple[str, PermeabilityLaw], ...] = ()
+    mu_law_index: np.ndarray | None = None
     stretch: Stretch | None = None
     layer: np.ndarray | None = None
     bend: SectionBend | None = None
@@ -247,7 +257,7 @@ class PortSection:
             eigenvalues) and ``(max |eps| + sigma_term) max |mu|`` (an upper
             bound on the ``|n|^2`` of any propagating mode; spectral norms).
         """
-        mu_largest, mu_norm = self._mu_bounds
+        mu_largest, mu_norm = self._mu_bounds_at(frequency)
         if frequency is None or not self.laws:
             eps_largest, eps_norm = self._stored_eps_bounds
         else:
@@ -257,6 +267,29 @@ class PortSection:
             float(eps_largest * mu_largest),
             float((eps_norm + sigma_term) * mu_norm),
         )
+
+    def _mu_bounds_at(self, frequency: float | None) -> tuple[float, float]:
+        r"""`_mu_bounds` with each permeability law read at ``frequency`` (Hz).
+
+        A scalar region's eigenvalues are :math:`\operatorname{Re}\mu` and its
+        norm :math:`|\mu|`: the cached bounds of the other triangles are
+        combined with the laws' values, no per-frequency decomposition.
+        """
+        if frequency is None or not self.mu_laws:
+            return self._mu_bounds
+        largest, norm = self._off_mu_law_bounds
+        for mu in self.permeabilities(frequency):
+            largest, norm = max(largest, mu.real), max(norm, abs(mu))
+        return float(largest), float(norm)
+
+    @functools.cached_property
+    def _off_mu_law_bounds(self) -> tuple[float, float]:
+        """`_mu_bounds` over the triangles off the permeability laws, read once."""
+        off = np.asarray(self.mu_law_index) < 0
+        if not off.any():
+            return -math.inf, 0.0
+        mu_tt, mu_nn = np.linalg.inv(self.nu_tt[off]), 1 / self.nu_nn[off]
+        return float(_largest(mu_tt, mu_nn)), float(_norm(mu_tt, mu_nn))
 
     @functools.cached_property
     def _mu_bounds(self) -> tuple[float, float]:
@@ -309,6 +342,33 @@ class PortSection:
 
         return [susceptibility(law, omega) for _, law in self.laws]
 
+    def mu_law_rows(self, g: int) -> np.ndarray:
+        """``(n_tri,)`` the triangles of entry ``g`` of ``mu_laws``."""
+        return np.asarray(self.mu_law_index) == g
+
+    def permeabilities(self, frequency: float) -> list[complex]:
+        """The permeability mu of each of ``mu_laws`` at ``frequency`` (Hz)."""
+        omega = 2 * math.pi * frequency
+        from gfem._engine.dispersion import mu_at  # lazy: no engine at import
+
+        return [mu_at(law, omega) for _, law in self.mu_laws]
+
+    def nu_at(self, frequency: float) -> tuple[np.ndarray, np.ndarray]:
+        r"""``(nu_tt, nu_nn)`` with each permeability law read at ``frequency`` (Hz).
+
+        :math:`1/\mu(\omega)` (isotropic) on the permeability-law triangles,
+        the stored values elsewhere; complex ``frequency`` is the analytic
+        continuation. Non-finite on a lossless pole (`check_frequencies`).
+        """
+        if not self.mu_laws:
+            return self.nu_tt, self.nu_nn
+        nu_tt, nu_nn = self.nu_tt.copy(), self.nu_nn.copy()
+        for g, mu in enumerate(self.permeabilities(frequency)):
+            rows = self.mu_law_rows(g)
+            nu_tt[rows] = np.eye(2) / mu
+            nu_nn[rows] = 1 / mu
+        return nu_tt, nu_nn
+
     def check_frequencies(self, frequencies) -> None:
         """Raise where a law of the section cannot be solved.
 
@@ -316,7 +376,9 @@ class PortSection:
 
         Raises:
             ValueError: A frequency lies on a lossless pole of a law, or a
-                law region has Re eps <= 0 there (a metal in the section).
+                law region has Re eps <= 0 there (a metal in the section);
+                or, of a permeability law, a pole, a zero of mu, or
+                Re mu <= 0.
         """
         check_law_frequencies(
             self.port,
@@ -325,6 +387,7 @@ class PortSection:
             frequencies,
             axes=self.law_axes or None,
         )
+        check_mu_law_frequencies(self.port, self.mu_laws, frequencies)
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Plane coordinates ``(n, 2)`` and normal distances of global points (m)."""
@@ -377,6 +440,81 @@ def check_law_frequencies(
                     "port mode with a metal (Re eps <= 0) in its cross-section "
                     "is not supported. Move the port plane so that its "
                     "cross-section is dielectric, or use a LumpedPort."
+                )
+
+
+def refuse_mu_laws(section: PortSection | LineSection) -> None:
+    r"""Raise where a reader of the section cannot yet read a permeability law.
+
+    The pencil reads one (`PortSection.nu_at`), but a solve that takes the
+    section's ``nu_tt`` as a number would read :math:`1/\mu_\infty`: it
+    refuses the section instead.
+
+    Raises:
+        NotImplementedError: The section has permeability laws.
+    """
+    mu_laws = getattr(section, "mu_laws", ())
+    if mu_laws:
+        from gfem._engine.coefficients import mu_law_message  # lazy: no engine
+
+        raise NotImplementedError(
+            mu_law_message(f"WavePort {section.port.name!r}'s section", mu_laws[0][0])
+        )
+
+
+def check_mu_law_frequencies(port: WavePort, mu_laws, frequencies) -> None:
+    r"""Raise where a permeability law of a port's section cannot be solved.
+
+    Static, as `check_law_frequencies`.
+
+    Args:
+        port: The wave port, for messages.
+        mu_laws: The section's ``(region, law)`` pairs.
+        frequencies: Hz.
+
+    Raises:
+        ValueError: A frequency lies on a lossless pole of a law, on a zero of
+            :math:`\mu`, or where :math:`\mu_\infty + \operatorname{Re}\chi
+            \le 0` (a negative-permeability region in the cross-section).
+    """
+    if not mu_laws:
+        return
+    from gfem._engine.dispersion import (  # lazy: no engine at import
+        mu_is_zero,
+        susceptibility,
+    )
+
+    for f in frequencies:
+        omega = 2 * math.pi * float(f)
+        for region, law in mu_laws:
+            where = f"region {region!r}"
+            chi = susceptibility(law, omega)
+            if not np.isfinite(chi):
+                raise ValueError(
+                    f"WavePort {port.name!r}: frequency {hertz(f)} lies on a "
+                    f"lossless pole of the permeability law of {where} "
+                    "in the port's cross-section: its permeability "
+                    "is infinite there. Give the term a damping, or leave "
+                    "this frequency out."
+                )
+            if mu_is_zero(law, omega):
+                raise ValueError(
+                    f"WavePort {port.name!r}: frequency {hertz(f)} is a zero of "
+                    f"the permeability law of {where} in the port's "
+                    "cross-section: its inverse, the port mode's curl "
+                    "coefficient, is infinite there. Give the law a damping "
+                    "(a lossy law has no zero on the real axis), or leave this "
+                    "frequency out."
+                )
+            mu = float(law.mu_inf) + chi.real
+            if mu <= 0:
+                raise ValueError(
+                    f"WavePort {port.name!r}: {where} has Re mu = "
+                    f"{mu:.3g} at {hertz(f)} in the port's cross-section; a "
+                    "port mode with a negative-permeability region (Re mu <= 0) "
+                    "in its cross-section is not supported. Move the port plane "
+                    "so that its cross-section has positive permeability, or "
+                    "leave this frequency out."
                 )
 
 
@@ -633,6 +771,7 @@ def port_section(
         model, port, tets, frame
     )
     laws, law_index, law_axes, law_blocks = _laws(model, tets, frame, port)
+    mu_laws, mu_law_index = _mu_laws(model, tets)
     crystal = any(axis is not None for axis in law_axes)
     edges = _edges(
         model,
@@ -645,6 +784,8 @@ def port_section(
         law_index=law_index,
         laws=laws,
         law_axes=law_axes,
+        mu_law_index=mu_law_index,
+        mu_laws=mu_laws,
     )
     pec, absorbing, admittance, impedance, absorbing_law = edges
     imp_edges, imp_group, imp_terms, imp_fill = impedance
@@ -681,6 +822,8 @@ def port_section(
         law_axes=law_axes if crystal else (),
         law_blocks=law_blocks if crystal else (),
         absorbing_law=absorbing_law if laws else None,
+        mu_laws=mu_laws,
+        mu_law_index=mu_law_index if mu_laws else None,
         stretch=None if layer is None else stretch,
         layer=layer,
         bend=None if bend is None else _section_bend(bend, port, plane),
@@ -960,8 +1103,6 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
     Also whether each triangle's material is isotropic. A law triangle holds
     eps_inf.
     """
-    from gfem._engine.coefficients import refuse_mu_law
-
     mesh = model.mesh
     names = mesh._region_names()  # noqa: SLF001
     n = len(tets)
@@ -977,14 +1118,17 @@ def _materials(  # noqa: PLR0915 - one branch per kind of material
         region = names[int(rtag)]
         rows = np.flatnonzero(region_of == rtag)
         material = model.materials[region]
-        # one place to lift: the section holds nu = 1/mu as numbers
-        refuse_mu_law(material, f"WavePort {port.name!r}'s section", region)
         if isinstance(material, Material):
             refuse_temperature_law(
                 material, "conductivity", region, "The section of a port mode"
             )
             eps, eps_name = _permittivity(material)
-            mu = principal_tensor(material.mu_r, material.axes).astype(complex)
+            # the section holds nu = 1/mu as numbers: a permeability law's
+            # triangles hold 1/mu_inf, and `PortSection.nu_at` adds its shift
+            mu_r = material.mu_r
+            if isinstance(mu_r, PermeabilityLaw):
+                mu_r = float(mu_r.mu_inf)
+            mu = principal_tensor(mu_r, material.axes).astype(complex)
             sigma = principal_tensor(material.conductivity, material.axes)
             et, en = _in_frame(eps, frame, port, region, eps_name)
             mt, mn = _in_frame(mu, frame, port, region, "mu_r")
@@ -1076,6 +1220,28 @@ def _laws(model: Model, tets: np.ndarray, frame: np.ndarray, port: WavePort):
                 axes.append(k)
                 blocks.append((tt, float(nn)))
     return tuple(laws), index, tuple(axes), tuple(blocks)
+
+
+def _mu_laws(model: Model, tets: np.ndarray):
+    """The section's permeability laws, ``((region, law), ...)``, and the index.
+
+    As `_laws`, for a scalar law: one entry per region whose mu_r is a
+    `gfem.PermeabilityLaw`, in region-tag order; the index is -1 off them.
+    """
+    mesh = model.mesh
+    names = mesh._region_names()  # noqa: SLF001
+    laws: list[tuple[str, PermeabilityLaw]] = []
+    index = np.full(len(tets), -1, np.int64)
+    region_of = mesh.tetrahedron_tags[tets]
+    for rtag in np.unique(region_of):
+        region = names[int(rtag)]
+        material = model.materials[region]
+        if isinstance(material, Material) and isinstance(
+            material.mu_r, PermeabilityLaw
+        ):
+            index[region_of == rtag] = len(laws)
+            laws.append((region, material.mu_r))
+    return tuple(laws), index
 
 
 def _oblique_law_axis(port: WavePort, region: str, k: int) -> str:
@@ -1241,7 +1407,19 @@ def _surfaces_on_edges(
 
 
 def _edges(
-    model, port, tris, used, *, points, tensors, isotropic, law_index, laws, law_axes
+    model,
+    port,
+    tris,
+    used,
+    *,
+    points,
+    tensors,
+    isotropic,
+    law_index,
+    laws,
+    law_axes,
+    mu_law_index,
+    mu_laws,
 ):
     """Perfect-conductor, absorbing and impedance edges of the cross-section.
 
@@ -1253,7 +1431,8 @@ def _edges(
 
     Raises:
         NotImplementedError: A second-order absorbing edge lies beside a law
-            triangle (unverified).
+            triangle (unverified), or an absorbing edge beside a
+            permeability-law triangle.
     """
     port_edges = _edge_keys(tris)
     kinds = _edge_kinds(model, port)
@@ -1297,6 +1476,18 @@ def _edges(
                 if t in ("absorbing", "absorbing2")
             )
             names.append(name)
+            m = mu_law_index[k // 3]
+            if m >= 0:
+                raise NotImplementedError(
+                    f"WavePort {port.name!r}: the absorbing surface {name!r} "
+                    f"meets region {mu_laws[m][0]!r}, whose mu_r is a "
+                    "permeability law, along the port's cross-section; the "
+                    "admittance of the face, sqrt(eps / mu), depends on "
+                    "frequency there, which the port mode problem does not "
+                    "read. Put a constant-permeability layer between the "
+                    "region and the boundary, a perfect conductor wall, or a "
+                    "gfem.PML."
+                )
             g = law_index[k // 3]
             if g >= 0 and law_axes[g] is not None:
                 raise ValueError(

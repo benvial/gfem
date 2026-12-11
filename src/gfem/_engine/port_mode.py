@@ -44,6 +44,7 @@ from gfem._boundaries import Conductor
 from gfem._engine import quadrature
 from gfem._engine.dispersion import (
     d_susceptibility,
+    nu_shift,
     susceptibility,
     susceptibility_taylor,
 )
@@ -204,6 +205,50 @@ def law_slope(law: Any, scale: float) -> Callable[[complex], complex]:
         return -2 * k0 * susceptibility(law, omega) - k0**2 * rate * d_susceptibility(
             law, omega
         )
+
+    return slope
+
+
+@dataclasses.dataclass(frozen=True)
+class MuLawScalar:
+    r""":math:`1/\mu(\omega) - 1/\mu_\infty` of a permeability law's inverse.
+
+    The shift :math:`\theta` of :math:`\nu = 1/\mu` the law adds to the
+    curl and gradient items of its region, written as
+    :math:`-\chi/(\mu_\infty\mu)` (`gfem._engine.dispersion.nu_shift`).
+
+    Attributes:
+        law: The permeability law.
+        scale: The local unit in metres.
+    """
+
+    law: Any
+    scale: float
+
+    def __call__(self, k0: float) -> complex:
+        """The value at wavenumber ``k0`` (per local unit)."""
+        return nu_shift(self.law, omega_of(k0, self.scale))
+
+    def taylor(self, k0: float) -> np.ndarray:
+        r""":math:`\theta^{(n)}(k_0)/n!` for :math:`n \le 3` along real ``k0``."""
+        mu_inf = float(self.law.mu_inf)
+        chi = susceptibility_series(self.law, self.scale, k0)
+        return (-(chi * (chi + mu_inf).reciprocal()) / mu_inf).c
+
+
+def mu_law_slope(law: Any, scale: float) -> Callable[[complex], complex]:
+    r"""The k0-derivative of `MuLawScalar`, :math:`-\chi'(\omega)\,(c/s)/\mu^2`.
+
+    ``s`` is ``scale``, so :math:`d\omega/dk_0 = c/s`. Analytic: valid at a
+    complex ``k0``.
+    """
+    rate = scipy.constants.c / scale
+    mu_inf = float(law.mu_inf)
+
+    def slope(k0: complex) -> complex:
+        omega = k0 * rate
+        mu = mu_inf + susceptibility(law, omega)
+        return -rate * d_susceptibility(law, omega) / mu**2
 
     return slope
 
@@ -489,7 +534,42 @@ class PortModeSpace:
                 mu = 1 / float(self.section.nu_nn[rows][0].real)
                 extra.append(LawEdgeScalar(law, mu, self.section.scale))
                 slopes.append(None)  # reads Re eps: not analytic
+        # after every eps-law slot: a section without a permeability law keeps
+        # its slot numbers
+        for g, (_, law) in enumerate(self.section.mu_laws):
+            slot = 3 + len(extra)
+            items += [
+                FormItem(
+                    slot,
+                    "A",
+                    "curl",
+                    self._mu_piece("mu_law_nn", g),
+                    "dx",
+                    ("mu_law", g),
+                ),
+                FormItem(
+                    slot,
+                    "B",
+                    "grad_t",
+                    self._mu_piece("mu_law_tt", g),
+                    "dx",
+                    ("mu_law", g),
+                ),
+            ]
+            extra.append(MuLawScalar(law, self.section.scale))
+            slopes.append(mu_law_slope(law, self.section.scale))
         return items, extra, slopes
+
+    def _mu_piece(self, key: str, g: int) -> ngs.CoefficientFunction:
+        """The coefficient of permeability law ``g``'s piece: its region's indicator.
+
+        Times the bend's or layer's metric ``key`` (``"mu_law_nn"`` for the
+        curl, ``"mu_law_tt"`` for the gradient) when the section has one: the
+        factor `_coefficients` applies to ``nu_nn`` or ``nu_tt``, for an
+        isotropic coefficient.
+        """
+        inside = _p0(self.mesh, self.section.mu_law_rows(g).astype(float))
+        return inside * self._coef[key] if key in self._coef else inside
 
     def _integrand(self, item: FormItem) -> Any:
         """The bilinear form term of one item (`FormItem` lists the kinds)."""
@@ -633,17 +713,76 @@ class PortModeSpace:
         weight = 1.0 / np.abs(np.asarray(lam))
         return (weight * quad(tl) + quad(nl)) / (weight * quad(ta) + quad(na))
 
-    @functools.cached_property
-    def power_forms(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-        """The matrices of the power integral, on free DOFs.
+    # --- the permeability laws' readers -----------------------------------------
 
-        ``int E_t . conj(nu_tt (grad E_n + gamma E_t)) = c^T G conj(c) +
-        conj(gamma) c^T T conj(c)``; rows belong to the unconjugated factor
-        (see `power`). Over the physical triangles only, as `power`, and times
-        the section's ``images``: the integral over the full port.
+    def _frozen(self, what: str) -> None:
+        r"""Raise when ``what``, a reader without a frequency, meets a mu law.
+
+        A reader that does not take the frequency would read the section's
+        :math:`1/\mu_\infty` on a permeability-law triangle: fail loudly
+        instead.
+
+        Raises:
+            NotImplementedError: The section has permeability laws.
         """
+        if self.section.mu_laws:
+            raise NotImplementedError(
+                f"PortModeSpace.{what} reads the inverse permeability without a "
+                "frequency, which a section with a permeability law does not "
+                "have: use the reader that takes the angular frequency."
+            )
+
+    def mu_thetas(self, omega: complex) -> np.ndarray:
+        r"""``(G,)`` :math:`1/\mu_g(\omega) - 1/\mu_\infty` of each permeability law.
+
+        ``omega`` in rad/s, complex accepted; the formula of `MuLawScalar`.
+        Empty without permeability laws.
+        """
+        return np.array(
+            [nu_shift(law, omega) for _, law in self.section.mu_laws], complex
+        )
+
+    def _mu_tt_piece(self, g: int) -> ngs.CoefficientFunction:
+        """The 2x2 coefficient of permeability law ``g``'s piece of ``nu_tt``."""
+        piece = self._mu_piece("mu_law_tt", g)
+        return piece if "mu_law_tt" in self._coef else piece * ngs.Id(2)
+
+    @functools.cached_property
+    def nu_tt_pieces(self) -> tuple[ngs.CoefficientFunction, ...]:
+        r"""The pieces of :math:`\nu_{tt}(\omega)`, affine in each :math:`\theta_g`.
+
+        Piece 0 is the stored ``nu_tt`` (:math:`1/\mu_\infty` on a law's
+        triangles), piece ``1 + g`` the region coefficient of permeability law
+        ``g`` (its indicator, in the metric of a layer or bend).
+        """
+        return (
+            self._coef["nu_tt"],
+            *(self._mu_tt_piece(g) for g in range(len(self.section.mu_laws))),
+        )
+
+    def nu_tt_at(self, omega: complex) -> ngs.CoefficientFunction:
+        r""":math:`\nu_{tt}` with each permeability law read at ``omega`` (rad/s).
+
+        The stored ``nu_tt`` itself without permeability laws.
+        """
+        pieces = self.nu_tt_pieces
+        if len(pieces) == 1:
+            return pieces[0]
+        nu = pieces[0]
+        for theta, piece in zip(self.mu_thetas(omega), pieces[1:], strict=True):
+            nu = nu + complex(theta) * piece
+        return nu
+
+    def _combine(self, pieces: tuple, weights: np.ndarray) -> tuple:
+        """``pieces[0] + sum_g weights[g] pieces[1 + g]``, item by item."""
+        out = pieces[0]
+        for w, piece in zip(weights, pieces[1:], strict=True):
+            out = tuple(o + complex(w) * p for o, p in zip(out, piece, strict=True))
+        return out
+
+    def _power_pair(self, nu_tt: ngs.CoefficientFunction):
         (et, en), (vt, _vn) = self.space.TnT()
-        nu = self._coef["physical"] * ngs.Conj(self._coef["nu_tt"])
+        nu = self._coef["physical"] * ngs.Conj(nu_tt)
         g = self._matrix([(nu * ngs.grad(en)) * vt * self._dx()])
         t = self._matrix([(nu * et) * vt * self._dx()])
         images = self.section.images
@@ -651,18 +790,36 @@ class PortModeSpace:
         return (g, t) if images == 1 else (images * g, images * t)
 
     @functools.cached_property
-    def coupling_forms(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-        """The matrices that couple a mode to the 3D field on the port face.
+    def power_pieces(self) -> tuple[tuple[sp.csr_matrix, sp.csr_matrix], ...]:
+        """`power_forms` of each piece of ``nu_tt`` (`nu_tt_pieces`)."""
+        return tuple(self._power_pair(nu) for nu in self.nu_tt_pieces)
 
-        ``M_G[i, j] = int (nu_tt grad psi_j) . phi_i`` and ``M_T[i, j] = int
-        (nu_tt phi_j) . phi_i``: rows over every Nédélec DOF ``phi_i`` (the
-        trace of the 3D field, Dirichlet DOFs included), columns over the free
-        DOFs (the mode). ``nu_tt`` is the port's tangential inverse-permeability
-        tensor ``A`` in the port frame, the tensor of the mode's n x H (as in
-        `power`) and of the 3D Robin term (`gfem._engine.terms`).
+    @property
+    def power_forms(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """The matrices of the power integral, on free DOFs.
+
+        ``int E_t . conj(nu_tt (grad E_n + gamma E_t)) = c^T G conj(c) +
+        conj(gamma) c^T T conj(c)``; rows belong to the unconjugated factor
+        (see `power`). Over the physical triangles only, as `power`, and times
+        the section's ``images``: the integral over the full port.
+
+        Raises:
+            NotImplementedError: The section has permeability laws
+                (`power_forms_at`).
         """
+        self._frozen("power_forms")
+        return self.power_pieces[0]
+
+    def power_forms_at(self, omega: complex) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        r"""`power_forms` with each permeability law read at ``omega`` (rad/s).
+
+        The form conjugates :math:`\nu`, so piece :math:`g` takes
+        :math:`\bar\theta_g`. The stored forms without permeability laws.
+        """
+        return self._combine(self.power_pieces, np.conj(self.mu_thetas(omega)))
+
+    def _coupling_pair(self, nu: ngs.CoefficientFunction):
         (et, en), (vt, _vn) = self.space.TnT()
-        nu = self._coef["nu_tt"]
         dx = self._dx()
         out = []
         for integrand in ((nu * ngs.grad(en)) * vt * dx, (nu * et) * vt * dx):
@@ -678,18 +835,62 @@ class PortModeSpace:
         return out[0], out[1]
 
     @functools.cached_property
-    def gauge_forms(self) -> tuple[np.ndarray, np.ndarray]:
-        """``l_n`` and ``l_t`` with ``gauge(c, gamma) = -i (l_n + gamma l_t) . c``.
+    def coupling_pieces(self) -> tuple[tuple[sp.csr_matrix, sp.csr_matrix], ...]:
+        """`coupling_forms` of each piece of ``nu_tt`` (`nu_tt_pieces`)."""
+        return tuple(self._coupling_pair(nu) for nu in self.nu_tt_pieces)
 
-        Free-DOF vectors; see `gauge`.
+    @property
+    def coupling_forms(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """The matrices that couple a mode to the 3D field on the port face.
+
+        ``M_G[i, j] = int (nu_tt grad psi_j) . phi_i`` and ``M_T[i, j] = int
+        (nu_tt phi_j) . phi_i``: rows over every Nédélec DOF ``phi_i`` (the
+        trace of the 3D field, Dirichlet DOFs included), columns over the free
+        DOFs (the mode). ``nu_tt`` is the port's tangential inverse-permeability
+        tensor ``A`` in the port frame, the tensor of the mode's n x H (as in
+        `power`) and of the 3D Robin term (`gfem._engine.terms`).
+
+        Raises:
+            NotImplementedError: The section has permeability laws
+                (`coupling_forms_at`).
         """
+        self._frozen("coupling_forms")
+        return self.coupling_pieces[0]
+
+    def coupling_forms_at(self, omega: complex) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """`coupling_forms` with each permeability law read at ``omega`` (rad/s)."""
+        return self._combine(self.coupling_pieces, self.mu_thetas(omega))
+
+    def _gauge_pair(self, nu: ngs.CoefficientFunction):
         _, (vt, vn) = self.space.TnT()
-        weight = self._quadrant() * self._coef["nu_tt"]
+        weight = self._quadrant() * nu
         t = self._gauge_direction()
         dx = self._dx()
         ln = self._vector((t * (weight * ngs.grad(vn))) * dx)
         lt = self._vector((t * (weight * vt)) * dx)
         return ln, lt
+
+    @functools.cached_property
+    def gauge_pieces(self) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+        """`gauge_forms` of each piece of ``nu_tt`` (`nu_tt_pieces`)."""
+        return tuple(self._gauge_pair(nu) for nu in self.nu_tt_pieces)
+
+    @property
+    def gauge_forms(self) -> tuple[np.ndarray, np.ndarray]:
+        """``l_n`` and ``l_t`` with ``gauge(c, gamma) = -i (l_n + gamma l_t) . c``.
+
+        Free-DOF vectors; see `gauge`.
+
+        Raises:
+            NotImplementedError: The section has permeability laws
+                (`gauge_forms_at`).
+        """
+        self._frozen("gauge_forms")
+        return self.gauge_pieces[0]
+
+    def gauge_forms_at(self, omega: complex) -> tuple[np.ndarray, np.ndarray]:
+        """`gauge_forms` with each permeability law read at ``omega`` (rad/s)."""
+        return self._combine(self.gauge_pieces, self.mu_thetas(omega))
 
     def _quadrant(self) -> ngs.CoefficientFunction:
         s = self.section
@@ -877,7 +1078,7 @@ class PortModeSpace:
         return grads, elements
 
     def magnetic_parts(
-        self, coeffs: np.ndarray, local: np.ndarray
+        self, coeffs: np.ndarray, local: np.ndarray, omega: complex | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         r"""The two parts of the in-plane magnetic field at plane points.
 
@@ -890,6 +1091,9 @@ class PortModeSpace:
         Args:
             coeffs: Full coefficient vectors of ``(E_t, E_n)``, ``(m, ndof)``.
             local: Plane coordinates ``(n, 2)`` in local units.
+            omega: Angular frequency, rad/s, where the permeability laws are
+                read; ``None`` reads the stored ``nu_tt`` and raises on a
+                section with permeability laws.
 
         Returns:
             ``h_n`` and ``h_t``, each ``(m, n, 2)`` complex in ``(u, v)``.
@@ -901,7 +1105,7 @@ class PortModeSpace:
         ht = np.zeros_like(hn)
         gf = ngs.GridFunction(self.space)
         et, en = gf.components
-        nu = self._coef["nu_tt"]
+        nu = self._nu_tt_for("magnetic_parts", omega)
         cf_n, cf_t = nu * ngs.grad(en), nu * et
         for j, c in enumerate(coeffs):
             gf.vec.FV().NumPy()[:] = c
@@ -911,6 +1115,13 @@ class PortModeSpace:
         # R a = a x n = (a_v, -a_u) in the right-handed frame (u, v, n)
         rot = np.array([[0.0, 1.0], [-1.0, 0.0]])
         return hn @ rot.T, ht @ rot.T
+
+    def _nu_tt_for(self, what: str, omega: complex | None) -> ngs.CoefficientFunction:
+        """``nu_tt_at(omega)``; without ``omega`` the stored one (no mu law)."""
+        if omega is None:
+            self._frozen(what)
+            return self._coef["nu_tt"]
+        return self.nu_tt_at(omega)
 
     def power(self, coeffs: np.ndarray, gamma: complex, omega: float) -> complex:
         """Complex power ``1/2 int (E x H*) . n dA`` through the port, W.
@@ -929,7 +1140,8 @@ class PortModeSpace:
         et, en = self._gridfunction(coeffs).components
         a = ngs.grad(en) + gamma * et
         mu0 = scipy.constants.mu_0
-        cf = self._coef["physical"] * (et * ngs.Conj(self._coef["nu_tt"] * a))
+        nu = self.nu_tt_at(omega)
+        cf = self._coef["physical"] * (et * ngs.Conj(nu * a))
         value = ngs.Integrate(cf, self.mesh, order=quadrature.degree(self.order))
         value = complex(value)
         if self.section.images != 1:
@@ -951,25 +1163,32 @@ class PortModeSpace:
         et, en = self._gridfunction(coeffs).components
         a = ngs.grad(en) + gamma * et
         mu0 = scipy.constants.mu_0
-        cf = et * (self._coef["nu_tt"] * a)
+        cf = et * (self.nu_tt_at(omega) * a)
         value = ngs.Integrate(cf, self.mesh, order=quadrature.degree(self.order))
         value = complex(value)
         if self.section.images != 1:
             value *= self.section.images
         return -0.5j * self.section.scale / (omega * mu0) * value
 
-    def gauge(self, coeffs: np.ndarray, gamma: complex) -> complex:
+    def gauge(
+        self, coeffs: np.ndarray, gamma: complex, omega: complex | None = None
+    ) -> complex:
         """Phase reference: ``int_Q t . (n_out x H) dA`` up to a factor.
 
         ``Q`` is the closed upper-right quadrant of the port's bounding box
         along its two largest global extents and ``t`` the in-plane part of
         (1, 1, 1); the factor is real and positive.
+
+        ``omega`` (rad/s) is where the permeability laws are read; ``None``
+        reads the stored ``nu_tt`` and raises on a section with permeability
+        laws.
         """
         et, en = self._gridfunction(coeffs).components
         a = ngs.grad(en) + gamma * et
         inside = self._quadrant()
         t = self._gauge_direction()
-        cf = inside * (t * (-1j * (self._coef["nu_tt"] * a)))
+        nu = self._nu_tt_for("gauge", omega)
+        cf = inside * (t * (-1j * (nu * a)))
         return complex(
             ngs.Integrate(cf, self.mesh, order=quadrature.degree(self.order))
         )
@@ -1237,6 +1456,8 @@ def _coefficients(
     # ($\det Q = 1/w$, $R^\mathsf{T}Q^{-1}R = Q/\det Q$)
     out["nu_tt"] = (w_h * q) * out["nu_tt"] * q
     out["nu_nn"] = out["nu_nn"] / w_h
+    # the same factors on an isotropic $\nu$ (a permeability law's shift)
+    out["mu_law_tt"], out["mu_law_nn"] = w_h * (q * q), 1 / w_h
     return out
 
 

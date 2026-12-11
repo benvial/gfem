@@ -264,6 +264,37 @@ def mu_at(law: PermeabilityLaw, omega: complex) -> complex:
     return float(law.mu_inf) + susceptibility(law, omega)
 
 
+def nu_shift(law: PermeabilityLaw, omega: complex) -> complex:
+    r""":math:`1/\mu(\omega) - 1/\mu_\infty` of a permeability law, ``omega`` in rad/s.
+
+    Written as :math:`-\chi/(\mu_\infty\,\mu)`: the difference of two nearly
+    equal numbers loses the relative accuracy of a weak law (about
+    :math:`\varepsilon_\text{mach}/|\chi|`), the quotient does not.
+    Non-finite (never raising) on a lossless pole.
+    """
+    mu_inf = float(law.mu_inf)
+    chi = susceptibility(law, omega)
+    return -chi / (mu_inf * (mu_inf + chi))
+
+
+def mu_is_zero(law: PermeabilityLaw, omega: complex) -> bool:
+    r"""Whether :math:`\mu(\omega)` of ``law`` vanishes within round-off.
+
+    :math:`|\mu|` at most `_MU_ZERO` times the sum of the magnitudes of
+    :math:`\mu_\infty` and of the terms, the test `check_frequencies` makes.
+    ``False`` on a lossless pole.
+    """
+    scale = float(law.mu_inf)
+    chi = 0j
+    try:
+        for value, _ in _terms(law, omega):
+            chi += value
+            scale += abs(value)
+    except ZeroDivisionError:
+        return False
+    return bool(abs(float(law.mu_inf) + chi) <= _MU_ZERO * scale)
+
+
 def d_mu(law: PermeabilityLaw, omega: complex) -> dict[tuple, complex]:
     """D mu / dp at ``omega`` (rad/s) by each parameter of ``law``.
 

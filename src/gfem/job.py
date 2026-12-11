@@ -1323,7 +1323,14 @@ _codec.register(ElectrostaticResult, omitted={"_thickness": None, "_section": Fa
 # straight section of isotropic laws is written as before
 _codec.register(
     PortSection,
-    omitted={"bend": None, "symmetry_planes": (), "law_axes": (), "law_blocks": ()},
+    omitted={
+        "bend": None,
+        "symmetry_planes": (),
+        "law_axes": (),
+        "law_blocks": (),
+        "mu_laws": (),
+        "mu_law_index": None,
+    },
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0
     names=[f.name for f in dataclasses.fields(PortSection) if f.init] + ["sigma"],

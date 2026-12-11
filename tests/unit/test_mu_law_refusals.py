@@ -112,18 +112,17 @@ def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
 
     model = _guide(tmp_path, RING_MATERIAL)
     where = MENTIONS.format(region="g")
-    # the section build is the one place a port reads the permeability
+    # the section holds the law (it reads 1/mu_inf and the law at a frequency)
+    assert [r for r, _ in port_section(model, model.ports[0]).mu_laws] == ["g"]
+    # a solve refuses before it reads the port's permeability as a number
     with pytest.raises(NotImplementedError, match=r"WavePort 'p'.*" + where):
-        port_section(model, model.ports[0])
-    # a solve refuses before it reaches the port
-    with pytest.raises(NotImplementedError, match=where):
         _solve_driven(model, excite=["p"])
     with pytest.raises(NotImplementedError, match=where):
         gfem.solve(model, gfem.PortMode("p", frequency=[12e9]), options=OPTIONS)
 
 
-def test_a_wave_port_away_from_a_mu_law_region_is_not_refused(tmp_path):
-    """The port section reads only the regions on its face."""
+def test_both_faces_of_a_guide_with_a_mu_law_region_build_a_section(tmp_path):
+    """The port section reads the regions on its face, a law or not."""
     layers = [("g", gfem.Material(), 6.0), ("h", RING_MATERIAL, 3.0)]
     path = tmp_path / "two.msh"
     mesh = wp.ported_guide(path, layers, left_port=True)
@@ -132,9 +131,8 @@ def test_a_wave_port_away_from_a_mu_law_region_is_not_refused(tmp_path):
     )
     from gfem._port_section import port_section
 
-    port_section(model, model.ports[0])  # the "g" face holds no law
-    with pytest.raises(NotImplementedError, match=MENTIONS.format(region="h")):
-        port_section(model, model.ports[1])
+    assert port_section(model, model.ports[0]).mu_laws == ()  # the "g" face
+    assert [r for r, _ in port_section(model, model.ports[1]).mu_laws] == ["h"]
 
 
 def test_floquet_faces_refuse_a_mu_law_behind_them(tmp_path):

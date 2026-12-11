@@ -98,6 +98,7 @@ from gfem._linalg.superlu import (
     backward_error,
 )
 from gfem._line_section import LineSection, line_elements, line_section
+from gfem._materials import Material, PermeabilityLaw
 from gfem._port_section import (
     PLANE_RTOL,
     PortSection,
@@ -106,6 +107,7 @@ from gfem._port_section import (
     outer_sides,
     port_geometry,
     port_section,
+    refuse_mu_laws,
 )
 from gfem._sweep import port_mode_pass
 from gfem._sweep.port_paths import (
@@ -507,6 +509,15 @@ class PortModeRule:
             from gfem._engine.driven2d import _NO_GRADIENTS
 
             return None if kind[0] == "material" else _NO_GRADIENTS
+        regions = _mu_law_regions(self._model, self.port)
+        if regions:
+            # until the pencil's pieces have cotangents: every traced input
+            # would walk a form with no rule
+            return (
+                f"the port mode problem of wave port {self.port.name!r} has no "
+                "sensitivities in a section with a permeability law (region "
+                f"{regions[0]!r}) in this version"
+            )
         if kind[0] == "material":
             return anisotropic_absorbing(
                 self._model, lead_port(self._ports), region=kind[1]
@@ -573,6 +584,7 @@ class PortModeRule:
         if stretch is not None:
             stretch.warn_thin()
         section = port_section(model, lead, stretch, self.problem.bend)
+        refuse_mu_laws(section)
         if isinstance(section, PortSection) and section.bend is not None:
             self._warn_unabsorbed(section)
         with task_manager(self.options.threads, self.comm):
@@ -906,6 +918,7 @@ class PortModeRule:
         lead = lead_port(self._ports)
         stretch = _pml.stretch(concrete, self.problem.frequency)
         section = port_section(concrete, lead, stretch, bend)
+        refuse_mu_laws(section)
         space = mode_space(section, self.options.order, self.problem.polarization)
         assert isinstance(space, PortModeSpace)  # noqa: S101 - a planar port
         return space
@@ -970,6 +983,16 @@ def _section_regions(model: Model, port: WavePort) -> set[str]:
     cells = np.unique(nb[(nb >= 0) & active[np.maximum(nb, 0)]])
     names = mesh._region_names()  # noqa: SLF001
     return {names[int(tag)] for tag in np.unique(topology.volume_tags[cells])}
+
+
+def _mu_law_regions(model: Model, port: WavePort) -> list[str]:
+    """The regions beside ``port``'s surface whose mu_r is a permeability law."""
+    return [
+        r
+        for r in sorted(_section_regions(model, port))
+        if isinstance(model.materials[r], Material)
+        and isinstance(model.materials[r].mu_r, PermeabilityLaw)
+    ]
 
 
 def _wave_port(model: Model, name: str) -> WavePort:
