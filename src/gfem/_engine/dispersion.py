@@ -1082,8 +1082,13 @@ def check_frequencies(
     # a traced law is checked on the host, on its concrete values
     regions = [lr for lr in law_regions(model) if not is_traced(lr.law)]
     _check_law_frequencies(model, frequencies, regions, absorbing=absorbing)
+    mu_regions = [m for m in mu_law_regions(model) if not is_traced(m.law)]
     _check_mu_frequencies(
-        frequencies, [m for m in mu_law_regions(model) if not is_traced(m.law)]
+        frequencies,
+        mu_regions,
+        behind=absorbing_surfaces(model, mu_regions)
+        if absorbing and mu_regions
+        else {},  # ty: ignore[invalid-argument-type]
     )
     if reader is not None:
         warn_fitted_range(model, frequencies, reader, comm=comm)
@@ -1145,11 +1150,15 @@ def _check_mu_frequencies(
     frequencies: list[float],
     regions: list[MuLawRegion],
     what: str = "Driven frequency",
+    *,
+    behind: dict[str, tuple[str, ...]] | None = None,
 ) -> None:
-    """`check_frequencies` on the concrete permeability-law regions ``regions``.
+    r"""`check_frequencies` on the concrete permeability-law regions ``regions``.
 
     ``what`` names the frequency in the messages (a driven frequency, or an
-    eigenmode's target or mode).
+    eigenmode's target or mode). ``behind`` maps a region to the `Absorbing`
+    surfaces with a face on it (`absorbing_surfaces`): there Re mu > 0 is
+    needed too, as the face piece reads :math:`1/\sqrt{\mathrm{Re}\,\mu}`.
     """
     for f in frequencies:
         for mlr in regions:
@@ -1181,6 +1190,16 @@ def _check_mu_frequencies(
                     "curl-curl coefficient, is infinite there. Give the law a "
                     "damping (a lossy law has no zero on the real axis), or "
                     "leave this frequency out."
+                )
+            surfaces = (behind or {}).get(mlr.region, ())
+            if surfaces and not mu.real > 0:
+                raise ValueError(
+                    f"The Absorbing surface {surfaces[0]!r} lies on region "
+                    f"{mlr.region!r}, whose permeability law gives Re mu = "
+                    f"{mu.real:.3g} at {f:g} Hz. An absorbing boundary needs a "
+                    "propagating medium behind it (Re mu > 0): put the "
+                    "boundary on a layer of constant material, or leave this "
+                    "frequency out."
                 )
 
 
