@@ -27,8 +27,10 @@ from gfem._engine import cache
 from gfem._engine.mesh import forced_search, partition_memo
 from gfem._periodic import pair_names
 
-#: Relative to the largest one-process entry: 1e-11 on direct, 1e-9 on BDDC.
-GATES = {"bddc_gmres": 1e-9, "direct": 1e-11}
+#: Relative to the largest one-process entry: 1e-11 on direct, 1e-9 on BDDC and the
+#: p-multigrid, whose GMRES stops at the relative preconditioned residual 1e-12
+#: (`_options`) on the forward and the adjoint alike: 1e3 times it.
+GATES = {"bddc_gmres": 1e-9, "pmg_gmres": 1e-9, "direct": 1e-11}
 #: A kept field at points, relative to its largest one-process value (1.9e-13
 #: measured).
 FIELD_GATE = 1e-10
@@ -242,6 +244,7 @@ def test_a_kept_field_matches_one_process_at_the_seam(case, ranks, tmp_path):
         pytest.param("box8", "direct", 16, marks=DIRECT.marks),
         pytest.param("cellx", "direct", 3, marks=DIRECT.marks),
         ("cellx", "bddc_gmres", 3),
+        ("cellx", "pmg_gmres", 3),
     ],
 )
 def test_an_s_gradient_matches_one_process(case, solver, ranks, tmp_path):

@@ -589,6 +589,7 @@ ports, whose S has a closed form far below the mesh's low-frequency floor
 | Gauged direct solve at 10 kHz, 1 MHz and 100 MHz | ABCD closed form of the line | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
 | Same solve with `gauge="none"` at 10 kHz | Off from the closed form (the gauge is needed) | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
 | Adjoint gradient of $S_{11}$ in the permittivity at 10 kHz | Derivative of the closed form | {gfem-test}`tests/unit/test_gauge_solve.py` | Every change |
+| Gauged `pmg_gmres` at $k_0 h_\mathrm{min}$ from $10^{-2}$ to $10^{-8}$: field, S, gradient and a sweep with preconditioner reuse | Gauged direct solve and the closed form, within 10 times the GMRES tolerance | {gfem-test}`tests/unit/test_gauge_pmg.py` | Every change |
 | Adaptive sweep through the gauge | Closed form below the floor; uniform gauged sweep above | {gfem-test}`tests/unit/test_gauge_adaptive.py` | Every change |
 | Gauge basis | Tree-cotree construction | {gfem-test}`tests/unit/test_gauge_basis.py` | Every change |
 
@@ -807,10 +808,10 @@ direct solver, on models that need each part of its {term}`direct set`.
 
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
-| Strip line at orders 2 and 3, each factorization of the direct set; two-frequency sweep; adjoint; `"auto"` at 50 MHz | Direct solver; fresh builds | {gfem-test}`tests/verification/test_pmg.py` | Every change |
+| Strip line at orders 1 to 4, each factorization of the direct set; two-frequency sweep; adjoint; `"auto"` at 50 MHz | Direct solver; fresh builds | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Strip guide cut by side layers | Direct solver; iterations without the layer left to the smoother | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Silicon guide with a 1 nm film on its faces, one cell across | Iterations of the guide without the film ({term}`poor cells <poor cell>` on the direct set) | {gfem-test}`tests/verification/test_pmg.py` | Every change |
-| Silicon guide one and half a wavelength across, orders 2 and 3 | Direct solver | {gfem-test}`tests/verification/test_pmg.py` | Every change |
+| Silicon guide one and half a wavelength across, orders 2 and 3; at order 1 (its direct level alone) and at order 4 | Direct solver | {gfem-test}`tests/verification/test_pmg.py` | Every change |
 | Guide two and four wavelengths across | Same iterations; direct solver at two; reciprocity and passivity at four | {gfem-test}`tests/verification/test_pmg.py` | Before release |
 | Coplanar metal lines at their reference frequencies | Reference S; fewer iterations than `"bddc_gmres"` | {gfem-test}`tests/reference/test_driven.py` | Before release |
 | S gradients on lumped and wave ports, initial guess, beside a layer | Finite differences | {gfem-test}`tests/verification/test_pmg.py` | Every change |
@@ -824,6 +825,7 @@ direct solver, on models that need each part of its {term}`direct set`.
 | Case | Compared with | Test | Runs |
 |---|---|---|---|
 | `linear_solver="petsc"` with no `petsc_options` | `"direct"` | {gfem-test}`tests/unit/test_linalg_petsc.py` | Twice a week |
+| Mechanical modes and piezoelectric admittance, fields and gradients with `"petsc"` | `"direct"` | {gfem-test}`tests/unit/test_petsc_mechanics_piezo.py` | Twice a week |
 | SLEPc modes, $Q$, fields and gradients | ARPACK | {gfem-test}`tests/unit/test_eigenmode_slepc.py` | Twice a week |
 | PETSc cells of the gradient matrix | Finite differences | {gfem-test}`tests/verification/test_gradient_matrix.py` | Twice a week |
 

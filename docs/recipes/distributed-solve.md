@@ -54,12 +54,13 @@ A {term}`distributed solve` runs these, with their gradients:
 - a `gfem.Eigenmode` solve without wave ports: frequencies, Q, mode fields and
   participations;
 - a model with one `gfem.Periodic` pair: driven and eigenmode solves, and a
-  driven solve with a {term}`Bloch wave vector` on `direct` or `bddc_gmres`;
+  driven solve with a {term}`Bloch wave vector` on `direct`, `bddc_gmres` or
+  `pmg_gmres`;
 - `PEC`, `PMC` and `Absorbing` boundaries, `Conductor` and `Impedance`
   sheets, anisotropic materials and `MaterialField`, with gradients, also
   under `jax.jit` and `jax.vmap`;
 - the solvers `auto` (`bddc_gmres` for driven and electrostatic, `direct` for
-  eigenmode), `direct`, `petsc` and `bddc_gmres` (order 2 and above);
+  eigenmode), `direct`, `petsc`, `bddc_gmres` (order 2 and above) and `pmg_gmres`;
 - the collective calls `gfem.power_flow`, `gfem.cross_sections`,
   `gfem.far_field`, `gfem.beam_coupling`, `gfem.region_mean`,
   `gfem.element_mean`, `gfem.electric_energy`, `gfem.dissipated_power`,

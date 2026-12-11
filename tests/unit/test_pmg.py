@@ -2,19 +2,16 @@
 
 import logging
 import math
-import sys
-import types
 
 import jax
 import jax.numpy as jnp
 import mpi_cases
 import ngsolve as ngs
 import numpy as np
-import periodic_cases as pc
 import pml_cases
 import pytest
 import structured_meshes as sm
-from preconditioners import count_builds
+from preconditioners import count_builds, count_iterations
 from strip2d import write_strip
 
 import gfem
@@ -93,7 +90,7 @@ def _built(mesh, order):
     return space, tets, pml
 
 
-@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
 def test_direct_set_count_is_the_built_set(box, order):
     mesh = box
     space, tets, pml = _built(mesh, order)
@@ -105,7 +102,11 @@ def test_direct_set_count_is_the_built_set(box, order):
     poor = pmg.cell_aspect(nodes, tets) > pmg.POOR_ASPECT
     assert (poor & pml).any()
     assert (poor & ~pml).any()
-    assert 0 < count.whitney < count.direct < space.ndof
+    if order == 1:
+        # every DOF is a Whitney DOF: the direct set is the whole space
+        assert 0 < count.whitney == count.direct == space.ndof
+    else:
+        assert 0 < count.whitney < count.direct < space.ndof
     assert built.dofs.NumSet() == count.direct
     assert built.poor_cells == count.poor_cells
 
@@ -205,7 +206,7 @@ def _s(model, problem=None, **options):
 
 
 @pytest.mark.parametrize("factor", ["pardiso", "sparse_cholesky"])
-@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize("order", [1, 2, 3, 4])
 def test_pmg_gmres_matches_direct(line, monkeypatch, order, factor):
     if factor == "pardiso" and not pardiso.pardiso_available():
         pytest.skip("the mkl extra is not installed")
@@ -215,6 +216,34 @@ def test_pmg_gmres_matches_direct(line, monkeypatch, order, factor):
     s = _s(line, order=order, linear_solver="pmg_gmres")
     direct = _s(line, order=order, linear_solver="direct")
     np.testing.assert_allclose(s, direct, rtol=0, atol=1e-6)
+
+
+def test_order_1_is_the_direct_level_alone(line, caplog, monkeypatch):
+    # every free DOF is a Whitney DOF: the cycle is the exact inverse, so GMRES
+    # takes the 2 iterations a lumped-port operator asks for (the initial
+    # residual check and one step), and S differs from direct by round-off
+    # times the condition of the solve, far under the 1e-6 gate
+    iterations = count_iterations(monkeypatch)
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    s = _s(line, order=1, linear_solver="pmg_gmres")
+    direct = _s(line, order=1, linear_solver="direct")
+    np.testing.assert_allclose(s, direct, rtol=0, atol=1e-6)
+    assert iterations
+    assert set(iterations) == {2}
+    (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
+    assert build.smoother is False
+    assert build.direct_share == 1.0
+    assert build.getMessage().endswith(
+        "; no smoother: the direct set is the whole system"
+    )
+
+
+def test_a_smoothed_build_logs_its_smoother(line, caplog):
+    caplog.set_level(logging.INFO, logger="gfem.solver")
+    _s(line, order=2, linear_solver="pmg_gmres")
+    (build,) = [r for r in caplog.records if hasattr(r, "direct_set")]
+    assert build.smoother is True
+    assert "no smoother" not in build.getMessage()
 
 
 def test_each_pmg_build_logs_its_direct_set_and_is_timed_as_setup(line, caplog):
@@ -371,21 +400,16 @@ def test_a_pmg_design_starts_from_the_previous_designs_solution(line, caplog):
 # --- the options -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("order", "message"),
-    [
-        (1, r"order 2 or 3, got order 1: at order 1 its direct level is the whole"),
-        (4, r"order 2 or 3, got order 4: its vertex-star blocks above order 3"),
-        (
-            12,
-            r"order 2 or 3, got order 12: .*Use linear_solver='direct' or 'bddc_gmres'",
-        ),
-    ],
-)
-def test_pmg_gmres_takes_order_2_or_3_only(order, message):
-    with pytest.raises(ValueError, match=rf"linear_solver='pmg_gmres' needs {message}"):
+@pytest.mark.parametrize("order", [5, 12])
+def test_pmg_gmres_takes_order_1_to_4_only(order):
+    with pytest.raises(
+        ValueError,
+        match=rf"linear_solver='pmg_gmres' needs an order from 1 to 4, got order "
+        rf"{order}: above order 4 .*memory per unknown.*setup is slower. "
+        r"Use linear_solver='direct' or 'bddc_gmres'",
+    ):
         gfem.SolverOptions(linear_solver="pmg_gmres", order=order)
-    for taken in (2, 3):
+    for taken in (1, 2, 3, 4):
         gfem.SolverOptions(linear_solver="pmg_gmres", order=taken)
 
 
@@ -413,19 +437,6 @@ def _two_d(directory):
     materials = {name: gfem.Material(eps_r=2.0) for name in "abc"}
     model = gfem.Model(mesh, materials=materials, boundaries=(gfem.PEC("outer"),))
     return model, gfem.Driven(F)
-
-
-def _bloch(directory):
-    problem = gfem.Driven(pc.C1_FREQUENCY, wave_vector=pc.C1_K)
-    return pc.c1(pc.c1_mesh(directory)), problem
-
-
-def _periodic(directory):
-    return pc.c1(pc.c1_mesh(directory)), gfem.Driven(pc.C1_FREQUENCY)
-
-
-def _floquet(directory):
-    return pc.f1(pc.f1_mesh(directory)), gfem.Driven(pc.F1_FREQUENCY)
 
 
 def _strip_line(directory):
@@ -473,49 +484,6 @@ REFUSALS = {
             r"linear_solver=\"direct\""
         ),
     ),
-    "bloch": (
-        _bloch,
-        {},
-        ValueError,
-        (
-            r"Driven\.wave_vector sets a Bloch phase, so the operator is not "
-            r"symmetric, and linear_solver='pmg_gmres' factors symmetric operators "
-            r"only: use linear_solver='direct' or 'bddc_gmres'\.$"
-        ),
-    ),
-    "periodic": (
-        _periodic,
-        {},
-        ValueError,
-        (
-            r"linear_solver='pmg_gmres' does not solve models with periodic pairs or "
-            r"Floquet ports in this version of gfem \(Periodic\(.*\)\)\. Use "
-            r"linear_solver='direct' \(or 'auto', which picks it while it fits\)\.$"
-        ),
-    ),
-    "floquet_port": (
-        _floquet,
-        {},
-        ValueError,
-        r"periodic pairs or Floquet ports in this version of gfem \(.*FloquetPort",
-    ),
-    "mpi": (
-        _strip_line,
-        {"comm": 4},
-        gfem.DistributedUnsupportedError,
-        (
-            r"linear_solver='pmg_gmres' runs on one process in this version of gfem\. "
-            r"Across MPI ranks use linear_solver='bddc_gmres' \(or 'auto', which picks "
-            r"it\) or 'direct' with the MPI PETSc stack, or run independent "
-            r"one-process copies with comm=MPI\.COMM_SELF\.$"
-        ),
-    ),
-    "tree_cotree": (
-        _strip_line,
-        {"gauge": "tree_cotree"},
-        ValueError,
-        r"gauge='tree_cotree' needs linear_solver='direct', not 'pmg_gmres'",
-    ),
     "gpu": (
         _strip_line,
         {"device": "cuda"},
@@ -525,41 +493,10 @@ REFUSALS = {
 }
 
 
-class _Ranks:
-    """As much of a communicator as resolution reads."""
-
-    rank = 0
-
-    def __init__(self, size: int) -> None:
-        self.size = size
-
-
-def _with_ranks(monkeypatch, size):
-    """A stub Open MPI of ``size`` ranks; its world communicator."""
-    world = _Ranks(size)
-    mpi = types.SimpleNamespace(
-        COMM_WORLD=world,
-        COMM_SELF=_Ranks(1),
-        get_vendor=lambda: ("Open MPI", (0, 0, 0)),
-        Is_initialized=lambda: True,
-        Is_finalized=lambda: False,
-    )
-    module = types.ModuleType("mpi4py")
-    module.MPI = mpi
-    monkeypatch.setitem(sys.modules, "mpi4py", module)
-    monkeypatch.setitem(sys.modules, "mpi4py.MPI", mpi)
-    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
-    return world
-
-
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_refuses_what_it_does_not_solve_before_assembly(refusal, tmp_path, monkeypatch):
     case, extra, error, message = REFUSALS[refusal]
     model, problem = case(tmp_path)
-    extra = dict(extra)
-    kwargs = {}
-    if "comm" in extra:
-        kwargs["comm"] = _with_ranks(monkeypatch, extra.pop("comm"))
 
     def assembled(*_, **__):
         raise AssertionError("assembled before the refusal")
@@ -569,7 +506,7 @@ def test_refuses_what_it_does_not_solve_before_assembly(refusal, tmp_path, monke
 
     def solve():
         options = gfem.SolverOptions(linear_solver="pmg_gmres", **extra)
-        gfem.solve(model, problem, options=options, **kwargs)
+        gfem.solve(model, problem, options=options)
 
     with pytest.raises(error, match=message):
         solve()

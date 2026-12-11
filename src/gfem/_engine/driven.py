@@ -160,7 +160,7 @@ from gfem._engine.floquet_ports import (
     check_excitable,
     floquet_piece,
 )
-from gfem._engine.gauge import GaugeChoice, resolve_gauge
+from gfem._engine.gauge import GaugeChoice, _gauge_cutoff, resolve_gauge
 from gfem._engine.incident import (
     check_contact,
     check_incident_model,
@@ -221,6 +221,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import DofLayout, RankLayout
 from gfem._linalg.pieces import KeptParts
 from gfem._linalg.pmg import Cells, DirectSetCount, direct_set_count
+from gfem._linalg.pmg_ranks import rank_cells
 from gfem._materials import MaterialField
 from gfem._periodic import (
     bloch_phases,
@@ -398,7 +399,8 @@ class DrivenOperator:
             Only a backward pass reads them (`weights`, `operator_terms`).
         cells: Builds the cells ``space`` is defined on, with the
             perfectly matched layer's marked (`solve_cells`), for the
-            ``pmg_gmres`` linear solver; ``None`` under ranks.
+            ``pmg_gmres`` linear solver; under ranks, this rank's own
+            (`gfem._linalg.pmg_ranks.rank_cells`).
     """
 
     built: EngineMesh
@@ -699,7 +701,9 @@ def driven_operator(
         topology=model.mesh._topology,  # noqa: SLF001
         space_key=solve_key,
         latent=latent,
-        cells=None if comm is not None else _solve_cells(model, built),
+        cells=_rank_cells(model, space, periodic=bool(periodic) and paired)
+        if comm is not None
+        else _solve_cells(model, built),
     )
 
 
@@ -749,11 +753,34 @@ def _solve_cells(model: Model, built: EngineMesh) -> Callable[[], Cells]:
     active = model._domain_of("em").active  # noqa: SLF001
     layer = () if model.pml is None else model.pml.regions
     tags = tuple(mesh.region(name).tag for name in layer)
-    return functools.partial(solve_cells, mesh, built, active, tags)
+    pairs = _pairs(model)
+    return functools.partial(solve_cells, mesh, built, active, tags, pairs)
+
+
+def _rank_cells(
+    model: Model, space: ngs.FESpace, *, periodic: bool
+) -> Callable[[], Cells]:
+    """Builds this rank's cells of ``space`` for the distributed p-multigrid.
+
+    The rank's local NGSolve mesh holds them (`gfem._linalg.pmg_ranks.rank_cells`);
+    the perfectly matched layer's regions are read by material name, and the
+    pairs of a ``periodic`` space from the mesh's identifications.
+    """
+    names = () if model.pml is None else tuple(model.pml.regions)
+    return functools.partial(rank_cells, space, names, periodic=periodic)
+
+
+def _pairs(model: Model) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+    """``model``'s periodic node pairs, in the mesh's vertex numbering."""
+    return tuple((p.first_nodes, p.second_nodes) for p in model._periodic)  # noqa: SLF001
 
 
 def solve_cells(
-    mesh: Mesh, built: EngineMesh, active: np.ndarray, pml_tags: tuple[int, ...]
+    mesh: Mesh,
+    built: EngineMesh,
+    active: np.ndarray,
+    pml_tags: tuple[int, ...],
+    pairs: tuple[tuple[np.ndarray, np.ndarray], ...] = (),
 ) -> Cells:
     """The tetrahedra of a solve domain, in NGSolve's order.
 
@@ -763,6 +790,7 @@ def solve_cells(
         active: Per tetrahedron of ``mesh``, whether it is in the domain.
         pml_tags: The volume tags of the perfectly matched layer's regions;
             its tetrahedra are marked.
+        pairs: The periodic node pairs (`Cells.pairs`).
     """
     order = built.cell_order
     inside = active[order]
@@ -774,6 +802,7 @@ def solve_cells(
         mesh.tetrahedra[order][inside],
         np.flatnonzero(inside),
         pml,
+        pairs,
     )
 
 
@@ -1135,7 +1164,7 @@ class DrivenRule:
                 "Driven",
                 device=options.device,
                 linear_solver=options.linear_solver,
-                solvers=("direct", "bddc_gmres"),
+                solvers=("direct", "bddc_gmres", "pmg_gmres"),
                 reason="factors symmetric operators only",
                 sweep=problem.sweep,
             )
@@ -5700,23 +5729,38 @@ def _auto_inputs(
 def _pmg_inputs(
     model: Model, problem: Driven, options: SolverOptions
 ) -> PmgInputs | None:
-    """The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
+    r"""The p-multigrid's inputs to the rule, or ``None`` where it does not apply.
 
-    ``pmg_gmres`` solves order 2 and 3, an operator equal to its transpose
-    (no Bloch wave vector), no periodic pair or Floquet port, and an
-    ungauged solve (``gauge="tree_cotree"`` needs ``direct``). The direct
-    set is counted on first call, once.
+    ``pmg_gmres`` is weighed at orders 2 to 4 (order 1 is the direct level
+    alone, which ``auto`` never picks); periodic pairs, a Bloch wave vector and
+    Floquet ports are in its scope (and out of the gauge's). Its estimate is
+    the gauged one where the solve is to be gauged: ``gauge="tree_cotree"``,
+    or ``"auto"`` in the gauge's scope with :math:`k_0 h_{\min}` at the lowest
+    frequency below the cutoff or unknown (a traced frequency). ``"auto"`` may
+    run the p-multigrid ungauged where only that fits. The direct set is
+    counted on first call, once.
     """
-    if (
-        options.order not in PMG_BYTES_PER_UNKNOWN
-        or problem.wave_vector is not None
-        or model._periodic  # noqa: SLF001
-        or _floquet.floquet_ports_in(model.ports)
-        or options.gauge == "tree_cotree"
-    ):
+    if options.order not in PMG_BYTES_PER_UNKNOWN:
         return None
     count = functools.cache(functools.partial(_direct_set, model, options.order))
-    return PmgInputs(options.order, memory_limit(), count)
+    gauged = options.gauge == "tree_cotree"
+    if options.gauge == "auto":
+        in_scope = (
+            problem.wave_vector is None
+            and not _floquet.floquet_ports_in(model.ports)
+            and not any(isinstance(b, Periodic) for b in model.boundaries)
+        )
+        k0h = _k0h_low(model, problem, options)
+        gauged = in_scope and (
+            k0h is None or k0h < _gauge_cutoff(options.gauge_tolerance)
+        )
+    return PmgInputs(
+        options.order,
+        memory_limit(),
+        count,
+        gauged=gauged,
+        may_ungauge=options.gauge == "auto",
+    )
 
 
 def _direct_set(model: Model, order: int) -> DirectSetCount:
@@ -5736,7 +5780,7 @@ def _direct_set(model: Model, order: int) -> DirectSetCount:
         pml = np.isin(mesh.tetrahedron_tags[active], tags)
     nodes = mesh.imported_nodes if is_traced(mesh.nodes) else mesh.nodes
     return direct_set_count(
-        np.asarray(nodes, float), mesh.tetrahedra[active], order, pml
+        np.asarray(nodes, float), mesh.tetrahedra[active], order, pml, _pairs(model)
     )
 
 
@@ -5763,10 +5807,8 @@ def _resolve(
 
     Raises:
         ValueError: ``linear_solver="bddc_gmres"`` with a perfectly matched
-            layer, or ``"pmg_gmres"`` with periodic pairs or Floquet ports.
+            layer.
     """
-    if options.linear_solver == "pmg_gmres":
-        _refuse_pmg(model)
     layer = model.pml is not None
     if layer and options.linear_solver == "bddc_gmres":
         raise _pml.refuse_bddc(model.pml)
@@ -5784,31 +5826,26 @@ def _resolve(
     )
     if gauge is not None:
         return linear, gauge
-    auto_reason = None
+    auto_reason = memory = None
     if inputs and linear.kind != "direct":
-        auto_reason = auto_linear_solver(DEFAULT_SOLVER, **inputs).reason
+        picked = auto_linear_solver(DEFAULT_SOLVER, **inputs)
+        auto_reason = picked.reason
+        # the p-multigrid chosen to run ungauged: the gauge's memory did not fit
+        memory = (
+            "the gauge's memory does not fit beside pmg_gmres"
+            if picked.ungauged
+            else None
+        )
     choice = _resolve_gauge(
-        model, problem, options, comm=comm, kind=linear.kind, auto_reason=auto_reason
+        model,
+        problem,
+        options,
+        comm=comm,
+        kind=linear.kind,
+        auto_reason=auto_reason,
+        memory=memory,
     )
     return linear, choice
-
-
-def _refuse_pmg(model: Model) -> None:
-    """Raise where ``pmg_gmres`` meets periodic pairs or Floquet ports.
-
-    They have no path through it in this version. A Bloch wave vector is
-    refused earlier, with the other solvers that factor symmetric operators
-    only (`check_bloch`).
-    """
-    floquet = _floquet.floquet_ports_in(model.ports)
-    periodic = model._periodic  # noqa: SLF001
-    if floquet or periodic:
-        label = f"FloquetPort {floquet[0].name!r}" if floquet else periodic[0].label
-        raise ValueError(
-            "linear_solver='pmg_gmres' does not solve models with periodic pairs "
-            f"or Floquet ports in this version of gfem ({label}). Use "
-            "linear_solver='direct' (or 'auto', which picks it while it fits)."
-        )
 
 
 #: Why ``linear_solver="auto"`` falls back on ``direct`` for a model with a
@@ -5857,6 +5894,7 @@ def _resolve_gauge(
     comm: Any,
     kind: str,
     auto_reason: str | None = None,
+    memory: str | None = None,
 ) -> GaugeChoice:
     """``options.gauge`` resolved for a ``kind`` solve (`resolve_gauge`), logged.
 
@@ -5875,6 +5913,7 @@ def _resolve_gauge(
         floquet=bool(_floquet.floquet_ports_in(model.ports)),
         k0h_low=_k0h_low(model, problem, options),
         tolerance=options.gauge_tolerance,
+        memory=memory,
     )
     if not _provisional(problem, options, choice):
         report.gauge_choice(problem="driven", on=choice.on, reason=choice.reason)

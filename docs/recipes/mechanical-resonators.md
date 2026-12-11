@@ -266,8 +266,9 @@ frame run, then `pml=` with `target_quality_factor`.
 
 ## Limits
 
-- A 3D body is solved on one process with the sparse direct solver; a slab mesh
-  raises, as do `comm`, a Krylov `linear_solver`, `"petsc"` and a GPU `device`.
+- A 3D body is solved on one process with an exact factorization (`"direct"` or
+  `"petsc"`); a slab mesh raises, as do `comm`, a Krylov `linear_solver` and a
+  GPU `device`.
 - `wavenumber` other than 0 raises: it is the phase along $z$ of a 2D section.
 - `group_velocity` is NaN, and a gradient of it raises
   `gfem.NonDifferentiableError`; `omega` and the fields differentiate.

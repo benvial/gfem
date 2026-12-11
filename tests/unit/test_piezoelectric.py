@@ -184,11 +184,13 @@ def test_a_solve_on_a_tetrahedral_or_slab_mesh_refuses_by_name(tmp_path):
 
 def test_the_numerics_the_rule_does_not_have_refuse_by_name(device):
     _, _, model = device
-    petsc = gfem.SolverOptions(linear_solver="petsc")
+    krylov = gfem.SolverOptions(
+        linear_solver="petsc", petsc_options={"ksp_type": "gmres"}
+    )
     _raises(
-        NotImplementedError,
-        r"no PETSc path.*linear_solver=\"direct\"",
-        lambda: gfem.solve(model, pc.problem(), options=petsc),
+        ValueError,
+        r"ksp_type.*exact factorizations only",
+        lambda: gfem.solve(model, pc.problem(), options=krylov),
     )
     workers = gfem.SolverOptions(frequency_workers=2)
     _raises(

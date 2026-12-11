@@ -18,6 +18,14 @@ Error estimates:
 
 - **Open and sourced models.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle a perfectly matched layer, an incident field and a point dipole; quantity estimates, and field estimates of an eigenmode with a layer, still raise ({doc}`../recipes/mesh-refinement`).
 
+Iterative and PETSc solves:
+
+- **Gauge on `pmg_gmres`.** `gauge="tree_cotree"`, and `"auto"` below its cutoff, now runs on `linear_solver="pmg_gmres"`, keeping the gauged direct solve's digits at low frequency. `"auto"` weighs twice the memory, and an `"auto"` gauge falls back to ungauged where only that fits ({doc}`../recipes/large-driven-model`).
+- **`pmg_gmres` on periodic cells.** The p-multigrid now solves models with `gfem.Periodic` pairs, a Bloch wave vector and Floquet ports, and `linear_solver="auto"` may pick it there ({doc}`../recipes/periodic-cell`).
+- **`pmg_gmres` across MPI ranks.** `linear_solver="pmg_gmres"` runs on a model split across MPI ranks, periodic and Bloch cells included, with or without the MPI PETSc stack; `"auto"` keeps its choice under ranks ({doc}`../recipes/large-driven-model`).
+- **`pmg_gmres` at order 1 and 4.** The p-multigrid takes orders 1 to 4 (order 1 is its direct level alone); orders 5 and above raise, because there its memory reaches the direct solver's.
+- **PETSc for mechanics and piezoelectrics.** `linear_solver="petsc"` solves `MechanicalEigenmode` and `Piezoelectric` with exact MUMPS factorizations, gradients included ({doc}`../recipes/petsc-slepc`). `MechanicalEigenmode` with `eigen_solver="slepc"` now raises instead of running ARPACK.
+
 Materials:
 
 - **Dispersive crystals.** `gfem.Material(eps_r=(law_o, law_o, law_e), axes=...)` gives each principal axis its own permittivity law or constant, in driven, eigenmode, port-mode, electrostatic and gradient solves; `materials.lithium_niobate(axes=...)` returns it ({doc}`../recipes/anisotropic-materials`).

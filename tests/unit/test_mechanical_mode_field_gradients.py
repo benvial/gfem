@@ -336,16 +336,16 @@ def test_a_scalar_of_omega_and_the_field_matches_finite_differences(rectangle):
 def test_a_field_cotangent_costs_one_factorization_per_mode(rectangle, monkeypatch):
     # the forward of a lossless section at q = 0 factorizes once (the shift); a
     # backward of omega alone adds none, one of a mode's field one per mode
-    from gfem._engine import mechanical_eigen
+    from gfem._linalg import exact
 
     count = [0]
-    real = mechanical_eigen.DirectHandle
+    real = exact.DirectHandle
 
     def counted(*args, **kwargs):
         count[0] += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(mechanical_eigen, "DirectHandle", counted)
+    monkeypatch.setattr(exact, "DirectHandle", counted)
     model = mc.model(rectangle)
     problem = gfem.MechanicalEigenmode(1.2e9, n_modes=2)
 

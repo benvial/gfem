@@ -203,9 +203,10 @@ def test_a_kept_field_cotangent_reuses_the_forwards_factorization(
     device, weights, monkeypatch
 ):
     from gfem._engine import piezoelectric
+    from gfem._linalg import exact
 
     factorizations, assemblies = [], []
-    real_handle = piezoelectric.DirectHandle
+    real_handle = exact.DirectHandle
     real_assemble = piezoelectric.PiezoelectricSystem._assemble
 
     def counting_handle(*args, **kwargs):
@@ -216,7 +217,7 @@ def test_a_kept_field_cotangent_reuses_the_forwards_factorization(
         assemblies.append(1)
         return real_assemble(self, *args, **kwargs)
 
-    monkeypatch.setattr(piezoelectric, "DirectHandle", counting_handle)
+    monkeypatch.setattr(exact, "DirectHandle", counting_handle)
     monkeypatch.setattr(
         piezoelectric.PiezoelectricSystem, "_assemble", counting_assemble
     )

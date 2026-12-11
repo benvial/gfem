@@ -317,8 +317,9 @@ potential in the air above: 0.834 V per volt
 
 - The problem is 2D: a tetrahedral or a slab mesh raises (`Mesh.from_gmsh` of a
   file of triangles).
-- `linear_solver="petsc"`, `frequency_workers` above 1 and `comm` raise: one
-  process and the sparse direct solver.
+- `frequency_workers` above 1, `comm` and a Krylov `ksp_type` in `petsc_options`
+  raise: one process, and an exact factorization per frequency, sparse direct or
+  `linear_solver="petsc"` (MUMPS).
 - A `gfem.Absorbing` line on a solid's edge raises: use a damping frame.
 - An area terminal outside the electromagnetic domain raises, as do a frame
   region name that is not in the mesh and a loss factor traced by JAX.

@@ -347,7 +347,7 @@ k_te = uniaxial.bloch_wave_vector(
 - **Two pairs.** Model a 1D grating as the slab `gfem.Mesh.from_gmsh_cross_section`
   reads, its `front` and `back` faces paired too; conical incidence is the wave
   vector's component along the slab.
-- **Which problems.** The uniform driven sweep, on `direct` or `bddc_gmres`,
+- **Which problems.** The uniform driven sweep, on `direct`, `bddc_gmres` or `pmg_gmres`,
   and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
   MPI and refinement raise.
 - **Gradients.** The wave vector, angle and stack planes differentiate. So do
