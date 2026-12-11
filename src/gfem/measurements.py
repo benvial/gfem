@@ -1233,12 +1233,16 @@ def _check_estimated_side(names: tuple[str, ...], model: Model) -> None:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class OpticalForce:
-    """The force and torque on a body (`gfem.optical_force`).
+    r"""The force and torque on a body (`gfem.optical_force`).
 
     Attributes:
-        force: The force, N, ``(3,)``.
-        torque: The torque about ``origin``, N m, ``(3,)``.
-        origin: The point the torque is taken about, m, ``(3,)``.
+        force: The force, N, ``(3,)``; per metre along z on a 2D mesh, N/m,
+            ``(2,)``.
+        torque: The torque about ``origin``, N m, ``(3,)``; on a 2D mesh the
+            scalar :math:`\tau_z` about the z axis through ``origin`` per
+            metre, N, shape ``()``.
+        origin: The point the torque is taken about, m, ``(3,)``; ``(2,)`` on
+            a 2D mesh.
     """
 
     force: jax.Array
@@ -1295,6 +1299,21 @@ def optical_force(
     The torque is taken about ``origin``, by default the body's volume
     centroid.
 
+    On a 2D mesh the field is the ``Ez`` or ``Hz`` of a `gfem.Driven` solve
+    excited through a line port, and everything is per metre along z: the
+    force is ``(2,)`` in N/m, the torque the scalar :math:`\tau_z = x F_y -
+    y F_x` about z through ``origin`` in N (N m per metre), ``origin`` and the
+    centroid ``(2,)`` in m. The stress is that of the scalar field, the
+    Lagrangian :math:`\frac{1}{4}\int (\varepsilon |E_z|^2 - |B|^2/\mu)\,dA`
+    for :math:`E_z` and :math:`\frac{1}{4}\int (\mu |H_z|^2 -
+    \varepsilon |E|^2)\,dA` for :math:`H_z`; the body is a set of triangles,
+    the shell its neighbouring triangles, and a wall is an exterior edge or a
+    named `gfem.PEC` or `gfem.PMC` line. A mirror or a slab across a line
+    port reads :math:`F_x = 2P/c` per metre for full reflection. Eigenmode
+    fields, source columns (plane waves, beams, incident fields, line dipoles
+    and currents), models with symmetry planes and the fields of an adaptive
+    sweep are refused on a 2D mesh.
+
     On a model with declared symmetry planes (`gfem.SymmetryPlane`) the force
     and torque are the full body's: the body is the meshed part and its
     images. With :math:`n` planes, a force component along no plane normal
@@ -1345,11 +1364,14 @@ def optical_force(
     Args:
         field: A 3D electric field (quantity ``"E"``, in H(curl), complex),
             of a `gfem.Driven` or `gfem.Eigenmode` solve; a `gfem.SplitField`
-            of a model with split planes.
-        body: The volume region name(s), or the centroid predicate.
+            of a model with split planes; on a 2D mesh the ``Ez`` or ``Hz``
+            field of a `gfem.Driven` solve (port columns only).
+        body: The volume region name(s), or the centroid predicate (on the
+            ``(n_triangles, 2)`` centroids of a 2D mesh).
         model: The model the field was solved with.
-        origin: The point the torque is taken about, m, ``(3,)``; ``None``
-            for the body's volume centroid. It may be a traced value.
+        origin: The point the torque is taken about, m, ``(3,)``, ``(2,)`` on
+            a 2D mesh; ``None`` for the body's volume centroid. It may be a
+            traced value.
 
     Returns:
         An `OpticalForce`.
@@ -1369,7 +1391,8 @@ def optical_force(
             perfectly matched layer touches the body or its shell; a body
             node is on a periodic pair; or a point dipole whose load solved
             the field is in the shell.
-        NotImplementedError: A 2D model.
+        NotImplementedError: A 2D model, with an eigenmode field, a source
+            column, symmetry planes or a field of an adaptive sweep.
         gfem.MeshRefinementUnsupportedError: Under the refinement recorder.
         NonDifferentiableError: A differentiated input is the node
             coordinates, the medium of a region in the shell, or the
@@ -1382,7 +1405,6 @@ def optical_force(
     from gfem._field import Field
     from gfem.model import Model
 
-    refuse_entry(getattr(field, "mesh", None), "optical_force")
     curved.refuse_entry(
         getattr(field, "mesh", None), "optical_force", "gfem.optical_force"
     )
@@ -1395,7 +1417,7 @@ def optical_force(
             f"optical_force needs model= a gfem.Model, got {type(model).__name__}."
         )
     names = _body_names(body)
-    around = _origin(origin)
+    around = _origin(origin, field.mesh.dim)
     # the body's elements are fixed from the imported mesh at trace time: a
     # predicate on nodes without values would select on other positions
     from gfem._engine.sides import require_predicate_nodes
@@ -1410,7 +1432,12 @@ def optical_force(
             "estimated in this version: refine on the S-parameters or on "
             "gfem.power_flow instead, or use gfem.FieldEstimator().",
         )
-    _check_time_harmonic(field, "optical_force", static="solve a gfem.Driven problem")
+    if field.mesh.dim == 2:
+        _check_force_2d(field, model)
+    else:
+        _check_time_harmonic(
+            field, "optical_force", static="solve a gfem.Driven problem"
+        )
     if not field.is_complex:
         raise ValueError(
             "optical_force needs a complex phasor field, got real coefficients: "
@@ -1419,9 +1446,10 @@ def optical_force(
     force, torque, centroid = _images_force(field, names, model)
     if around is None:
         return OpticalForce(force=force, torque=torque, origin=centroid)
+    shift = _shift_2d if field.mesh.dim == 2 else _shift
     return OpticalForce(
         force=force,
-        torque=torque + _shift(centroid - around, force),
+        torque=torque + shift(centroid - around, force),
         origin=around,
     )
 
@@ -1458,6 +1486,67 @@ def _images_force(
     return sum(forces[1:], forces[0]), sum(torques[1:], torques[0]), centroids[0]
 
 
+def _check_force_2d(field: Field, model: Model) -> None:
+    """Raise unless ``field`` is a driven port column of a 2D model without planes.
+
+    Raises:
+        ValueError: Not the Ez or Hz field in ``"h1"``, or static.
+        NotImplementedError: An eigenmode field, a source column, a model with
+            symmetry planes or the field of an adaptive sweep.
+    """
+    from gfem._dim2 import _refusal
+
+    if field.quantity not in ("Ez", "Hz") or field.space != "h1":
+        raise ValueError(
+            "optical_force on a 2D model needs the field of a 2D driven solve "
+            f"(quantity 'Ez' or 'Hz' in 'h1'), got quantity {field.quantity!r} "
+            f"in {field.space!r}: pass result.e_field(f) (Ez) or "
+            "result.h_field(f) (Hz) of a gfem.Driven solve."
+        )
+    if field.omega is None:
+        raise ValueError(
+            "optical_force needs a time-harmonic field; this one is static "
+            "(omega is None): solve a gfem.Driven problem."
+        )
+    if jnp.iscomplexobj(field.omega):
+        raise _refusal(
+            "gfem.optical_force of an eigenmode field",
+            "Read the force of a driven field (excite a line port), or pose the "
+            "cavity on a 3D mesh.",
+        )
+    if field._incident is not None or field._scattered or field._point_sources:  # noqa: SLF001
+        raise _refusal(
+            "gfem.optical_force of a source column (plane wave, beam, "
+            "IncidentField, line dipole or current)",
+            "Drive the body through a line port, or pose it on a 3D mesh.",
+        )
+    if model.symmetry_planes:
+        raise _refusal(
+            "gfem.optical_force on a model with symmetry planes",
+            "Mesh the whole body and drop the planes, or pose it on a 3D mesh.",
+        )
+    if field._reduced:  # noqa: SLF001
+        raise _refusal(
+            "gfem.optical_force of a field from an adaptive sweep",
+            'Solve the frequencies with sweep="uniform", or pose the body on a '
+            "3D mesh.",
+        )
+
+
+def _shift_2d(arm: jax.Array, force: jax.Array) -> jax.Array:
+    """``arm_x F_y - arm_y F_x``, NaN only where a NaN force component has an arm.
+
+    As `_shift`: a component that slides on a wall is NaN and must not reach
+    the torque through ``0 * NaN``. Written out, as ``np.cross`` of two
+    2-vectors is deprecated.
+    """
+    nan = jnp.isnan(force)
+    f = jnp.where(nan, 0.0, force)
+    shift = arm[0] * f[1] - arm[1] * f[0]
+    reach = ((arm[0] != 0) & nan[1]) | ((arm[1] != 0) & nan[0])
+    return jnp.where(reach, jnp.nan, shift)
+
+
 def _shift(arm: jax.Array, force: jax.Array) -> jax.Array:
     """``arm x force``, NaN only where a NaN force component has a nonzero arm.
 
@@ -1490,18 +1579,19 @@ def _body_names(
     )
 
 
-def _origin(origin: Any) -> jax.Array | None:
-    """The torque origin as a float ``(3,)`` array, or raise."""
+def _origin(origin: Any, dim: int = 3) -> jax.Array | None:
+    """The torque origin as a float ``(dim,)`` array, or raise."""
     if origin is None:
         return None
     try:
         out = jnp.asarray(origin)
     except (TypeError, ValueError):
         out = None
-    if out is None or out.shape != (3,) or jnp.iscomplexobj(out) or out.dtype == bool:
+    if out is None or out.shape != (dim,) or jnp.iscomplexobj(out) or out.dtype == bool:
+        words = "three" if dim == 3 else "two"
         raise TypeError(
-            "optical_force's origin must be None or three real numbers (m), got "
-            f"{origin!r}."
+            f"optical_force's origin must be None or {words} real numbers (m), "
+            f"got {origin!r}."
         )
     return out.astype(float)
 

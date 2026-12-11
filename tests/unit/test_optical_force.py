@@ -512,6 +512,11 @@ def test_the_recorder_and_a_2d_mesh_are_refused(cavity, monkeypatch):
 
 
 def test_a_2d_mesh_is_refused_by_name(tmp_path):
+    # the 2D force reads the Ez or Hz field of a driven port column: an
+    # eigenmode field, a source column, symmetry planes and an adaptive
+    # sweep's field are refused by name, in that order
+    import copy
+
     mesh = gfem.Mesh.from_gmsh(write_strip(tmp_path / "strip.msh"), length_unit="um")
     model = gfem.Model(
         mesh,
@@ -521,15 +526,31 @@ def test_a_2d_mesh_is_refused_by_name(tmp_path):
     field = gfem.Field(
         coefficients=jnp.zeros(len(mesh.nodes), complex),
         mesh=mesh,
-        quantity="E",
+        quantity="Ez",
         unit="V/m",
         space="h1",
         order=1,
         support=("a", "b", "c"),
         omega=1e12,
     )
-    with pytest.raises(NotImplementedError, match=r"optical_force.*2D mesh"):
-        gfem.optical_force(field, "a", model=model)
+    eigen = dataclasses.replace(field, omega=1e12 * (1 + 1e-3j))
+    with pytest.raises(NotImplementedError, match=r"eigenmode field.*2D mesh"):
+        gfem.optical_force(eigen, "a", model=model)
+    column = dataclasses.replace(field, _point_sources=(("d", (0.5, 0.5)),))
+    with pytest.raises(NotImplementedError, match=r"source column.*2D mesh"):
+        gfem.optical_force(column, "a", model=model)
+    planes = copy.copy(model)
+    object.__setattr__(
+        planes, "symmetry_planes", (gfem.SymmetryPlane("y", "PEC", position=0.0),)
+    )
+    with pytest.raises(NotImplementedError, match=r"symmetry planes.*2D mesh"):
+        gfem.optical_force(field, "a", model=planes)
+    reduced = dataclasses.replace(field, _reduced=True)
+    with pytest.raises(NotImplementedError, match=r"adaptive sweep.*2D mesh"):
+        gfem.optical_force(reduced, "a", model=model)
+    # the field of another quantity is no 2D driven field
+    with pytest.raises(ValueError, match="2D driven solve"):
+        gfem.optical_force(dataclasses.replace(field, quantity="E"), "a", model=model)
 
 
 # --- gradients ---------------------------------------------------------------------

@@ -246,9 +246,6 @@ _HARMONICS = (
 
 #: Public entries with no 2D path, by name, and their remedies.
 _ENTRIES = {
-    "optical_force": "The force per length on a 2D body is not in this version: "
-    "pose the body on a 3D mesh, or read the force between two guides from the "
-    "gradient of a port mode's effective index in their separation.",
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
     "and give incident_power_per_length=.",
@@ -259,7 +256,9 @@ _ENTRIES = {
     "brillouin_gain": f"The Brillouin gain runs on the slab: {SLAB}.",
     "interface_participation": f"For the participations, {SLAB}.",
     "characteristic_impedance": "A line port's mode carries 1 W/m and has no "
-    "characteristic impedance: its S-parameters need no reference impedance.",
+    "characteristic impedance: its S-parameters need no reference impedance. "
+    "For a line's impedance, solve gfem.PortMode on its cross-section as the "
+    "port face of a 3D mesh and read gfem.characteristic_impedance.",
     "refine_mesh": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "error_estimate": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "helmholtz_filter": "Filter the pixels of a LayerGrid instead: "
