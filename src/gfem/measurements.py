@@ -1488,7 +1488,7 @@ def _images_force(
     return sum(forces[1:], forces[0]), sum(torques[1:], torques[0]), centroids[0]
 
 
-def _check_force_2d(field: Field, model: Model) -> None:
+def _check_force_2d(field: Field | SplitField, model: Model) -> None:
     """Raise unless ``field`` is a driven port column of a 2D model without planes.
 
     Raises:
@@ -1498,6 +1498,13 @@ def _check_force_2d(field: Field, model: Model) -> None:
     """
     from gfem._dim2 import _refusal
 
+    if model.symmetry_planes:
+        raise _refusal(
+            "gfem.optical_force on a model with symmetry planes",
+            "Mesh the whole body and drop the planes, or pose it on a 3D mesh.",
+        )
+    # a split field comes only from a model with planes, refused above
+    field = unsplit(field)
     if field.quantity not in ("Ez", "Hz") or field.space != "h1":
         raise ValueError(
             "optical_force on a 2D model needs the field of a 2D driven solve "
@@ -1521,11 +1528,6 @@ def _check_force_2d(field: Field, model: Model) -> None:
             "gfem.optical_force of a source column (plane wave, beam, "
             "IncidentField, line dipole or current)",
             "Drive the body through a line port, or pose it on a 3D mesh.",
-        )
-    if model.symmetry_planes:
-        raise _refusal(
-            "gfem.optical_force on a model with symmetry planes",
-            "Mesh the whole body and drop the planes, or pose it on a 3D mesh.",
         )
     if field._reduced:  # noqa: SLF001
         raise _refusal(
