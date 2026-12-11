@@ -713,15 +713,18 @@ class PortTerm:
         scale = self.modes.section.scale
         per_omega = scale / scipy.constants.c
         omegas = 2 * np.pi * self.band
-        piece = terms.wave_port_piece(
+        # a section with a permeability law is refused at `port_terms`: the
+        # first piece is the whole term here
+        piece = terms.wave_port_pieces(
             model,
             built,
             order,
             port=lead.name,
             surface=lead.surface,
-            theta=terms.Tabulated(omegas, self.sweeps[self._lead].gamma * scale),
+            gamma0=self.sweeps[self._lead].gamma * scale,
+            omegas=omegas,
             stretch=self.modes.section.stretch,
-        )
+        )[0]
 
         def theta(omega: complex) -> complex:
             return self.at(omega * per_omega).gamma0

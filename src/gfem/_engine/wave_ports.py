@@ -91,7 +91,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
 from gfem._line_section import LineSection
 from gfem._pml import Stretch
-from gfem._port_section import PortSection, port_section, refuse_mu_laws
+from gfem._port_section import PortSection, port_section
 from gfem._sweep.port_mode import (
     GHOST_GAMMA,
     PortModeSweep,
@@ -264,7 +264,7 @@ class PortSurfaceCoupling:
             with the smallest ``mode`` is the lead.
         extra: Further Robin pieces of a line port whose weight ``w``
             depends on the frequency (`line_robin_pieces`); empty on a 3D
-            port.
+            port, or one per permeability law on a 3D port's face.
         trace: The face trace maps that built ``vectors`` from the 2D
             columns, kept so a pass over the face reads the same maps.
         gamma0: ``(n_freq,)`` the Robin ``gamma_0`` per file unit, when it is
@@ -476,7 +476,6 @@ def port_mode_sweeps(
     out = []
     for k, group in enumerate(groups):
         section = port_section(model, lead_port(group), stretch)
-        refuse_mu_laws(section)
         modes = mode_space(section, order, polarization)
         if handed is not None:
             arrays = handed[k]
@@ -562,7 +561,6 @@ def _with_ghost(
     from gfem import _split
 
     section = port_section(_split.sibling(model, chi), lead, stretch)
-    refuse_mu_laws(section)
     modes = mode_space(section, order, polarization)
     sweeps, _ = swept_once(
         comm,
@@ -702,13 +700,14 @@ def wave_port_couplings(
                 )
             )
             continue
-        piece = terms.wave_port_piece(
+        piece, *extra = terms.wave_port_pieces(
             model,
             built,
             order,
             port=lead.name,
             surface=lead.surface,
-            theta=terms.Tabulated(omegas, gamma0),
+            gamma0=gamma0,
+            omegas=omegas,
             stretch=section.stretch,
         )
         out.append(
@@ -717,6 +716,7 @@ def wave_port_couplings(
                 vectors,
                 reaction,
                 tuple(ports),
+                extra=tuple(extra),
                 trace=trace,
                 gamma0=gamma0,
                 ghost=ghost is not None,
@@ -755,16 +755,19 @@ def _robin_only(
         return PortSurfaceCoupling(
             piece, vectors, reaction, (), extra=tuple(extra), gamma0=gamma0, ghost=True
         )
-    piece = terms.wave_port_piece(
+    piece, *extra = terms.wave_port_pieces(
         model,
         built,
         order,
         port=lead.name,
         surface=lead.surface,
-        theta=terms.Tabulated(omegas, gamma0),
+        gamma0=gamma0,
+        omegas=omegas,
         stretch=stretch,
     )
-    return PortSurfaceCoupling(piece, vectors, reaction, (), gamma0=gamma0, ghost=True)
+    return PortSurfaceCoupling(
+        piece, vectors, reaction, (), extra=tuple(extra), gamma0=gamma0, ghost=True
+    )
 
 
 def face_trace(

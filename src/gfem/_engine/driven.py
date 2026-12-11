@@ -221,7 +221,7 @@ from gfem._linalg.base import free_mask
 from gfem._linalg.layout import DofLayout, RankLayout
 from gfem._linalg.pieces import KeptParts
 from gfem._linalg.pmg import Cells, DirectSetCount, direct_set_count
-from gfem._materials import MaterialField
+from gfem._materials import MaterialField, PermeabilityLaw
 from gfem._periodic import (
     bloch_phases,
     check_bloch,
@@ -2610,7 +2610,11 @@ class DrivenRule:
                 "its load is not differentiated in this version; wrap the inputs "
                 "in jax.lax.stop_gradient"
             )
-        return self._borrowed_unsupported(kind) or self._input_unsupported(kind)
+        return (
+            self._borrowed_unsupported(kind)
+            or self._mu_law_port_unsupported(kind)
+            or self._input_unsupported(kind)
+        )
 
     def _input_unsupported(self, kind: tuple) -> str | None:
         """`unsupported_input` of an input the ranks refusal lets through."""
@@ -2869,6 +2873,38 @@ class DrivenRule:
                 "(jax.lax.stop_gradient)."
             )
         return None
+
+    def _mu_law_port_unsupported(self, kind: tuple) -> str | None:
+        """Why a wave port on a permeability-law face refuses ``kind``, or ``None``.
+
+        The port's Robin term and modal correction at a law's frequency are
+        not yet differentiated: not by the node coordinates, the frequencies,
+        or any input the port's mode reads. A port whose face holds no law
+        is unaffected.
+        """
+        design = self.port_design
+        if not design.mu_law:
+            return None
+        if kind == ("nodes",) or tuple(kind) == FREQUENCY_KIND:
+            ports = sorted(design.mu_law)
+        else:
+            ports = [p for p in design.reading(kind) if p in design.mu_law]
+        if not ports:
+            return None
+        laws = {
+            region
+            for region, material in self._materials.items()
+            if isinstance(getattr(material, "mu_r", None), PermeabilityLaw)
+        }
+        region = next(r for r in design.regions[ports[0]] if r in laws)
+        return (
+            f"gradients through wave port {ports[0]!r}, whose face holds the "
+            f"permeability law of model.materials[{region!r}], are not "
+            "available in this version: the port's Robin term and modal "
+            "correction at the law's frequency are not differentiated. Wrap "
+            "the inputs in jax.lax.stop_gradient, or give the port face a "
+            "constant-permeability layer."
+        )
 
     def _port_face_unsupported(self, kind: tuple) -> str | None:
         """Why a wave port's mode cannot follow input ``kind`` here, or ``None``.
@@ -6204,12 +6240,17 @@ class PortDesign:
     sheets: dict[int, tuple[str, ...]]
     #: The wave ports whose face shares an edge with an `Absorbing` surface.
     absorbing: frozenset[str] = frozenset()
+    #: The wave ports whose face holds a region with a permeability law.
+    mu_law: frozenset[str] = frozenset()
 
     @classmethod
     def of(cls, model: Model, *, sheets: bool = True) -> PortDesign:
         """The port design of ``model``; without ``sheets``, no sheet map."""
+        regions = _port_regions(model)
+        laws = {lr.region for lr in dispersion.mu_law_regions(model)}
         return cls(
-            regions=_port_regions(model),
+            regions=regions,
+            mu_law=frozenset(p for p, rs in regions.items() if laws.intersection(rs)),
             groups={
                 p.name: group
                 for group in wave_port_surfaces(model.ports).values()
@@ -6228,7 +6269,7 @@ class PortDesign:
             return tuple(self.regions)
         if (is_lumped(kind) and kind[0] == "boundary") or is_sheet(kind):
             return self.sheets.get(kind[1], ())
-        if kind[0] not in ("material", "law"):
+        if kind[0] not in ("material", "law", "mu_law"):
             return ()
         return tuple(p for p, regions in self.regions.items() if kind[1] in regions)
 
@@ -6278,8 +6319,9 @@ class PortDesign:
             )
         region = kind[1]
         leaf = (
-            f"the permittivity law of model.materials[{region!r}]"
-            if kind[0] == "law"
+            f"the {'permittivity' if kind[0] == 'law' else 'permeability'} law of "
+            f"model.materials[{region!r}]"
+            if kind[0] in ("law", "mu_law")
             else f"model.materials[{region!r}].{kind[2]}"
         )
         raise PortGeometryError(

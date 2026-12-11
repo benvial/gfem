@@ -937,32 +937,59 @@ class PortModeSpace:
         return SectionReduction(self, v)
 
     def port_columns(self, basis: np.ndarray) -> dict[str, np.ndarray]:
-        """What the 2D forms give per column of the sweep's ``basis``.
+        r"""What the 2D forms give per column of the sweep's ``basis``.
 
-        ``r``: the entries of the coupling's ``vectors`` on the free 2D DOFs;
+        ``r``: the entries of the coupling's ``vectors`` on the free 2D DOFs,
+        one block of :math:`2m` columns (tangential, then normal) per piece of
+        ``nu_tt`` (`coupling_pieces`: :math:`\nu_\infty`, then each
+        permeability law), so that the coupling at :math:`\omega` is
+        :math:`r_0 + \sum_g\theta_g(\omega) r_g` with a fixed ``r``;
         ``reaction``: hᵀ e on the port face (the mode vanishes on fixed
-        DOFs).
+        DOFs). A section without laws has the one block.
         """
-        g_form, t_form = self.coupling_forms
         w = basis[self.free]
         m = w.shape[1] // 2
-        r = np.concatenate([t_form @ w[:, :m], g_form @ w[:, m:]], axis=1)
+        r = np.concatenate(
+            [
+                np.concatenate([t_form @ w[:, :m], g_form @ w[:, m:]], axis=1)
+                for g_form, t_form in self.coupling_pieces
+            ],
+            axis=1,
+        )
         tangential = basis[: self.n_t, :m]
         return {"r": r, "reaction": r.T @ tangential}
 
-    def phi(self, coords: np.ndarray, gamma: np.ndarray, omega: np.ndarray):
-        """``(n_freq, 2 m)``: the mode's n x H on the columns of ``r``.
+    def _block_weights(self, omega: np.ndarray) -> np.ndarray:
+        r"""``(n_freq, G)`` the weight :math:`\theta_g(\omega)` of each law's block."""
+        return np.array([self.mu_thetas(w) for w in np.atleast_1d(omega)], complex)
 
-        ``gamma c_t`` and ``c_n``, ``gamma`` per file unit.
+    def phi(self, coords: np.ndarray, gamma: np.ndarray, omega: np.ndarray):
+        r"""``(n_freq, 2 m (1 + G))``: the mode's n x H on the columns of ``r``.
+
+        ``gamma c_t`` and ``c_n`` per block, block :math:`g` of a
+        permeability law weighted by :math:`\theta_g(\omega)` (``omega`` in
+        rad/s, one per row); ``gamma`` per file unit.
         """
-        del omega
         m = coords.shape[1] // 2
-        return np.concatenate([gamma[:, None] * coords[:, :m], coords[:, m:]], 1)
+        block = np.concatenate([gamma[:, None] * coords[:, :m], coords[:, m:]], 1)
+        if not self.section.mu_laws:
+            return block
+        theta = self._block_weights(omega)
+        return np.concatenate(
+            [block, *(theta[:, g : g + 1] * block for g in range(theta.shape[1]))], 1
+        )
 
     def scalar(self, trace: np.ndarray, gamma0: complex, omega: float) -> np.ndarray:
-        """``gamma0 M E`` on the columns of ``r``, for traces ``(m, n)``."""
-        del omega
-        return np.concatenate([gamma0 * trace, np.zeros_like(trace)])
+        r"""``gamma0 M E`` on the columns of ``r``, for traces ``(m, n)``.
+
+        Per block :math:`[\gamma_0 e_t, 0]`, block :math:`g` of a permeability
+        law weighted by :math:`\theta_g(\omega)` (``omega`` in rad/s).
+        """
+        block = np.concatenate([gamma0 * trace, np.zeros_like(trace)])
+        if not self.section.mu_laws:
+            return block
+        theta = self._block_weights(omega)[0]
+        return np.concatenate([block, *(t * block for t in theta)])
 
     def pairing_factor(self, omegas: np.ndarray) -> np.ndarray:
         """``factor hᵀ e`` is the reciprocity pairing ``(1/2) int (e x h) . n``, W.

@@ -130,7 +130,7 @@ __all__ = [
     "surface_impedance_slope",
     "susceptibility_pieces",
     "wave_port_coefficients",
-    "wave_port_piece",
+    "wave_port_pieces",
     "wavenumber",
 ]
 
@@ -2042,22 +2042,37 @@ def _impedance(
     return _rlc(label, built.scale, [sheet], "trace", index, inputs=inputs)
 
 
-def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
-    """Per-triangle coefficient of a wave port's Robin term on ``surface``.
+def wave_port_coefficients(
+    model: Model, surface: str, law: dispersion.MuLawRegion | None = None
+) -> np.ndarray:
+    r"""Per-triangle coefficient of a wave port's Robin term on ``surface``.
 
     ``1 / mu_r`` of the solve-domain element behind each face (`face_owner`),
-    zero off the surface. When an anisotropic element is behind a face
-    (`anisotropic_elements`: structural, never on values), the coefficient
-    is ``(n, 3, 3)``: the port's tangential inverse-permeability tensor ``A
-    = N mu_r^-1 N^T`` (`anisotropy.tangential_inverse_permeability`, the
-    absorbing boundary's ``A``) on those faces and ``1 / mu_r`` times the
-    identity on the others. On a port cross-section (transverse-anisotropic)
-    ``A`` is the section's ``nu_tt`` in the global frame.
+    zero off the surface; ``1 / mu_inf`` on a permeability-law face (the
+    law's remainder is `wave_port_pieces`' piece of that law). When an
+    anisotropic element is behind a face (`anisotropic_elements`:
+    structural, never on values), the coefficient is ``(n, 3, 3)``: the
+    port's tangential inverse-permeability tensor ``A = N mu_r^-1 N^T``
+    (`anisotropy.tangential_inverse_permeability`, the absorbing boundary's
+    ``A``) on those faces and ``1 / mu_r`` times the identity on the others.
+    On a port cross-section (transverse-anisotropic) ``A`` is the section's
+    ``nu_tt`` in the global frame.
+
+    With ``law``, the coefficient of that law's piece: the permeability is
+    one on the law's tetrahedra and the coefficient zero on every other
+    face, so that the law's :math:`\theta_g` multiplies a unit
+    :math:`A` (1, or the projector :math:`N N^\mathsf{T}` of a tensor face).
     """
     mesh = model.mesh
     owner = face_owner(model)
     on = mesh.triangle_tags == mesh.region(surface).tag
-    mu = element_tensors(model, "mu_r", mu_law=1.0)
+    if law is None:
+        mu = dispersion.high_frequency_mu(model)
+    else:
+        mu = np.ones_like(element_tensors(model, "mu_r", mu_law=1.0))
+        if mu.ndim == 3:
+            mu = np.where(np.eye(3, dtype=bool), mu, 0.0)
+        on = on & (owner >= 0) & law.mask[np.maximum(owner, 0)]
     tensor = on & (owner >= 0) & anisotropic_elements(model)[np.maximum(owner, 0)]
     scalar = mu if mu.ndim == 1 else mu[:, 0, 0]
     values = np.zeros(len(owner), np.result_type(mu, float))
@@ -2072,16 +2087,17 @@ def wave_port_coefficients(model: Model, surface: str) -> np.ndarray:
     return out
 
 
-def wave_port_piece(
+def wave_port_pieces(
     model: Model,
     built: EngineMesh,
     order: int,
     *,
     port: str,
     surface: str,
-    theta: Tabulated,
+    gamma0: np.ndarray,
+    omegas: np.ndarray,
     stretch: Stretch | None = None,
-) -> Piece:
+) -> list[Piece]:
     r"""The Robin term of a wave port, :math:`\theta\int (A E_t)\cdot v_t`.
 
     The integral runs over the port's surface.
@@ -2095,12 +2111,44 @@ def wave_port_piece(
     :math:`(\det J)^{-1} P A P^\mathsf{T}` for a tensor :math:`A`, and
     :math:`(N\Lambda^{-1}N^\mathsf{T})\,A` for a scalar one, as the port
     section's: the port stays exact for its own mode.
+
+    The first piece, ``"waveport {port}"``, has :math:`\theta = \gamma_0`
+    and :math:`A` at :math:`1/\mu_\infty` on a face behind a permeability
+    law. Each law with a face on the surface adds ``"waveport {port} mu
+    {region}"``: :math:`\theta = \gamma_0(\omega)\,(1/\mu_g(\omega) -
+    1/\mu_{\infty,g})` (`gfem._engine.dispersion.nu_shift`) times the same
+    form at unit permeability on the law's tetrahedra. The pieces sum to the
+    constant-permeability term at each frequency, and stay affine in the
+    sweep. A law with no face on the surface adds none.
+
+    Args:
+        gamma0: ``(n_freq,)`` the Robin :math:`\gamma_0` per file unit.
+        omegas: ``(n_freq,)`` the angular frequencies of ``gamma0``, rad/s.
     """
     form = _tangential(built, (surface,), order)
-    coef = surface_coefficient(built, wave_port_coefficients(model, surface))
-    if stretch is not None:
-        coef = _stretched_trace(model, built, surface, stretch, coef)
-    return Piece(f"waveport {port}", theta, lambda u, v: form(u, v, coef), kind="port")
+
+    def piece(name: str, coefficient: np.ndarray, theta: np.ndarray) -> Piece:
+        coef = surface_coefficient(built, coefficient)
+        if stretch is not None:
+            coef = _stretched_trace(model, built, surface, stretch, coef)
+        return Piece(
+            name,
+            Tabulated(omegas, theta),
+            lambda u, v: form(u, v, coef),
+            kind="port",
+        )
+
+    out = [piece(f"waveport {port}", wave_port_coefficients(model, surface), gamma0)]
+    for lr, _ in mu_law_faces(model, (surface,), face_owner(model)):
+        shift = np.array([dispersion.nu_shift(lr.law, w) for w in omegas], complex)
+        out.append(
+            piece(
+                f"waveport {port} mu {lr.region}",
+                wave_port_coefficients(model, surface, lr),
+                gamma0 * shift,
+            )
+        )
+    return out
 
 
 def _stretched_trace(
