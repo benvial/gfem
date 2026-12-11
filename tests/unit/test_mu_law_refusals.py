@@ -117,7 +117,9 @@ def test_a_wave_port_or_port_mode_on_a_mu_law_face_refuses(tmp_path):
     # a driven solve reads the law in the port's Robin term at each frequency:
     # a matched guide does not reflect its own mode (tests/verification/
     # test_mu_law_wave_ports.py has the closed forms)
-    assert np.isfinite(np.asarray(_solve_driven(model, excite=["p"]).s.values)).all()
+    # (20 GHz: mu(12 GHz) is near zero, below the guide's cutoff)
+    solved = gfem.solve(model, gfem.Driven([20e9], excite=["p"]), options=OPTIONS)
+    assert np.isfinite(np.asarray(solved.s.values)).all()
     # an eigenmode problem with the wave port refuses the same way
     with pytest.raises(NotImplementedError, match=where):
         gfem.solve(model, gfem.Eigenmode(target=12e9, n_modes=1), options=OPTIONS)
