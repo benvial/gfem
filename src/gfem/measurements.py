@@ -2843,9 +2843,15 @@ def electric_energy(field: Field | SplitField, *, model: Model) -> dict[str, jax
     :math:`\int_r \frac{\mathrm{Re}\,\varepsilon_r}{4\omega^2\varepsilon_0
     |\varepsilon_r|^2} |\nabla H_z|^2\, dA` for :math:`H_z`, with
     :math:`\varepsilon_r` the complex permittivity including loss tangent and
-    conductivity. A permittivity law region raises for :math:`H_z`. The
-    gradient reaches the field's coefficients, not the material values or node
-    coordinates of a 2D model.
+    conductivity. In a permittivity law region :math:`H_z` takes the
+    weight :math:`\mathrm{Re}\,d(\omega\varepsilon)/d\omega\,/\,
+    (4\omega^2\varepsilon_0|\varepsilon|^2)`, with :math:`\varepsilon` the
+    law's value plus the region's conductivity term. The gradient reaches the
+    field's coefficients, the node coordinates and the material values
+    :math:`\varepsilon_r` (:math:`E_z`) or :math:`\varepsilon_r`,
+    :math:`\tan\delta` and :math:`\sigma` (:math:`H_z`) of a 2D model; a
+    law's parameters, the frequency of a conductive :math:`H_z` region and the
+    nodes of a model with symmetry planes or a layer grid are refused.
 
     On a model with a `gfem.PML` the layer regions get no entry: there the
     field is the stretched one, not a physical field, and its energy would
@@ -2895,11 +2901,11 @@ def electric_energy(field: Field | SplitField, *, model: Model) -> dict[str, jax
             linewidth).
         NotImplementedError: ``model`` holds a metal-dielectric blend
             (`MaterialField.interpolate` with a permittivity law), which is
-            supported by the driven problem only; on a 2D model, an Hz
-            field with a permittivity law region.
+            supported by the driven problem only.
         NonDifferentiableError: The coordinates of an adaptive sweep's
-            field are differentiated; on a 2D model, a material
-            value or the node coordinates are.
+            field are differentiated; on a 2D model, a permittivity law's
+            parameter, the frequency of a conductive Hz region, or the nodes
+            of a model with symmetry planes or a layer grid are.
     """
     refuse_em_temperature_laws(model, "gfem.electric_energy")
     from gfem import _split

@@ -124,7 +124,7 @@ from gfem.results import (
     SweepInfo,
 )
 
-__all__ = ["Driven2DRule", "driven2d_operator", "hz_signs"]
+__all__ = ["Driven2DRule", "driven2d_operator", "hz_eps_derivatives", "hz_signs"]
 
 #: A 2D solve's gauge choice: there is no gradient null space to gauge.
 _UNGAUGED = GaugeChoice(on=False, reason="a 2D model's scalar field")
@@ -1118,21 +1118,48 @@ def _inverse_derivatives(model: Model, steady: np.ndarray) -> dict[str, Derivati
     :math:`-(1 - i\tan\delta)/\varepsilon^2` by ``eps_r`` and
     :math:`i\varepsilon_r/\varepsilon^2` by ``tan_delta``.
     """
+    return hz_eps_derivatives(model, None, where=steady)
+
+
+def hz_eps_derivatives(
+    model: Model, omega: float | None, *, where: np.ndarray | None = None
+) -> dict[str, Derivative]:
+    r"""The derivatives of :math:`1/\varepsilon_c` of an Hz region, per element.
+
+    With :math:`\varepsilon_c = \varepsilon_r(1 - i\tan\delta)` (the
+    high-frequency value on a law's elements) and, when ``omega`` is given,
+    :math:`-i\sigma/(\omega\varepsilon_0)`: by ``eps_r``,
+    :math:`-(1 - i\tan\delta)/\varepsilon_c^2` (holomorphic); by
+    ``tan_delta``, :math:`i\varepsilon_r/\varepsilon_c^2`; and, with ``omega``
+    only, by ``conductivity``, :math:`i/(\omega\varepsilon_0\varepsilon_c^2)`
+    (the solve folds that factor into its latent piece's :math:`\theta`
+    instead, and leaves ``omega`` out). Zero off the elements ``where``
+    (``None``: everywhere), where :math:`\varepsilon_c` is not read.
+    """
 
     def by(factor: np.ndarray) -> np.ndarray:
         eps = dispersion.high_frequency_eps(model)
-        return np.where(steady, factor / np.where(steady, eps, 1.0) ** 2, 0.0)
+        if omega is not None:
+            sigma = np.real(element_values(model, "conductivity", per_axis=0.0))
+            eps = eps - 1j * sigma / (omega * const.epsilon_0)
+        on = np.ones(len(eps), bool) if where is None else where
+        return np.where(on, factor / np.where(on, eps, 1.0) ** 2, 0.0)
 
     def loss() -> np.ndarray:
         return 1.0 - 1j * np.real(element_values(model, "tan_delta"))
 
-    return {
+    out = {
         "eps_r": Derivative(lambda: by(-loss()), holomorphic=True),
         "tan_delta": Derivative(
             lambda: by(1j * element_values(model, "eps_r", law=1.0)),
             holomorphic=False,
         ),
     }
+    if omega is not None:
+        out["conductivity"] = Derivative(
+            lambda: by(1j / (omega * const.epsilon_0)), holomorphic=False
+        )
+    return out
 
 
 def _conductivity_stiffness(

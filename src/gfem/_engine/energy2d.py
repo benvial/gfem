@@ -11,14 +11,29 @@ order (exact for the discrete field and element-wise constant weights):
   :math:`dA` in file units, :math:`w = \mathrm{Re}(\varepsilon_r)` and 1 in a
   permittivity law's region, whose Brillouin weight JAX multiplies in as in
   3D;
-- :math:`H_z`: :math:`\int_r \mathrm{Re}(\varepsilon_r)/|\varepsilon_r|^2\,
-  |\nabla H_z|^2\,dA`, with :math:`\varepsilon_r = \varepsilon_r(1 - i\tan\delta)
-  - i\sigma/(\omega\varepsilon_0)`; :math:`|\nabla H_z|^2\,dA` does not change
-  with the unit of length, and JAX multiplies in
-  :math:`1/(4\omega^2\varepsilon_0)`.
+- :math:`H_z`: :math:`\int_r w\,|\nabla H_z|^2\,dA`, with
+  :math:`w = \mathrm{Re}(1/\varepsilon_c)`,
+  :math:`\varepsilon_c = \varepsilon_r(1 - i\tan\delta)
+  - i\sigma/(\omega\varepsilon_0)` off a permittivity law and :math:`w = 1` on
+  one; :math:`|\nabla H_z|^2\,dA` does not change with the unit of length, and
+  JAX multiplies in :math:`1/(4\omega^2\varepsilon_0)` (and, on a law's
+  region, :math:`b/|\varepsilon_c|^2` with the Brillouin weight :math:`b`).
 
-The kernel reads the field's coefficients only: the model's permittivities
-are numbers it closes over, so the caller refuses a traced one.
+The inputs are the field's coefficients, node coordinates and ``omega`` and
+the model's leaves:
+
+- the coefficients: differentiable (the field term);
+- the node coordinates of the field and of the model (one position, checked
+  equal): the explicit term of the energy, through the node pass of
+  `gfem._engine.sensitivity` (:math:`E_z` the ``"value"`` term, :math:`H_z` the
+  ``"gradient"`` term, each with the kernel's weight per triangle);
+- the permittivity ``eps_r`` of a region off a law in :math:`E_z`, and in
+  :math:`H_z` also its ``tan_delta`` and ``conductivity``: the explicit term of
+  the weight;
+- ``omega``: read only by an :math:`H_z` region with a conductivity, whose
+  weight depends on it through a host number (no derivative), else JAX's;
+- the parameters of a permittivity law: refused; every other leaf: unread, an
+  exact zero here.
 """
 
 from __future__ import annotations
@@ -36,29 +51,27 @@ from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient, element_values
 from gfem._engine.fields import fe_space
 from gfem._engine.terms import _bits
-from gfem._power_flow import NODES_2D_REASON
-from gfem.errors import NonDifferentiableError
-from gfem.mesh import Mesh
+from gfem._field_kernels import Role, RoleKernel, design_key, engine, rebuild
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from gfem.model import Model
 
 __all__ = ["EnergyKernel2D", "weights"]
 
 
-def weights(model: Model, polarization: str, omega: float | None) -> np.ndarray:
+def weights(
+    model: Model, polarization: str, omega: float, laws: Collection[str] = ()
+) -> np.ndarray:
     r"""The integrand's weight per triangle.
 
-    :math:`\mathrm{Re}(\varepsilon_r)` (1 on a permittivity law's region) for
-    ``"Ez"``, :math:`\mathrm{Re}(\varepsilon_c)/|\varepsilon_c|^2` for ``"Hz"``
-    with the complex :math:`\varepsilon_c = \varepsilon_r(1 - i\tan\delta) -
+    :math:`\mathrm{Re}(\varepsilon_r)` for ``"Ez"``,
+    :math:`\mathrm{Re}(1/\varepsilon_c)` for ``"Hz"`` with the complex
+    :math:`\varepsilon_c = \varepsilon_r(1 - i\tan\delta) -
     i\sigma/(\omega\varepsilon_0)` (the imaginary part of a complex
-    :math:`\varepsilon_r` included), whose conductive part needs the concrete
-    ``omega``.
-
-    Raises:
-        NonDifferentiableError: Hz with a conductivity and a traced ``omega``
-            (``None`` here).
+    :math:`\varepsilon_r` included). The regions ``laws`` (a permittivity law:
+    JAX weighs them) have weight 1 in both.
     """
     eps_c = np.asarray(element_values(model, "eps_r", law=1.0))
     if polarization == "Ez":
@@ -72,33 +85,38 @@ def weights(model: Model, polarization: str, omega: float | None) -> np.ndarray:
             active=model._domain.active,  # noqa: SLF001
         )
     )
-    eps_c = eps_c * (1 - 1j * tan)
-    if np.any(sigma != 0):
-        if omega is None:
-            raise NonDifferentiableError(
-                "gfem cannot differentiate gfem.electric_energy with respect to "
-                "the frequency of an Hz field with a conductive region on a 2D "
-                "model: the conductive weight is a host number. Close over the "
-                "frequency."
-            )
-        eps_c = eps_c - 1j * sigma / (omega * const.epsilon_0)
-    return (np.real(eps_c) / np.abs(eps_c) ** 2).astype(float)
+    eps_c = eps_c * (1 - 1j * tan) - 1j * sigma / (omega * const.epsilon_0)
+    out = np.real(1 / eps_c).astype(float)
+    for region in laws:
+        out[model.mesh.elements(region)] = 1.0
+    return out
 
 
-class EnergyKernel2D:
-    r"""The regions' energy integrals :math:`\bar e^T Q_r e` and their pullback."""
+class EnergyKernel2D(RoleKernel):
+    r"""The regions' energy integrals :math:`\bar e^T Q_r e` and their pullback.
+
+    The forward gives, per region, the integral at unit weight outside the
+    laws' regions (J for :math:`E_z`, A^2 for :math:`H_z` before JAX's factor);
+    the backward the coefficient cotangent (field term) and the read inputs'
+    (explicit term: the nodes, the permittivities).
+    """
 
     name = "gfem.electric_energy"
     pieces = frozenset({"coefficients"})
 
     def __init__(
         self,
+        *,
+        model: Model,
         field: Any,
         regions: tuple[str, ...],
         support: np.ndarray,
-        weight: np.ndarray,
+        laws: frozenset[str],
+        roles: dict[str, Role],
+        field_def: tuple[Any, tuple[str, ...]],
+        model_def: tuple[Any, tuple[str, ...]],
+        reads_omega: bool,
     ) -> None:
-        self.topology = field.mesh._topology  # noqa: SLF001
         self.layout = (
             tuple(field.support),
             tuple(field._excluded),  # noqa: SLF001
@@ -107,44 +125,50 @@ class EnergyKernel2D:
         )
         self.polarization = field.quantity
         self.regions = regions
-        self.weight = weight
+        self.laws = laws
+        self.roles = roles
+        self.field_def = field_def
+        self.model_def = model_def
         self.masks = []
-        mesh = field.mesh
         for region in regions:
-            inside = np.zeros(len(mesh.volume_elements), bool)
-            rows = mesh.elements(region)
+            inside = np.zeros(len(model.mesh.volume_elements), bool)
+            rows = model.mesh.elements(region)
             inside[rows[support[rows]]] = True
             self.masks.append(inside)
         self.comm = None
         self.output_specs = {
             "energy": jax.ShapeDtypeStruct((len(regions),), jnp.float64)
         }
-        self._cached: tuple[bytes, list[sp.csr_matrix], float] | None = None
+        # the design state a cached build is of: the weights read the model's
+        # leaves, and the frequency of a conductive Hz region
+        self._key_names = (*model_def[1], *(("omega",) if reads_omega else ()))
+        self._cached: tuple[bytes, tuple[Any, ...]] | None = None
 
-    def role(self, name: str) -> str:
-        del name
-        return "read"
-
-    def unsupported(self, name: str) -> str | None:
-        return NODES_2D_REASON if name == "nodes" else None
-
-    def describe(self, name: str) -> str:
-        return {"nodes": "the mesh node coordinates (field.mesh.nodes)"}.get(
-            name, f"the field {name}"
-        )
-
-    def _forms(self, nodes: np.ndarray) -> tuple[list[sp.csr_matrix], float]:
-        """The regions' matrices :math:`Q_r` at ``nodes``, and the unit factor."""
-        key = np.ascontiguousarray(nodes).tobytes()
+    def _build(self, values: dict[str, np.ndarray]) -> tuple[Any, ...]:
+        """``(model, weight, omega, matrices, unit)`` at the design ``values``."""
+        key = design_key(values, self._key_names)
         if self._cached is not None and self._cached[0] == key:
-            return self._cached[1], self._cached[2]
+            return self._cached[1]
+        model = rebuild(self.model_def, values)
+        field = rebuild(self.field_def, values)
+        engine("power_flow").check_nodes(field, model)
+        omega = float(np.real(np.asarray(values["omega"])))
+        weight = weights(model, self.polarization, omega, self.laws)
+        matrices, unit = self._forms(model, weight)
+        built = (model, weight, omega, matrices, unit)
+        self._cached = (key, built)
+        return built
+
+    def _forms(
+        self, model: Model, weight: np.ndarray
+    ) -> tuple[list[sp.csr_matrix], float]:
+        """The regions' matrices :math:`Q_r` on the model's mesh and the unit factor."""
         support, excluded, space, order = self.layout
-        mesh = Mesh(nodes, self.topology)
-        built, fes, _ = fe_space(mesh, support, excluded, space, order)
-        weight = coefficient(built, self.weight)
+        built, fes, _ = fe_space(model.mesh, support, excluded, space, order)
+        cf = coefficient(built, weight)
         u, v = fes.TrialFunction(), fes.TestFunction()
         ez = self.polarization == "Ez"
-        integrand = weight * u * v if ez else weight * ngs.grad(u) * ngs.grad(v)
+        integrand = cf * u * v if ez else cf * ngs.grad(u) * ngs.grad(v)
         matrices = []
         for mask in self.masks:
             dx = quadrature.dx(
@@ -162,7 +186,6 @@ class EnergyKernel2D:
             )
         # mesh areas are in file units squared: only E_z carries the unit
         unit = 0.25 * const.epsilon_0 * built.scale**2 if ez else 1.0
-        self._cached = (key, matrices, unit)
         return matrices, unit
 
     def check_size(self, e: np.ndarray, matrices: list[sp.csr_matrix]) -> None:
@@ -173,7 +196,7 @@ class EnergyKernel2D:
             )
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        matrices, unit = self._forms(values["nodes"])
+        _, _, _, matrices, unit = self._build(values)
         e = values["coefficients"]
         self.check_size(e, matrices)
         return {
@@ -186,13 +209,102 @@ class EnergyKernel2D:
         cotangents: dict[str, np.ndarray],
         wanted: tuple[str, ...],
     ) -> dict[str, np.ndarray]:
-        if wanted != ("coefficients",):  # the measure wrapper raised for others
-            raise NotImplementedError(f"no energy gradient for {wanted}")
-        matrices, unit = self._forms(values["nodes"])
+        model, weight, omega, matrices, unit = self._build(values)
         e = values["coefficients"]
-        ct = np.real(np.asarray(cotangents["energy"], dtype=float))
-        g = np.zeros(e.shape, complex)
-        for c, q in zip(ct, matrices, strict=True):
-            if c:
-                g += 2 * c * unit * (q @ np.conj(e))
-        return {"coefficients": g if np.iscomplexobj(e) else g.real}
+        # an output without a cotangent (a symbolic zero) is not passed
+        ct = np.real(
+            np.asarray(
+                cotangents.get("energy", np.zeros(len(self.regions))), dtype=float
+            )
+        )
+        out: dict[str, np.ndarray] = {}
+        if "coefficients" in wanted:
+            g = np.zeros(e.shape, complex)
+            for c, q in zip(ct, matrices, strict=True):
+                if c:
+                    g += 2 * c * unit * (q @ np.conj(e))
+            out["coefficients"] = g if np.iscomplexobj(e) else g.real
+        # the field's and the model's nodes are one position (the host
+        # refuses others): the gradient goes to the first wanted
+        nodes = [n for n in wanted if n == "nodes" or self.roles[n].kind == ("nodes",)]
+        kinds: dict[tuple, str] = {}
+        for n in wanted:
+            kind = self.roles[n].kind
+            if n.startswith("model") and kind and n not in nodes:
+                kinds[kind] = n
+        if nodes:
+            kinds[("nodes",)] = nodes[0]
+        if kinds:
+            out |= self._explicit(
+                model,
+                weight=weight,
+                omega=omega,
+                unit=unit,
+                e=e,
+                ct=ct,
+                kinds=kinds,
+                values=values,
+            )
+        for name in wanted:
+            out.setdefault(name, np.zeros(np.shape(values[name])))
+        return out
+
+    def _explicit(
+        self,
+        model: Model,
+        *,
+        weight: np.ndarray,
+        omega: float,
+        unit: float,
+        e: np.ndarray,
+        ct: np.ndarray,
+        kinds: dict[tuple, str],
+        values: dict[str, np.ndarray],
+    ) -> dict[str, np.ndarray]:
+        """The cotangents of the read model leaves and nodes, by input name."""
+        sens, driven2d = engine("sensitivity"), engine("driven2d")
+        support, excluded, space, order = self.layout
+        built, fes, region = fe_space(model.mesh, support, excluded, space, order)
+        ez = self.polarization == "Ez"
+        names, terms = [], []
+        for name, mask in zip(self.regions, self.masks, strict=True):
+            term = f"energy {name}"
+            names.append(term)
+            cf = coefficient(built, np.where(mask, weight, 0.0))
+            if ez:
+                # a law's region (weight 1) has no permittivity derivative
+                terms.append(
+                    sens.Term(term, "value", coefficient=cf)
+                    if name in self.laws
+                    else sens.energy_term(term, cf, mask)
+                )
+            else:
+                derivatives = (
+                    {}
+                    if name in self.laws
+                    else driven2d.hz_eps_derivatives(model, omega, where=mask)
+                )
+                terms.append(
+                    sens.Term(term, "gradient", coefficient=cf, derivatives=derivatives)
+                )
+        pair = sens.FieldPair(
+            space=fes,
+            left=np.conj(e)[:, None],
+            right=e[:, None],
+            weights={n: unit * c for n, c in zip(names, ct, strict=True)},
+            order=order,
+            domain=region,
+        )
+        got = sens.sensitivity(
+            model, [pair], set(kinds), form="driven", terms=lambda _: terms
+        )
+        out = {}
+        for kind, name in kinds.items():
+            g = np.asarray(got[kind])
+            leaf = np.asarray(values[name])
+            if not leaf.ndim:
+                g = g.sum()
+            elif g.ndim > leaf.ndim:  # a uniform leaf of principal values
+                g = g.sum(axis=0)
+            out[name] = g.reshape(leaf.shape)
+        return out

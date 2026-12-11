@@ -24,6 +24,7 @@ import ngsolve as ngs
 import numpy as np
 import pytest
 import structured_meshes as sm
+from finite_differences import assert_gradient_matches
 from scipy.constants import c, epsilon_0
 from slab2d import write_slab
 
@@ -187,7 +188,7 @@ def test_the_coefficient_gradient_matches_central_differences(mesh, quantity):
     assert (plus - minus) / (2 * h) == pytest.approx(exact, rel=1e-6, abs=0)
 
 
-def test_a_traced_permittivity_raises_non_differentiable(mesh):
+def test_a_traced_permittivity_is_differentiated_at_the_frozen_field(mesh):
     field = _field(mesh, "Ez")
 
     def objective(eps):
@@ -198,24 +199,42 @@ def test_a_traced_permittivity_raises_non_differentiable(mesh):
                 "right": gfem.Material(eps_r=EPS_RIGHT),
             },
         )
-        return gfem.electric_energy(field, model=model)["left"]
+        return 1e18 * gfem.electric_energy(field, model=model)["left"]
 
-    with pytest.raises(gfem.NonDifferentiableError, match="material share"):
-        jax.grad(objective)(2.0)
+    eps = jnp.asarray(EPS_LEFT)
+    # the energy is linear in the permittivity at a frozen field, so the
+    # central difference is exact up to its round-off, eps_machine / 1e-2
+    # ~ 1e-14 of the value, and the gradient is W / eps_r to the sum's 1e-14
+    assert_gradient_matches(objective, eps, [np.array(1.0)], step=1e-2, rel=1e-9)
+    assert float(jax.grad(objective)(eps)) == pytest.approx(
+        float(objective(eps)) / EPS_LEFT, rel=RTOL, abs=0
+    )
 
 
-def test_traced_node_coordinates_raise_non_differentiable(mesh):
-    field, model = _field(mesh, "Ez"), _model(mesh)
+def test_the_node_coordinates_obey_euler_homogeneity(mesh):
     nodes = jnp.asarray(mesh.nodes)
-    structure = jax.tree_util.tree_structure(mesh)
 
-    def objective(t):
-        moved = jax.tree_util.tree_unflatten(structure, [nodes * (1 + t)])
-        f = dataclasses.replace(field, mesh=moved)
-        return gfem.electric_energy(f, model=model)["left"]
+    def energy(quantity):
+        field, model = _field(mesh, quantity), _model(mesh)
 
-    with pytest.raises(gfem.NonDifferentiableError, match="2D measurements"):
-        jax.grad(objective)(0.0)
+        def objective(scale):
+            moved = mesh.with_nodes(nodes * scale)
+            f = dataclasses.replace(field, mesh=moved)
+            m = model.replace(mesh=moved)
+            return gfem.electric_energy(f, model=m)["left"]
+
+        return objective
+
+    # a uniform scaling s of the nodes at fixed coefficients: the areas scale as
+    # s^2, so W_Ez(s) = s^2 W and dW/ds = 2 W (to the sum's round-off, RTOL);
+    # |grad h|^2 dA does not change, so dW_Hz/ds = 0, to RTOL of the size W of
+    # the terms that cancel
+    ez = energy("Ez")
+    assert float(jax.grad(ez)(1.0)) == pytest.approx(
+        2 * float(ez(1.0)), rel=RTOL, abs=0
+    )
+    hz = energy("Hz")
+    assert abs(float(jax.grad(hz)(1.0))) <= RTOL * float(hz(1.0))
 
 
 def test_hz_energy_weighs_the_conductivity_in_the_permittivity(mesh):
@@ -241,7 +260,17 @@ def test_hz_energy_weighs_the_conductivity_in_the_permittivity(mesh):
     assert got == pytest.approx(expected, rel=RTOL, abs=0)
 
 
-def test_hz_with_a_law_region_raises(mesh):
+def _lorentz(f):
+    """``(eps, d(f eps)/df)`` of the test's law, written out: eps_inf 3, one
+    Lorentz term of strength 1 at 3e14 Hz with 1e12 Hz damping."""
+    a, g = (3e14) ** 2, 1e12
+    den = a - f**2 + 1j * g * f
+    chi = a / den
+    slope = -a * (-2 * f + 1j * g) / den**2
+    return 3.0 + chi, 3.0 + chi + f * slope
+
+
+def test_hz_law_region_takes_the_brillouin_weight_over_the_squared_permittivity(mesh):
     law = gfem.PermittivityLaw(
         eps_inf=3.0,
         terms=[gfem.Lorentz(delta_eps=1.0, resonance_frequency=3e14, damping=1e12)],
@@ -250,8 +279,26 @@ def test_hz_with_a_law_region_raises(mesh):
         mesh,
         materials={"left": gfem.Material(eps_r=law), "right": gfem.Material(eps_r=2.0)},
     )
-    with pytest.raises(NotImplementedError, match="Ez polarization or on the slab"):
-        gfem.electric_energy(_field(mesh, "Hz"), model=model)
+    got = gfem.electric_energy(_field(mesh, "Hz"), model=model)
+    f = OMEGA / (2 * np.pi)
+    eps, d = _lorentz(f)
+    # the library's law agrees with the formula written out here
+    assert complex(law(f)) == pytest.approx(complex(eps), rel=RTOL, abs=0)
+    # the dispersive energy of the magnetic field's E: b |grad h|^2 /
+    # (4 omega^2 eps_0 |eps|^2), b = Re d(f eps)/df, per area
+    area_integral = _gauss(
+        lambda u, v: sum(g**2 for g in _grad(u, v)), RECTANGLES["left"], n=2
+    )
+    weight = d.real / (4 * OMEGA**2 * epsilon_0 * abs(eps) ** 2)
+    expected = weight * abs(COEFF) ** 2 * area_integral
+    # the same polynomial integral as the plain regions: RTOL (the weight is
+    # a closed form evaluated in two ways, a few ulp)
+    assert float(got["left"]) == pytest.approx(expected, rel=RTOL, abs=0)
+    # the law-free region beside it keeps its own weight 1/eps_r (real)
+    plain = gfem.electric_energy(_field(mesh, "Hz"), model=_model(mesh))["right"]
+    assert float(got["right"]) == pytest.approx(
+        float(plain) * EPS_RIGHT / 2.0, rel=RTOL, abs=0
+    )
 
 
 def test_ez_law_region_takes_the_brillouin_weight(mesh):
