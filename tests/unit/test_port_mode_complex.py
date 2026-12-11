@@ -313,7 +313,7 @@ def test_the_robin_piece_is_gamma_0_as_a_nonpolynomial_port_term(slab_mesh):
     (term,) = port_terms(
         model, op.built, op.space, order=2, target=10e9, tolerance=1e-6
     )
-    piece = term.robin_piece(model, op.built, 2)
+    (piece,) = term.robin_pieces(model, op.built, 2)
     assert piece.kind == "port"
     assert piece.frequency_class == "nonpolynomial"
     omega = 2 * math.pi * 10e9 * (1 + 0.05j)
