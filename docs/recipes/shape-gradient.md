@@ -112,6 +112,8 @@ How gfem itself is checked: {doc}`../verification`.
   the beam coupling read by default, and slides the nodes of a layered
   background's stack planes within their planes. A `beam_coupling` of an
   `gfem.IncidentField` raises once a node of its layer has moved.
+- A 2D mesh morphs its lines, with the line ports held; `sliding_ports` is
+  refused there ({doc}`2d-models`).
 
 ## Next
 

@@ -878,7 +878,8 @@ Optical force
   The time-averaged force and torque of a solved electric field on a body
   (`gfem.optical_force`): the volume form of the Maxwell stress tensor on its
   {term}`stress shell`. A driven field gives it per incident power, an
-  eigenmode at 1 J of stored energy. See {doc}`recipes/optical-force`.
+  eigenmode at 1 J of stored energy; on a {term}`2D model`, per metre.
+  See {doc}`recipes/optical-force`.
 
 Stress shell
   The solve-domain elements outside a body that share a vertex with it, where
@@ -1664,7 +1665,8 @@ Incident contact
 Truncation layer
   The physical elements that touch a {term}`perfectly matched layer` or an
   absorbing face: where `gfem.cross_sections` reads its power balance, so it
-  must hold only the {term}`background stack`. See {doc}`recipes/perfectly-matched-layer`.
+  must hold only the {term}`background stack`. On a 2D model it is the
+  triangles touching an `Absorbing` line. See {doc}`recipes/perfectly-matched-layer`.
 ```
 
 ## Design workflow
@@ -1708,12 +1710,12 @@ Minimum spacing
   {term}`layer pattern`, of the same or different polygons. See {doc}`recipes/robust-optimization`.
 
 Moving surface
-  The selected surface whose nodes carry the shape {term}`design parameters`. See {doc}`recipes/remesh-and-restart`.
+  The selected surface whose nodes carry the shape {term}`design parameters`; a line on a 2D model. See {doc}`recipes/remesh-and-restart`.
 
 Sliding surface
   A surface whose nodes may move only within their own facet plane during a
-  {term}`boundary morph`. On a {term}`periodic pair`, a node and its partner
-  move together. See {doc}`recipes/shape-gradient`.
+  {term}`boundary morph`; on a 2D model, a straight line. On a
+  {term}`periodic pair`, a node and its partner move together. See {doc}`recipes/shape-gradient`.
 ```
 
 ## Solvers and scale-out
