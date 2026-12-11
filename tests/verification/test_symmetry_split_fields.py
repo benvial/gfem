@@ -18,11 +18,14 @@ order than the reference's single coefficient vector, so they take the same
 bound.
 """
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 from slab2d import write_slab
 from symmetry_cases import (
+    BOX_F,
     PLATE_POINT,
     D,
     F,
@@ -30,6 +33,9 @@ from symmetry_cases import (
     W,
     interior_point,
     plate_mesh,
+    plate_model,
+    source_box_mesh,
+    source_box_model,
     split_plate_model,
 )
 
@@ -164,13 +170,14 @@ def tee(tmp_path_factory):
     full = plate_mesh(folder / "full.msh", side=True)
     half = plate_mesh(folder / "half.msh", half_x=True, side=True)
     problem = gfem.Driven(F, keep_fields=True)
-    reference = gfem.solve(
-        split_plate_model(full, (), side=True), problem, options=OPTIONS
-    )
-    result = gfem.solve(
-        split_plate_model(half, (BOTH_X,), side=True), problem, options=OPTIONS
-    )
-    return {"reference": reference, "result": result}
+    full_model = split_plate_model(full, (), side=True)
+    model = split_plate_model(half, (BOTH_X,), side=True)
+    return {
+        "reference": gfem.solve(full_model, problem, options=OPTIONS),
+        "result": gfem.solve(model, problem, options=OPTIONS),
+        "reference_model": full_model,
+        "model": model,
+    }
 
 
 @pytest.mark.parametrize(
@@ -679,3 +686,309 @@ def test_recorder_refuses_a_split_field_read_at_points(split_3d):
     finally:
         _objective._RECORDER.reset(token)
     split_3d.at(PLATE_POINTS)  # outside a recording it reads
+
+
+# --- C8: the readers of a split result ------------------------------------------------
+#
+# A reading of the device's field that is quadratic in it is the sum of the readings
+# of the parts, and a linear one is the sum too. The reference reads the full mirrored
+# device's single field, so the two sides add the same discrete quantities in other
+# orders: the conditioning bound of the other checks of this file, ``RTOL``, with the
+# floor ``RTOL`` times the largest reference value for what parity makes zero.
+
+
+def _read_same(got, want, label):
+    """Compare two readings, dicts key by key, to ``RTOL`` of the largest value."""
+    if isinstance(want, dict):
+        assert got.keys() == want.keys()
+        for key in want:
+            _read_same(got[key], want[key], f"{label}[{key}]")
+        return
+    want = np.asarray(want)
+    assert np.max(np.abs(want)) > 0.0, f"{label}: the reference reading is zero"
+    _same(got, want, label)
+
+
+@pytest.fixture(scope="module")
+def lossy(tmp_path_factory):
+    """Full, half and quarter lossy plates: models and p1-driven results."""
+    folder = tmp_path_factory.mktemp("split_readers")
+    problem = gfem.Driven(F, excite="p1", keep_fields=True)
+    out = {}
+    for key, half_x, half_y, planes in (
+        ("full", False, False, ()),
+        ("half", True, False, (BOTH_X,)),
+        ("quarter", True, True, (BOTH_X, BOTH_Y_PLATE)),
+    ):
+        mesh = plate_mesh(folder / f"{key}.msh", half_x=half_x, half_y=half_y)
+        model = plate_model(mesh, planes, lossy=True)
+        out[key] = (model, gfem.solve(model, problem, options=OPTIONS))
+    return out
+
+
+#: Sides of the plate: the block (cut by x = 0), the part towards port 1 and the part
+#: towards port 2 (the power that reaches it). The lossy block absorbs some of the
+#: 1 W, so the net flow out of each is far above the round-off floor.
+SIDES = ("block", lambda c: c[:, 2] < L / 2, lambda c: c[:, 2] > L / 2)
+
+
+@pytest.mark.parametrize("key", ["half", "quarter"])
+@pytest.mark.parametrize("which", [0, 1])
+def test_c8_readers_of_a_split_plate_equal_the_full_plates(lossy, key, which):
+    full_model, full = lossy["full"]
+    model, result = lossy[key]
+    field = result.e_field(F[which], "p1")
+    want_field = full.e_field(F[which], "p1")
+    assert isinstance(field, gfem.SplitField)
+    for k, side in enumerate(SIDES):
+        want = gfem.power_flow(want_field, side, model=full_model)
+        _read_same(
+            gfem.power_flow(field, side, model=model), want, f"{key} power_flow {k}"
+        )
+    _read_same(
+        gfem.dissipated_power(field, model=model),
+        gfem.dissipated_power(want_field, model=full_model),
+        f"{key} dissipated_power",
+    )
+    _read_same(
+        gfem.electric_energy(field, model=model),
+        gfem.electric_energy(want_field, model=full_model),
+        f"{key} electric_energy",
+    )
+    for name, got, want in (
+        ("E", field, want_field),
+        ("B", field.b(), want_field.b()),
+    ):
+        _read_same(
+            gfem.region_mean(got, "block"),
+            gfem.region_mean(want, "block"),
+            f"{key} region_mean {name}",
+        )
+
+
+def test_c8_a_split_plates_power_flow_reads_more_than_one_part(lossy):
+    model, result = lossy["half"]
+    field = result.e_field(F[0], "p1")
+    # the plate's TEM mode lives in the even sector alone (C1): the odd part is
+    # absent and the one part is the whole field; the sum is that part's reading
+    (part,) = field.parts
+    side = SIDES[1]
+    np.testing.assert_allclose(
+        float(gfem.power_flow(field, side, model=model)),
+        float(gfem.power_flow(part, side, model=model)),
+        rtol=1e-12,
+    )
+
+
+@pytest.mark.parametrize("column", ["p1", "out", "out~x"])
+def test_c8_t_splitter_power_flow_equals_the_full_plates(tee, column):
+    renamed = {"out~x": "out_m"}.get(column, column)
+    # the stretches towards port 1, at least two elements from the side ports
+    # (the reading refuses a side within one element of a port's surface)
+    sides = (lambda c: c[:, 2] < L / 6, lambda c: c[:, 2] < L / 3 - 1e-9)
+    for k, side in enumerate(sides):
+        for frequency in F:
+            want = gfem.power_flow(
+                tee["reference"].e_field(frequency, renamed),
+                side,
+                model=tee["reference_model"],
+            )
+            got = gfem.power_flow(
+                tee["result"].e_field(frequency, column), side, model=tee["model"]
+            )
+            _read_same(got, want, f"tee {column} power_flow {k} at {frequency:g} Hz")
+
+
+def test_c8_a_one_part_field_is_read_as_its_sector(tmp_path):
+    # the plate's TEM mode of port p1 is the PMC sector's field, weight 1: the one
+    # part read on the split model is the field of a private PMC half solve read on
+    # the PMC model. The same discrete problem solved twice (the split solve hands
+    # the sector the same model), so the two agree to the conditioning bound.
+    mesh = plate_mesh(tmp_path / "half.msh", half_x=True)
+    pmc = plate_model(mesh, (gfem.SymmetryPlane("x", "PMC"),), lossy=True)
+    split = plate_model(mesh, (BOTH_X,), lossy=True)
+    problem = gfem.Driven(F, excite="p1", keep_fields=True)
+    fixed = gfem.solve(pmc, problem, options=OPTIONS)
+    result = gfem.solve(split, problem, options=OPTIONS)
+    field = result.e_field(F[0], "p1")
+    (part,) = field.parts
+    side = SIDES[1]
+    want = gfem.power_flow(fixed.e_field(F[0], "p1"), side, model=pmc)
+    assert abs(float(want)) > 1e-4
+    _read_same(gfem.power_flow(part, side, model=split), want, "one part")
+    # a split result read on a model with other planes, or another wall on a fixed
+    # plane, is not on the model it was solved on (a plain field on a model without
+    # a split plane is read as it is: the reader does not know the sectors)
+    foreign = split.replace(symmetry_planes=())
+    with pytest.raises(ValueError, match="not solved on this model"):
+        gfem.power_flow(field, side, model=foreign)
+    other = plate_model(mesh, (gfem.SymmetryPlane("x", "PEC"),), lossy=True)
+    with pytest.raises(ValueError, match="not solved on this model"):
+        gfem.power_flow(gfem.SplitField((part,)), side, model=other)
+    with pytest.raises(TypeError, match="needs model="):
+        gfem.power_flow(field, side, model="not a model")
+
+
+# V9: a dipole on the split plane of the source box ------------------------------------
+
+#: On the x = 0 plane, off the y axis, in the air.
+ON_PLANE = (0.0, 0.213e-6, 0.7e-6)
+
+
+@pytest.fixture(scope="module")
+def boxes(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("split_readers_box")
+    return {
+        "full": source_box_mesh(folder / "full.msh"),
+        "half": source_box_mesh(folder / "half.msh", half_x=True),
+    }
+
+
+def _box_solve(mesh, planes, moment):
+    source = gfem.ElectricDipole("d", position=ON_PLANE, moment=moment)
+    model = source_box_model(mesh, planes)
+    problem = gfem.Driven([BOX_F], sources=[source], keep_fields=True)
+    return model, gfem.solve(model, problem, options=OPTIONS)
+
+
+def _box_readings(model, result):
+    field = result.e_field(BOX_F, "d")
+    return {
+        "emitted_power": result.emitted_power["d"],
+        "power_flow": gfem.power_flow(field, "air", model=model),
+        "electric_energy": gfem.electric_energy(field, model=model),
+        "region_mean": gfem.region_mean(field, "air"),
+        "purcell_factor": gfem.purcell_factor(result, "d", model=model),
+    }
+
+
+def test_c8_a_tangential_dipole_on_the_plane_reads_as_the_full_box(boxes):
+    # a moment along the plane loads the same tangential edge functions from either
+    # cell that share the face, so the full box's single load is the split's
+    moment = (0.0, 2e-15, 3e-15)
+    full_model, full = _box_solve(boxes["full"], (), moment)
+    model, result = _box_solve(boxes["half"], (BOTH_X,), moment)
+    want = _box_readings(full_model, full)
+    got = _box_readings(model, result)
+    for name, value in want.items():
+        _read_same(got[name], value, f"box {name}")
+
+
+def test_c8_a_dipole_on_the_plane_reads_as_the_sum_of_the_wall_solves(boxes):
+    # the normal moment sees a PEC wall and the tangential one a PMC wall: the split
+    # reading of a power or an energy is the sum of the two fixed-wall readings of the
+    # projected moments (the tangential and the normal parts do not interfere).
+    tangential, normal = (0.0, 2e-15, 3e-15), (1e-15, 0.0, 0.0)
+    model, result = _box_solve(
+        boxes["half"],
+        (BOTH_X,),
+        tuple(a + b for a, b in zip(tangential, normal, strict=True)),
+    )
+    got = _box_readings(model, result)
+    parts = []
+    for wall, moment in (("PMC", tangential), ("PEC", normal)):
+        fixed, solved = _box_solve(
+            boxes["half"], (gfem.SymmetryPlane("x", wall),), moment
+        )
+        parts.append(_box_readings(fixed, solved))
+    for name in ("emitted_power", "power_flow", "electric_energy", "region_mean"):
+        both = jax.tree.map(jnp.add, parts[0][name], parts[1][name])
+        _read_same(got[name], both, f"box {name}")
+    assert float(parts[1]["emitted_power"][0]) > 0.0
+
+
+# the readers that have no model, and the 2D slab ------------------------------------
+
+
+def _centroids_2d(mesh, elements):
+    nodes = np.asarray(mesh.imported_nodes, float)[:, :2]
+    triangles = np.asarray(mesh.volume_elements)[np.asarray(elements)]
+    return nodes[triangles].mean(axis=1)
+
+
+@pytest.fixture(scope="module")
+def slab_pair(tmp_path_factory, slab):
+    """The split slab's p1 field beside the full slab's, both at one frequency."""
+    from scipy.constants import c
+
+    folder = tmp_path_factory.mktemp("split_slab_full")
+    frequency = c / 1.55e-6
+    full = gfem.Mesh.from_gmsh(
+        write_slab(
+            folder / "full.msh",
+            thick=THICK,
+            clear=CLEAR,
+            h_core=0.1,
+            h_clad=0.3,
+            length=LENGTH,
+            n_x=4,
+            mirror=True,
+            mirror_x=True,
+        ),
+        length_unit="um",
+    )
+    x_far = LENGTH * 1e-6
+    reference = gfem.solve(
+        _slab_model(
+            full,
+            (),
+            [_line_port("p1", "port1", 0.0), _line_port("p2", "port2", x_far)],
+        ),
+        gfem.Driven([frequency], polarization="Ez", keep_fields=True),
+        options=gfem.SolverOptions(order=2, linear_solver="direct"),
+    )
+    return slab, reference.e_field(frequency, "p1"), full
+
+
+@pytest.mark.parametrize("region", ["core", "clad"])
+def test_c8_2d_element_mean_is_the_full_slabs_on_the_matching_elements(
+    slab_pair, region
+):
+    field, want_field, full = slab_pair
+    got = np.asarray(gfem.element_mean(field, region))
+    want = np.asarray(gfem.element_mean(want_field, region))
+    half = field.mesh
+    mapped = np.asarray(half.elements(region))
+    twin = cKDTree(_centroids_2d(full, full.elements(region))).query(
+        _centroids_2d(half, mapped)
+    )
+    # centroids agree to the rounding of the mirrored coordinates, 1e-12 m on cells
+    # of 1e-7 m or more
+    assert twin[0].max() < 1e-12
+    assert len(got) == len(mapped)
+    _read_same(got, want[twin[1]], f"2D element_mean {region}")
+    # the sum of the parts' means: the odd part adds to the even one
+    parts = sum(np.asarray(gfem.element_mean(p, region)) for p in field.parts)
+    np.testing.assert_allclose(got, parts, rtol=1e-12, atol=1e-12 * np.abs(parts).max())
+
+
+def test_c8_region_mean_and_element_mean_of_a_split_field_need_no_model(plates):
+    field = plates["half"].e_field(F[0], "d")
+    assert np.asarray(gfem.region_mean(field, "block")).shape == (3,)
+    # a 3D field is a vector: the scalar refusal comes through the first part
+    with pytest.raises(TypeError, match="scalar field"):
+        gfem.element_mean(field, "block")
+
+
+def test_c8_error_estimate_refuses_a_split_model(plates):
+    mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
+    model = split_plate_model(mesh, (BOTH_X,))
+    with pytest.raises(NotImplementedError, match="error_estimate"):
+        gfem.error_estimate(plates["half"], gfem.FieldEstimator(), model=model)
+
+
+# the rows the table refuses --------------------------------------------------------
+
+
+def test_c8_the_refused_readers_raise_on_a_split_result(plates):
+    field = plates["half"].e_field(F[0], "d")
+    mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
+    model = split_plate_model(mesh, (BOTH_X,))
+    calls = {
+        "optical_force": lambda: gfem.optical_force(field, "block", model=model),
+        "far_field": lambda: gfem.far_field(plates["half"], model=model),
+        "multipoles": lambda: gfem.multipoles(plates["half"], model=model),
+    }
+    for call in calls.values():
+        with pytest.raises((NotImplementedError, TypeError, AttributeError)):
+            call()

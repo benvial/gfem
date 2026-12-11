@@ -32,6 +32,7 @@ import weakref
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -82,6 +83,99 @@ def sectors(model: Model) -> tuple[Chi, ...]:
     has one sector, the empty character.
     """
     return tuple(itertools.product((1, -1), repeat=len(split_planes(model))))
+
+
+def character(field: Any, model: Model) -> Chi:
+    """The character of the sector ``field`` was solved in on ``model``.
+
+    The walls of the part's planes (``Field._symmetry_planes``) on the model's
+    split planes: PMC gives +1, PEC -1, in the order of `split_planes`.
+
+    Raises:
+        ValueError: The part's planes differ from the model's in axis or
+            position, or a fixed plane's wall differs: the field was not solved
+            on this model.
+    """
+    carried = {
+        (plane.axis, plane.position): plane.wall
+        for plane, _ in field._symmetry_planes  # noqa: SLF001
+    }
+    where = {(p.axis, p.position): p for p in model.symmetry_planes}
+    if carried.keys() != where.keys():
+        raise ValueError(
+            "This field was not solved on this model: its symmetry planes "
+            f"{sorted(carried)} are not the model's {sorted(where)}."
+        )
+    chi = []
+    for key, plane in where.items():
+        if is_split(plane):
+            chi.append(-1 if carried[key] == "PEC" else 1)
+        elif carried[key] != plane.wall:
+            raise ValueError(
+                "This field was not solved on this model: its "
+                f"{carried[key]} wall on the {key[0]} = {key[1]:.6g} m plane is "
+                f"the model's {plane.wall} one."
+            )
+    return tuple(chi)
+
+
+def summed_form(field: Any, model: Any) -> bool:
+    """Whether a reader of ``field`` on ``model`` goes through `summed`.
+
+    A `SplitField`, or a plain field read on a model with a split plane (one
+    part).
+    """
+    from gfem._field import Field
+    from gfem.model import Model
+
+    return isinstance(field, SplitField) or (
+        isinstance(field, Field) and isinstance(model, Model) and is_split_model(model)
+    )
+
+
+def summed(
+    reader: Callable[..., Any],
+    field: Any,
+    model: Model | None,
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    """``reader`` of a split result: the sum of its readings of the parts.
+
+    A reading of the device's field that is quadratic in it (a power, an energy)
+    is the sum of the readings of its parity parts, the cross terms between
+    parities vanishing on a device the planes leave symmetric; a linear one
+    (a mean) is the sum too. Each part is read on its sector's model
+    (`character`, `_sector`), in the parts' fixed order so that every rank takes
+    the same path. Dict outputs add key by key and tuples leaf by leaf. A plain
+    field on a model without a split plane is read as ``reader(field, ...)``;
+    ``model=None`` is the form of the readers that take no model, where no
+    character check is possible.
+    """
+    from gfem.model import Model
+
+    split = isinstance(field, SplitField)
+    if not summed_form(field, model):
+        if model is None:
+            return reader(field, *args, **kwargs)
+        return reader(field, *args, model=model, **kwargs)
+    parts = field.parts if split else (field,)
+    if model is None:
+        readings = [reader(part, *args, **kwargs) for part in parts]
+    else:
+        if not isinstance(model, Model):
+            raise TypeError(
+                f"{reader.__name__} needs model= a gfem.Model, got "
+                f"{type(model).__name__}."
+            )
+        readings = [
+            reader(part, *args, model=_sector(model, character(part, model)), **kwargs)
+            for part in parts
+        ]
+    total = readings[0]
+    for reading in readings[1:]:
+        total = jax.tree.map(jnp.add, total, reading)
+    return total
 
 
 def _sector(

@@ -81,7 +81,7 @@ from gfem._beam_coupling import beam_coupling
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
 from gfem._dim2 import entry_refusal, refuse_entry
 from gfem._far_field import FarField, far_field
-from gfem._field import unsplit
+from gfem._field import SplitField, unsplit
 from gfem._materials import (
     Material,
     PermeabilityLaw,
@@ -997,7 +997,7 @@ def _impedance_path(value: Any, what: str) -> np.ndarray:
 
 
 def power_flow(
-    field: Field,
+    field: Field | SplitField,
     side: str | Sequence[str] | Callable[[np.ndarray], np.ndarray],
     *,
     model: Model,
@@ -1120,9 +1120,12 @@ def power_flow(
             reads their values: name the regions, or call outside
             `jax.jit`).
     """
+    from gfem import _split
     from gfem._field import Field
     from gfem.model import Model
 
+    if _split.summed_form(field, model):
+        return _split.summed(power_flow, field, model, side)
     if not isinstance(field, Field):
         raise TypeError(f"power_flow needs a gfem.Field, got {type(field).__name__}.")
     if not isinstance(model, Model):
@@ -1462,7 +1465,9 @@ def _origin(origin: Any) -> jax.Array | None:
 # --- dissipated power -------------------------------------------------------------
 
 
-def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
+def dissipated_power(
+    field: Field | SplitField, *, model: Model
+) -> dict[str, jax.Array]:
     r"""Time-averaged power a driven field dissipates in each region and sheet, W.
 
     The electric loss of each volume region,
@@ -1532,9 +1537,13 @@ def dissipated_power(field: Field, *, model: Model) -> dict[str, jax.Array]:
             coordinates or the field's ``omega`` are differentiated, or the
             coordinates of an adaptive sweep's field are.
     """
+    from gfem import _split
     from gfem._engine.heat import sheet_surfaces
     from gfem._heat import heated_regions, loss_matrices
 
+    if _split.summed_form(field, model):
+        return _split.summed(dissipated_power, field, model)
+    field = unsplit(field)  # `summed` took every split field: narrows the type
     if getattr(getattr(field, "mesh", None), "dim", None) == 2:
         return _dissipated_power_2d(field, model)
     check_heat_field(field, model, "dissipated_power")
@@ -2198,7 +2207,7 @@ def _intensity(
 # --- region mean -----------------------------------------------------------------
 
 
-def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
+def region_mean(field: Field | SplitField, region: str | Sequence[str]) -> jax.Array:
     r"""Mean of a field over volume regions, or of a potential.
 
     The mean is :math:`\int_R E\, dV / |R|`.
@@ -2251,8 +2260,11 @@ def region_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             element of the field's support.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
+    from gfem import _split
     from gfem._field import Field
 
+    if isinstance(field, SplitField):
+        return _split.summed(region_mean, field, None, region)
     if not isinstance(field, Field):
         raise TypeError(f"region_mean needs a gfem.Field, got {type(field).__name__}.")
     names = _region_names(region)
@@ -2503,7 +2515,7 @@ class _MeanKernel:
         return {"coefficients": self._pad(rows.T @ ct, values)}
 
 
-def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
+def element_mean(field: Field | SplitField, region: str | Sequence[str]) -> jax.Array:
     r"""Mean of a scalar field over each element of volume regions.
 
     Each value is :math:`\int_e f\, dV / |e|` (a tetrahedron, or a triangle
@@ -2519,7 +2531,11 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
 
     The means are per meshed element: with symmetry planes
     (`gfem.SymmetryPlane`) the images of an element are not listed, so the
-    length is that of ``mesh.elements(region)``.
+    length is that of ``mesh.elements(region)``. On a `gfem.SplitField` the
+    means are the full field's on each meshed element: the sum of the parts'
+    means. The mean on an image of element :math:`e` through a group element
+    :math:`g` is :math:`\sum_s \sigma_s(g)\,\bar E_s(e)`, with :math:`\sigma_s`
+    the sign of part :math:`s` under :math:`g`; read it from ``field.parts``.
 
     On a field of a distributed solve it is a collective call: every rank
     calls it with the same regions, each integrates its own elements, and every
@@ -2534,7 +2550,8 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
 
     Args:
         field: A scalar field of a result (H1 or L2), e.g.
-            ``result.rise`` or ``result.potential["t1"]``.
+            ``result.rise`` or ``result.potential["t1"]``, or the
+            `gfem.SplitField` of a model with split planes.
         region: A volume region name, or a sequence of names (their
             elements in turn).
 
@@ -2550,8 +2567,11 @@ def element_mean(field: Field, region: str | Sequence[str]) -> jax.Array:
             element outside the field's support.
         NonDifferentiableError: The mesh node coordinates are differentiated.
     """
+    from gfem import _split
     from gfem._field import Field
 
+    if isinstance(field, SplitField):
+        return _split.summed(element_mean, field, None, region)
     if not isinstance(field, Field):
         raise TypeError(f"element_mean needs a gfem.Field, got {type(field).__name__}.")
     if _probe.COMPONENTS[field.space] != 1:
@@ -2656,7 +2676,7 @@ def _recorded_region_mean(
 # --- electric energy ---------------------------------------------------------------
 
 
-def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
+def electric_energy(field: Field | SplitField, *, model: Model) -> dict[str, jax.Array]:
     r"""Time-averaged electric energy of a field in each volume region, J.
 
     :math:`W_e[r] = \frac{1}{4} \varepsilon_0 \int_r E^* \cdot
@@ -2748,9 +2768,12 @@ def electric_energy(field: Field, *, model: Model) -> dict[str, jax.Array]:
             value or the node coordinates are.
     """
     refuse_em_temperature_laws(model, "gfem.electric_energy")
+    from gfem import _split
     from gfem._field import Field
     from gfem.model import Model
 
+    if _split.summed_form(field, model):
+        return _split.summed(electric_energy, field, model)
     if not isinstance(field, Field):
         raise TypeError(
             f"electric_energy needs a gfem.Field, got {type(field).__name__}."
