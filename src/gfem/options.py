@@ -291,8 +291,9 @@ class SolverOptions:
             solver's memory, and it is faster than the direct solver from a
             few million unknowns on. It solves driven problems at orders 1 to 4,
             periodic, Bloch and Floquet ones included on one process, and
-            across MPI ranks on models without a periodic pair when named
-            (``"auto"`` keeps ``"bddc_gmres"`` there); a GPU raises, and so
+            across MPI ranks when named, one periodic pair and a Bloch wave
+            vector included (``"auto"`` keeps ``"bddc_gmres"`` there); a GPU
+            raises, and so
             do orders 5 to 12. At order 1 it
             is the direct level alone (the direct solver and a few GMRES
             steps), which ``"auto"`` never picks. Its iterations follow the

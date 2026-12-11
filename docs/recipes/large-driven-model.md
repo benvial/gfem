@@ -38,8 +38,9 @@ the `"gfem.solver"` logger. Two iterative solvers take over:
 
 - **`"pmg_gmres"`** for a driven problem in 3D at order 1 to 4, in one
   process, periodic pairs, Bloch wave vectors and Floquet ports included, and
-  across MPI ranks on models without a periodic pair, when you name it.
-- **`"bddc_gmres"`** across MPI ranks, on periodic and Bloch models, and for
+  across MPI ranks, one periodic pair and a Bloch wave vector included, when
+  you name it.
+- **`"bddc_gmres"`** across MPI ranks when you leave `"auto"`, and for
   electrostatic, thermal and DC conduction problems.
 
 Pick `"pmg_gmres"` for a model several wavelengths across. Its iteration count
@@ -56,8 +57,11 @@ and within 3 at order 3. The rank interface and one layer of cells on each side
 of it are solved exactly, so the direct set grows with the number of parts,
 and shrinks as a share of the unknowns as each part grows. Its direct level
 runs on MUMPS across ranks with the MPI PETSc stack, and on rank 0 without it;
-S and the iterations do not depend on the route. Periodic, Bloch and Floquet
-models keep `"bddc_gmres"` across ranks for now.
+S and the iterations do not depend on the route. A model with one periodic
+pair runs across ranks too, with or without a Bloch wave vector: where the
+parts cut the pair's axis, the seam joins two ranks and its unknowns are solved
+exactly with the rank interface. Floquet ports do not run across ranks on any
+solver.
 
 ## How much memory it needs
 
@@ -130,7 +134,8 @@ How gfem itself is checked: {doc}`../verification`.
   is built, because there its factors take as much memory as the direct
   solver's and their setup is slower. At order 1 the solver is the direct solver
   plus a few GMRES steps, and `"auto"` never picks it there.
-- **MPI ranks**: periodic, Bloch and Floquet models use `"bddc_gmres"`; `"auto"` picks it across ranks.
+- **MPI ranks**: `"auto"` picks `"bddc_gmres"` across ranks; name `"pmg_gmres"`
+  to run it there, on periodic and Bloch models too.
 - **A Bloch wave vector costs memory**: its smoother holds dense block inverses
   and its direct level is an LU, so `"auto"` weighs 1.5 times the per-unknown
   bytes and twice the direct-set bytes.

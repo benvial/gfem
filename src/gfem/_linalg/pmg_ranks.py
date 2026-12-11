@@ -131,8 +131,10 @@ def master_inverse(symmetry: Any, *, is_complex: bool) -> str:
     Its master inverse where the operator has $A^T = A$. A general operator (a Bloch
     phase) names its LU instead, PARDISO's with the ``mkl`` extra and UMFPACK's
     without, as BDDC's coarse problem on rank 0 does: NGSolve gathers the matrix on
-    rank 0 for any inverse but MUMPS, and the master inverse would factor it by
-    sparse Cholesky, which reads one triangle of a matrix that has two.
+    rank 0 for any inverse but MUMPS, and the master inverse factors it with the
+    build's default inverse, which is sparse Cholesky where PARDISO is missing. A
+    Cholesky factor reads one triangle of a matrix that has two: on a general
+    operator its residual is of order one, where an LU's is round-off.
     """
     if equals_its_transpose(symmetry, is_complex=is_complex):
         return "masterinverse"

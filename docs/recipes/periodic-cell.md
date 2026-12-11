@@ -231,7 +231,7 @@ grad = jax.grad(lowest_band)(jnp.full(n, 9.0))  # Hz per unit eps_r
 |---|---|---|
 | `direct` | driven, eigenmode | driven, eigenmode |
 | `bddc_gmres` | driven, eigenmode | driven only |
-| `pmg_gmres` | driven, one process | driven, one process |
+| `pmg_gmres` | driven | driven |
 | `petsc` | driven | raises: use `direct` |
 | `device="cuda"` | untested | raises: use CPU `direct` |
 | MPI ranks | one pair; eigenmode on `direct` | one pair, driven only |
