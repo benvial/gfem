@@ -410,3 +410,67 @@ def test_r7_a_bent_slab_junction_equals_the_frozen_one(slab_mesh):
     bent = bc.solve_mode(at_f0, f, bend, order=2)
     other = complex(np.asarray(gfem.junction_coupling(at_f0, straight, bent))[0])
     assert abs(other - tau[1]) > 1e-6 * abs(tau[1])
+
+
+# --- A3: absorbing edges beside a law ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def open_mesh(tmp_path_factory):
+    """WR-28's cross-section with absorbing sides (x = 0, a), 2 mm long."""
+    import structured_meshes as sm
+
+    a, b = anisotropy.WR28
+    length = 2.0
+    edges = (np.linspace(0, a, 9), np.linspace(0, b, 5), np.linspace(0, length, 3))
+    tol = 1e-9 * a
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - length) < tol:
+            return "port2"
+        if abs(c[0]) < tol or abs(c[0] - a) < tol:
+            return "sides"
+        return "walls"
+
+    mesh = sm.structured(edges, lambda _: "fill", surface)
+    path = sm.write_msh22(Path(tmp_path_factory.mktemp("open")) / "open.msh", mesh)
+    return gfem.Mesh.from_gmsh(path, length_unit="mm")
+
+
+def open_guide(mesh, material):
+    return gfem.Model(
+        mesh,
+        materials={"fill": material},
+        boundaries=[gfem.PEC("walls"), gfem.Absorbing("sides")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+def test_a3_the_swept_mode_beside_order_1_absorbing_edges_equals_the_frozen_mode(
+    open_mesh,
+):
+    """A lossless law: the frozen section's stored admittance is sqrt(eps / mu(f)).
+
+    A lossy law has no exact frozen twin (a complex constant mu is stored as
+    1 / Re(1 / mu), the law reads Re mu: they differ at order tan^2).
+    """
+    material = gfem.Material(eps_r=EPS, mu_r=LOSSLESS)
+    swept = np.asarray(
+        gfem.solve(
+            open_guide(open_mesh, material), gfem.PortMode("p1", GRID), options=OPTIONS
+        ).gamma
+    )
+    errors = []
+    for i in CHECKED:
+        ref = solve_one(open_guide(open_mesh, frozen(LOSSLESS, GRID[i])), GRID[i])
+        want = complex(np.asarray(ref.gamma)[0])
+        errors.append(abs(swept[i] - want) / abs(want))
+    # measured on ostau: see the report; bound 1e-10 as the permittivity-law
+    # precedent (round-off 1e-14, the swept pencil's own 1e-10 eigenvalue)
+    assert max(errors) < 1e-10
+    # discrimination: the edges frozen at mu_inf move gamma by far more
+    inf = open_guide(open_mesh, gfem.Material(eps_r=EPS, mu_r=LOSSLESS.mu_inf))
+    stale = np.asarray(solve_one(inf, GRID[0]).gamma)[0]
+    assert abs(swept[0] - stale) > 1e-3 * abs(swept[0])

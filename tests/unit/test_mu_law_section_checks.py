@@ -1,10 +1,12 @@
 """A wave port's section refuses what a permeability law cannot be solved at.
 
 The frequency checks run before any exact solve and name the wave port and the
-region; an absorbing edge beside a permeability-law triangle refuses when the
-section is built; and the solves that cannot yet read a section with a
-permeability law (a wave port in a driven or eigenmode solve, any traced
-input of a port mode) refuse with the user-facing message.
+region; a second-order absorbing edge beside a permeability-law triangle, or
+a first- or second-order one beside a region that holds both a permittivity
+law and a permeability law, refuses when the section is built; and the solves
+that cannot yet read a section with a permeability law (a wave port in a
+driven or eigenmode solve, any traced input of a port mode) refuse with the
+user-facing message.
 """
 
 import math
@@ -141,20 +143,45 @@ def test_a_section_without_a_law_has_nothing_to_check(mesh):
 # --- absorbing edges ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("order", [1, 2])
-@pytest.mark.parametrize("eps", [2.0, EPS_LAW], ids=["constant eps", "eps law"])
-def test_an_absorbing_edge_beside_a_mu_law_refuses(open_mesh, order, eps):
+def test_a_second_order_absorbing_edge_beside_a_mu_law_refuses(open_mesh):
     model = _model(
         open_mesh,
-        gfem.Material(eps_r=eps, mu_r=STRONG),
+        gfem.Material(eps_r=2.0, mu_r=STRONG),
+        gfem.Absorbing("sides", order=2),
+    )
+    with pytest.raises(
+        NotImplementedError,
+        match=r"WavePort 'p1'.*second-order absorbing surface 'sides'.*"
+        r"region 'fill'.*permeability law",
+    ):
+        port_section(model, model.ports[0])
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_an_absorbing_edge_beside_an_eps_law_and_a_mu_law_refuses(open_mesh, order):
+    model = _model(
+        open_mesh,
+        gfem.Material(eps_r=EPS_LAW, mu_r=STRONG),
         gfem.Absorbing("sides", order=order),
     )
     with pytest.raises(
         NotImplementedError,
         match=r"WavePort 'p1'.*absorbing surface 'sides'.*region 'fill'.*"
-        r"permeability law.*gfem\.PML",
+        r"both a permittivity law and a permeability law.*gfem\.PML",
     ):
         port_section(model, model.ports[0])
+
+
+def test_a_first_order_absorbing_edge_beside_a_mu_law_is_built(open_mesh):
+    model = _model(
+        open_mesh,
+        gfem.Material(eps_r=2.0, mu_r=STRONG),
+        gfem.Absorbing("sides"),
+    )
+    section = port_section(model, model.ports[0])
+    assert [region for region, _ in section.mu_laws] == ["fill"]
+    assert len(section.absorbing_edges) > 0
+    assert (section.absorbing_mu_law == 0).all()
 
 
 def test_an_absorbing_edge_beside_a_constant_mu_is_built(open_mesh):

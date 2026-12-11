@@ -145,6 +145,11 @@ class PortSection:
             empty without one.
         mu_law_index: ``(n_tri,)`` each triangle's index in ``mu_laws``, -1
             off them; ``None`` without mu laws.
+        absorbing_mu_law: ``(n,)`` the index in ``mu_laws`` of the triangle
+            beside each absorbing edge, -1 off them; ``None`` without mu
+            laws. Those edges keep their stored admittance, at
+            :math:`\mu_\infty`: the law's own edge piece scales it by
+            :math:`\sqrt{\mu_\infty/\operatorname{Re}\mu(\omega)}`.
         stretch: The perfectly matched layer's stretch of the solve the
             section serves (`gfem._pml.stretch`), or ``None`` without a
             layer. The material arrays keep the background; the port mode
@@ -191,6 +196,7 @@ class PortSection:
     absorbing_law: np.ndarray | None = None
     mu_laws: tuple[tuple[str, PermeabilityLaw], ...] = ()
     mu_law_index: np.ndarray | None = None
+    absorbing_mu_law: np.ndarray | None = None
     stretch: Stretch | None = None
     layer: np.ndarray | None = None
     bend: SectionBend | None = None
@@ -787,7 +793,7 @@ def port_section(
         mu_law_index=mu_law_index,
         mu_laws=mu_laws,
     )
-    pec, absorbing, admittance, impedance, absorbing_law = edges
+    pec, absorbing, admittance, impedance, absorbing_law, absorbing_mu_law = edges
     imp_edges, imp_group, imp_terms, imp_fill = impedance
     in_layer = layer_tetrahedra(mesh, model.pml)
     layer = None if stretch is None or in_layer is None else in_layer[tets]
@@ -824,6 +830,7 @@ def port_section(
         absorbing_law=absorbing_law if laws else None,
         mu_laws=mu_laws,
         mu_law_index=mu_law_index if mu_laws else None,
+        absorbing_mu_law=absorbing_mu_law if mu_laws else None,
         stretch=None if layer is None else stretch,
         layer=layer,
         bend=None if bend is None else _section_bend(bend, port, plane),
@@ -1427,12 +1434,14 @@ def _edges(
     `Conductor` / `Impedance`, absorbing. ``tensors`` are the triangles'
     ``(eps_tt, eps_nn, nu_tt, nu_nn)``. Also the law index of the triangle
     beside each absorbing edge (``law_index`` of `_materials`), whose
-    admittance is left zero.
+    admittance is left zero, and that of the permeability-law triangle beside
+    each, whose admittance is kept (at mu_inf).
 
     Raises:
         NotImplementedError: A second-order absorbing edge lies beside a law
-            triangle (unverified), or an absorbing edge beside a
-            permeability-law triangle.
+            triangle (unverified) or beside a permeability-law triangle, or an
+            absorbing edge beside a region that holds both a permittivity law
+            and a permeability law.
     """
     port_edges = _edge_keys(tris)
     kinds = _edge_kinds(model, port)
@@ -1477,18 +1486,27 @@ def _edges(
             )
             names.append(name)
             m = mu_law_index[k // 3]
-            if m >= 0:
+            g = law_index[k // 3]
+            if m >= 0 and g >= 0:
                 raise NotImplementedError(
                     f"WavePort {port.name!r}: the absorbing surface {name!r} "
-                    f"meets region {mu_laws[m][0]!r}, whose mu_r is a "
-                    "permeability law, along the port's cross-section; the "
-                    "admittance of the face, sqrt(eps / mu), depends on "
-                    "frequency there, which the port mode problem does not "
-                    "read. Put a constant-permeability layer between the "
-                    "region and the boundary, a perfect conductor wall, or a "
-                    "gfem.PML."
+                    f"meets region {mu_laws[m][0]!r}, which holds both a "
+                    "permittivity law and a permeability law, along the port's "
+                    "cross-section: the face's admittance, sqrt(eps / mu), then "
+                    "depends on two laws, which the port mode problem does not "
+                    "read. Put a constant layer between the region and the "
+                    "boundary, a perfect conductor wall, or a gfem.PML."
                 )
-            g = law_index[k // 3]
+            if m >= 0 and "absorbing2" in absorbing_types:
+                raise NotImplementedError(
+                    f"WavePort {port.name!r}: the second-order absorbing surface "
+                    f"{name!r} meets region {mu_laws[m][0]!r}, whose mu_r is a "
+                    "permeability law, along the port's cross-section; a "
+                    "second-order absorbing edge beside a dispersive region is not "
+                    "supported in the port mode problem. Use Absorbing(order=1) "
+                    "there, or put a constant-permeability layer between the "
+                    "region and the boundary."
+                )
             if g >= 0 and law_axes[g] is not None:
                 raise ValueError(
                     f"WavePort {port.name!r}: the absorbing surface {name!r} "
@@ -1520,13 +1538,16 @@ def _edges(
     absorbing_law = law_index[owners]
     # beside a law: the law's own edge piece (`gfem._engine.port_mode`)
     admittance[absorbing_law >= 0] = 0.0
+    # beside a permeability law: the stored admittance stays (at mu_inf), read
+    # by the law's own edge piece
+    absorbing_mu_law = mu_law_index[owners]
     pairs = [
         np.asarray(e, dtype=np.int64).reshape(-1, 2)
         for e in (pec, absorbing, imp_edges)
     ]
     fill = np.asarray(fills, float) if sheet_fill else None
     impedance = (pairs[2], np.asarray(imp_group, np.int64), tuple(terms), fill)
-    return pairs[0], pairs[1], admittance, impedance, absorbing_law
+    return pairs[0], pairs[1], admittance, impedance, absorbing_law, absorbing_mu_law
 
 
 def _absorbing_admittance(port, points, edges, owners, *, surfaces, tensors, isotropic):

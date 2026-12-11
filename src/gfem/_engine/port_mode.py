@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
@@ -104,7 +105,8 @@ class Pencil:
 
         Raises:
             NotImplementedError: A scalar is not analytic in k0 (an absorbing
-                edge beside a permittivity law), or has no slope.
+                edge beside a permittivity or permeability law), or has no
+                slope.
         """
         if len(self.slopes) != len(self.extra):
             raise NotImplementedError(
@@ -113,12 +115,12 @@ class Pencil:
             )
         if any(f is None for f in self.slopes):
             raise NotImplementedError(
-                "An absorbing edge beside a permittivity law in a wave port's "
-                "cross-section takes the real part of the law's permittivity, "
-                "which is not analytic in the frequency, so the port term has no "
-                "value at a complex frequency (an eigenmode). Move the absorbing "
+                "An absorbing edge beside a dispersive region in a wave port's "
+                "cross-section takes the real part of its eps or mu, which is "
+                "not analytic in the frequency, so the port term has no value "
+                "at a complex frequency (an eigenmode). Move the absorbing "
                 "edge off the law's region, or give that region a constant "
-                "permittivity."
+                "permittivity and permeability."
             )
         return (0.0, -2 * k0, 1j, *(f(k0) for f in self.slopes if f is not None))
 
@@ -293,6 +295,39 @@ class LawEdgeScalar:
 
 
 @dataclasses.dataclass(frozen=True)
+class MuLawEdgeScalar:
+    r""":math:`ik_0\sqrt{\mu_\infty/\operatorname{Re}\mu(\omega)}` of the edges beside a mu law.
+
+    The factor that takes an absorbing edge's stored admittance, computed at
+    :math:`\mu_\infty`, to that of :math:`\operatorname{Re}\mu(\omega)`
+    (the admittance :math:`\sqrt{\varepsilon/\mu}` scales as
+    :math:`\mu^{-1/2}`, a tensor's too). Not analytic in :math:`k_0`: its
+    series takes the real part of each coefficient of the law's, which holds
+    along the real axis only.
+
+    Attributes:
+        law: The permeability law.
+        scale: The local unit in metres.
+    """
+
+    law: Any
+    scale: float
+
+    def __call__(self, k0: float) -> complex:
+        """The value at wavenumber ``k0`` (per local unit)."""
+        mu_inf = float(self.law.mu_inf)
+        mu = mu_inf + susceptibility(self.law, omega_of(k0, self.scale)).real
+        return 1j * k0 * math.sqrt(mu_inf / mu)
+
+    def taylor(self, k0: float) -> np.ndarray:
+        r""":math:`\theta^{(n)}(k_0)/n!` for :math:`n \le 3` along real ``k0``."""
+        k = Taylor.variable(k0)
+        mu_inf = float(self.law.mu_inf)
+        chi = susceptibility_series(self.law, self.scale, k0)
+        return (1j * k * (mu_inf / (chi.real + mu_inf)).sqrt()).c
+
+
+@dataclasses.dataclass(frozen=True)
 class ConductorScalar:
     r""":math:`ik_0\eta_0/Z_s(\omega)` of a conductor edge group.
 
@@ -352,6 +387,8 @@ class FormItem:
             :math:`\varepsilon` and :math:`\nu`), ``("law", g)`` and
             ``("absorbing_law", g)`` (the indicator of law ``g``, times the
             bend's metric on a bent section, and the admittance beside it),
+            ``("absorbing_mu_law", g)`` (the stored admittance of the edges
+            beside permeability law ``g``),
             ``("fill", g)`` (a conductor group's edge fill) and
             ``("impedance", g, name)`` (the weight of an `Impedance` group's
             ``"resistance"``, ``"inductance"`` or ``"capacitance"``).
@@ -558,7 +595,49 @@ class PortModeSpace:
             ]
             extra.append(MuLawScalar(law, self.section.scale))
             slopes.append(mu_law_slope(law, self.section.scale))
+        # after every mu-law volume slot: the edges beside a mu law, at their
+        # stored admittance (mu_inf), scaled by the law's own factor
+        absorbing_mu = self.section.absorbing_mu_law
+        for g, (_, law) in enumerate(self.section.mu_laws):
+            if absorbing_mu is None or not (absorbing_mu == g).any():
+                continue
+            slot = 3 + len(extra)
+            read = ("absorbing_mu_law", g)
+            y_tau, y_n = self._mu_edge_admittance(g)
+            items += [
+                FormItem(slot, "A", "edge_t", y_tau, f"mulaw{g}", read),
+                FormItem(slot, "B", "edge_n", y_n, f"mulaw{g}", read),
+            ]
+            extra.append(MuLawEdgeScalar(law, self.section.scale))
+            slopes.append(None)  # reads Re mu: not analytic
         return items, extra, slopes
+
+    def _mu_edge_admittance(
+        self, g: int
+    ) -> tuple[ngs.CoefficientFunction, ngs.CoefficientFunction]:
+        """The stored ``(Y_tau, Y_n)`` of the edges beside mu law ``g``.
+
+        One number per component when the edges share it (the usual case),
+        else a value per boundary element.
+        """
+        s = self.section
+        mask = np.asarray(s.absorbing_mu_law) == g
+        values = s.absorbing_admittance[mask]
+        if (np.abs(values - values[0]) <= 1e-14 * np.abs(values).max()).all():
+            return ngs.CF(float(values[0, 0])), ngs.CF(float(values[0, 1]))
+        space = ngs.SurfaceL2(self.mesh, order=0)
+        found = {
+            (min(int(a), int(b)), max(int(a), int(b))): v
+            for (a, b), v in zip(s.absorbing_edges[mask], values, strict=True)
+        }
+        gfs = [ngs.GridFunction(space) for _ in range(2)]
+        for el in self.mesh.Elements(ngs.BND):
+            key = tuple(sorted(v.nr for v in el.vertices))
+            if key in found:
+                dof = space.GetDofNrs(el)[0]
+                for j, gf in enumerate(gfs):
+                    gf.vec.FV().NumPy()[dof] = found[key][j]
+        return gfs[0], gfs[1]
 
     def _mu_piece(self, key: str, g: int) -> ngs.CoefficientFunction:
         """The coefficient of permeability law ``g``'s piece: its region's indicator.
@@ -1459,6 +1538,17 @@ def _build_mesh(section: PortSection) -> ngs.Mesh:
                     [int(edge[0]) + 1, int(edge[1]) + 1], index=first + g + 1
                 )
             )
+    first += len(section.laws)
+    for g in range(len(section.mu_laws)):
+        m.SetBCName(first + g, f"mulaw{g}")
+        if section.absorbing_mu_law is None:
+            continue
+        for edge in section.absorbing_edges[section.absorbing_mu_law == g]:
+            m.Add(
+                ngm.Element1D(  # ty: ignore[unresolved-attribute]
+                    [int(edge[0]) + 1, int(edge[1]) + 1], index=first + g + 1
+                )
+            )
     return ngs.Mesh(m)
 
 
@@ -1488,11 +1578,14 @@ def _admittance_groups(
 ) -> list[tuple[tuple[float, float], np.ndarray]]:
     """The absorbing edges grouped by their ``(Y_tau, Y_n)``.
 
-    Not those beside a law triangle: each law's own edge piece holds them.
+    Not those beside a law triangle, of permittivity or permeability: each
+    law's own edge piece holds them.
     """
     keep = np.ones(len(section.absorbing_edges), bool)
     if section.absorbing_law is not None:
         keep = section.absorbing_law < 0
+    if section.absorbing_mu_law is not None:
+        keep &= section.absorbing_mu_law < 0
     values, inverse = np.unique(
         section.absorbing_admittance[keep].reshape(-1, 2), axis=0, return_inverse=True
     )
