@@ -556,7 +556,10 @@ def _eigen_wave_cells() -> list[Cell]:
     ``eigenmode_wave_shared``: case C's TE20 root, one port surface carrying
     TE10 and TE20 (its modal correction live), omega and both ports'
     coupling Q. ``eigenmode_wave_lossy``: case L, a lossy anisotropic port
-    section, omega and the coupling Q.
+    section, omega and the coupling Q. The ``"mu_face"`` variant: case A
+    with the air layer, which touches the port face, holding `MU_COVER_LAW`;
+    omega in the dielectric's permittivity and in the nodes of the interface
+    off the face.
     """
     return [
         *(
@@ -564,6 +567,8 @@ def _eigen_wave_cells() -> list[Cell]:
             for name in ("eps_r", "nodes", "lumped")
         ),
         Cell("eigenmode_wave", "eps_r", "direct", variant="a4"),
+        Cell("eigenmode_wave", "eps_r", "direct", variant="mu_face"),
+        Cell("eigenmode_wave", "nodes", "direct", variant="mu_face"),
         Cell("eigenmode_wave_shared", "eps_r", "direct"),
         Cell("eigenmode_wave_lossy", "eps_r", "direct"),
     ]
@@ -2225,11 +2230,17 @@ def _eigen_wave(d: Designs, cell: Cell, options, seed: int) -> Case:
 
 
 def _eigen_wave_a(d: Designs, cell: Cell, options, seed: int) -> Case:
-    """Case A with an inductive lumped port, in its permittivity, nodes or L, C."""
+    """Case A with an inductive lumped port, in its permittivity, nodes or L, C.
+
+    The ``"mu_face"`` variant gives the air layer, which touches the port
+    face, a permeability law and reads omega alone: the wave port's coupling
+    Q is a mode-field output, refused with a permeability law in the model.
+    """
     mesh = d.wave_a
     rng = np.random.default_rng(seed)
     problem = gfem.Eigenmode(target=11.6e9, n_modes=4)
     eps0 = ramp(mesh, "dielectric", 3.8, 4.2)
+    mu_face = cell.variant == "mu_face"
 
     def model(eps, t=0.0, mesh=mesh):
         inductance, capacitance = jnp.asarray(WAVE_LUMPED) * (1 + t)
@@ -2240,12 +2251,16 @@ def _eigen_wave_a(d: Designs, cell: Cell, options, seed: int) -> Case:
             ),
         ]
         design = {"dielectric": gfem.MaterialField(eps_r=eps)}
+        if mu_face:
+            design["air"] = gfem.Material(mu_r=MU_COVER_LAW)
         return wave_resonator(mesh, WAVE_A_SPLIT, design, ports)
 
     j = _wave_mode(model(eps0), problem, options, WAVE_A_ROOT)
 
     def read(model):
         result = gfem.solve(model, problem, options=options)
+        if mu_face:
+            return jnp.real(result.omega[j] * OMEGA_WEIGHT)
         return (
             jnp.real(result.omega[j] * OMEGA_WEIGHT)
             + WAVE_Q_WEIGHT / result.q_port["p1"][j]
