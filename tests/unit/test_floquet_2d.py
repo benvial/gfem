@@ -8,6 +8,7 @@ of glass on that line. The field is $E_z$ (port polarization ``TE``) or $H_z$
 """
 
 import math
+import types
 
 import numpy as np
 import pytest
@@ -25,6 +26,7 @@ from floquet_2d_cases import (
 )
 
 import gfem
+from gfem import _floquet
 
 # the flat interface and the ridge grating declare the orders they read; the
 # glass carries others a test does not read, and says so
@@ -221,11 +223,14 @@ def test_an_absorbing_substrate_reflects_fresnel(fresnel_mesh, polarization, kin
     # the power the substrate line carries: |S|^2 of the power wave
     bottom = f"bottom (0, 0) {port}"
     assert abs(abs(complex(s[bottom, top][0])) ** 2 - flux) <= LOSSY_T_GATE
-    # the other orders of a flat interface carry nothing
+    # the other orders of a flat interface carry nothing: the mesh is invariant
+    # along the pair, so they vanish up to the round-off of the direct solve,
+    # measured below 3.2e-16 on a unit-scale S (the gate is 1e-12, 3000 times
+    # that); the coupling through a discretization error would be of order 1e-3
     others = [n for n in s.ports if n not in (top, bottom) and n.startswith("bottom")]
     assert others
     for name in others:
-        assert abs(complex(s[name, top][0])) <= 1e-10
+        assert abs(complex(s[name, top][0])) <= 1e-12
 
 
 @pytest.mark.parametrize("polarization", ["Ez", "Hz"])
@@ -414,7 +419,11 @@ def test_the_bloch_vector_and_the_orders_of_a_2d_cell(fresnel_mesh):
     theta = math.radians(30.0)
     kx, ky, kz = model.bloch_wave_vector("top", FREQUENCY, theta=theta)
     assert kx == pytest.approx(K0 * math.sin(theta), rel=1e-14)
-    assert (ky, kz) == (0.0, 0.0)
+    # the wave vector lies along the pair: the other components are the unit
+    # vectors' round-off times k0 sin(theta), about 1e-16 k0; the gate is
+    # 1e-12 k0
+    assert ky == pytest.approx(0.0, abs=1e-12 * K0)
+    assert kz == pytest.approx(0.0, abs=1e-12 * K0)
     # phi = pi: the other way along the pair
     kx_pi, *_ = model.bloch_wave_vector("top", FREQUENCY, theta=theta, phi=math.pi)
     assert kx_pi == pytest.approx(-kx, rel=1e-12)
@@ -754,3 +763,69 @@ def test_an_hz_solve_at_the_lowest_order_converges_to_fresnel_as_h_squared(tmp_p
     for coarse, fine in zip(*errors, strict=True):
         assert fine <= coarse / 3
         assert fine <= 0.1
+
+
+# --- wave impedance of an order and a kept evanescent order --------------------------
+
+#: The incidence of the impedance test: 30 degrees, in the air and in the glass.
+THETA_Z = math.radians(30.0)
+
+
+@pytest.mark.parametrize("polarization", ["Ez", "Hz"])
+def test_the_reference_impedance_of_an_order_and_a_kept_evanescent_port(
+    fresnel_mesh, polarization
+):
+    r"""$Z_\mathrm{ref}$ is $\eta/\cos\theta$ (TE) or $\eta\cos\theta$ (TM).
+
+    $\eta = \eta_0/n$ and $\theta$ the angle in the medium of the line. The
+    table's $Z$ is an expression of a few operations on numbers of order 1
+    to $10^3$ ($\eta_0$ and $\gamma$), the closed form another few: they differ
+    by some units of round-off, $10^{-15}$ relative, and the gate is $10^{-12}$.
+    Order 1 of this cell ($k_x/k_0 = 0.5 + 1/0.6 = 2.17$) is evanescent in the
+    air and in the glass ($n = 1.5$), and the kept port of it solves, reads a
+    complex row and has no reference impedance.
+    """
+    port = PORT_POLARIZATION[polarization]
+    ports = [
+        *_ports(port, offset=H_FRESNEL * UM),
+        gfem.FloquetPort(
+            "K1",
+            "top",
+            order=(1, 0),
+            polarization=port,
+            allow_evanescent=True,
+        ),
+    ]
+    model = _model(fresnel_mesh, ports)
+    result = _s(model, polarization, THETA_Z, excite=["R0"])
+    s = result.s
+    eta0 = math.sqrt(const.mu_0 / const.epsilon_0)
+    sin_t = math.sin(THETA_Z)
+    for name, n in (("R0", 1.0), ("T0", math.sqrt(EPS_GLASS))):
+        cos_t = math.sqrt(1 - (sin_t / n) ** 2)
+        expected = eta0 / n / cos_t if polarization == "Ez" else eta0 / n * cos_t
+        z = np.asarray(s.z_ref)[0, s.ports.index(name)]
+        assert complex(z) == pytest.approx(expected, rel=1e-12, abs=0)
+        assert bool(np.asarray(result.diffraction_orders[name].propagating)[0])
+    kept = result.diffraction_orders["K1"]
+    assert not bool(np.asarray(kept.propagating)[0])
+    assert np.isnan(np.asarray(s.z_ref)[0, s.ports.index("K1")])
+    assert np.isfinite(np.asarray(s.values)).all()
+    # the kept pseudo-wave is complex where the order decays
+    assert abs(complex(s["K1", "R0"][0])) > 0
+
+
+def test_a_floquet_line_with_both_ends_on_one_line_of_the_pair_is_refused_by_name():
+    # a line cannot lie on a line of the pair (one condition per surface), so the
+    # rim check is driven on its inputs: a segment from node 0 to node 1, both
+    # on the pair's first line, the second line holding nodes 2 and 3
+    pair = types.SimpleNamespace(
+        first="left",
+        second="right",
+        first_nodes=np.array([0, 1]),
+        second_nodes=np.array([2, 3]),
+    )
+    nodes = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+    model = types.SimpleNamespace(mesh=types.SimpleNamespace(imported_nodes=nodes))
+    with pytest.raises(gfem.PortGeometryError, match=r"both end points .* one line"):
+        _floquet._rim_pair(model, "mid", "FloquetPort 'F'", np.array([[0, 1]]), [pair])

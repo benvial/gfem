@@ -42,6 +42,7 @@ from gfem._dim2 import refuse_model
 from gfem._domain import EMDomain, em_domain, enclosed_entities, physics_of
 from gfem._floquet import (
     C0,
+    IN_PLANE_SINE,
     FloquetFace,
     check_medium_fixed,
     floquet_face,
@@ -270,10 +271,6 @@ def _excluded_by_physics(excluded: Any) -> tuple[tuple, ...]:
                 "only."
             )
     return tuple(_as_tuple(excluded.get(k, ()), f"excluded[{k!r}]") for k in _PHYSICS)
-
-
-#: Largest |sin phi| of a wave vector along a 2D cell's pair: phi = pi rounds to it.
-_IN_PLANE_PHI = 1e-12
 
 
 @jax.tree_util.register_pytree_with_keys_class
@@ -946,7 +943,7 @@ class Model:
         if face.line:
             # a 2D cell's wave vector lies along its pair: phi is 0 or pi, and
             # the z component is exactly 0 (the solve refuses any other)
-            if is_traced(phi) or (abs(math.sin(float(phi))) > _IN_PLANE_PHI):
+            if is_traced(phi) or (abs(math.sin(float(phi))) > IN_PLANE_SINE):
                 raise NotImplementedError(
                     f"{owner}: a 2D cell takes a wave vector along its periodic "
                     f"pair: phi must be 0 or pi (a number), got phi={phi!r}. "

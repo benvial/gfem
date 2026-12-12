@@ -678,7 +678,10 @@ def propagating_orders(
 
 
 def _ring(cap: tuple[int, int], line: bool = False) -> list[Order]:
-    """The orders just past the cap: |m| = M1 + 1 or |n| = M2 + 1 (m only on a line)."""
+    r"""The orders just past the cap.
+
+    Those with $|m| = M_1 + 1$ or $|n| = M_2 + 1$; only $m$ on a line.
+    """
     m1, m2 = cap[0] + 1, cap[1] + 1
     if line:
         return [(-m1, 0), (m1, 0)]
@@ -1436,6 +1439,7 @@ def _rim_pair(
             "boundary or structure on it."
         )
     x = _xyz(model.mesh.imported_nodes)
+    same = None
     for p in pairs:
         first, second = (set(map(int, n)) for n in (p.first_nodes, p.second_nodes))
         ends = [int(r) for r in rim]
@@ -1444,6 +1448,7 @@ def _rim_pair(
         a = [r for r in ends if r in first]
         b = [r for r in ends if r in second]
         if len(a) != 1 or len(b) != 1:
+            same = p
             break
         twin = int(np.asarray(p.second_nodes)[list(p.first_nodes).index(a[0])])
         if twin != b[0]:
@@ -1453,6 +1458,13 @@ def _rim_pair(
                 f"Mesh {surface!r} across the whole cell."
             )
         return p
+    if same is not None:
+        raise PortGeometryError(
+            f"{lead}: both end points of {surface!r} lie on one line of the "
+            f"gfem.Periodic pair ({same.first!r}, {same.second!r}), so it does "
+            "not cross the cell. A Floquet surface runs from one line of the "
+            f"pair to the other: mesh {surface!r} across the whole cell."
+        )
     lone = rim[0]
     raise PortGeometryError(
         f"{lead}: its end points lie on no periodic pair's pair of lines (one at "

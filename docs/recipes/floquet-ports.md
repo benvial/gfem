@@ -169,7 +169,7 @@ oblique = gfem.solve(slab, tilted, options=options).s
 ```
 
 A fixed `wave_vector` holds at every frequency, so the angle changes. Give the
-frequency it holds at and the solve at f uses k f / f_ref. List the orders at the highest:
+frequency it holds at and the solve at f uses $k f / f_\mathrm{ref}$. List the orders at the highest:
 
 ```python
 band = np.linspace(0.9, 1.1, 5) * f

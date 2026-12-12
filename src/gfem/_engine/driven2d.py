@@ -85,7 +85,7 @@ from gfem._boundaries import (
     port_offsets,
 )
 from gfem._checks import frequency_unverified, is_traced
-from gfem._dim2 import refuse_anisotropic
+from gfem._dim2 import SLAB, refuse_anisotropic
 from gfem._domain import h1_unknowns
 from gfem._engine import dispersion, points, quadrature, terms
 from gfem._engine.cache import default_retain_memory, discretization
@@ -348,6 +348,10 @@ class Driven2DRule(DrivenRule):
         (`check_ports_held` raises on a moved node of it). A Floquet port's
         line is not: its node pass moves with the line (`FloquetNodePass`),
         unless an incident field's load reads it.
+
+        With a wave port beside a Floquet port, "line" holds the Floquet line
+        too: `check_ports_held` raises on a moved node of any wave or Floquet
+        line, so the Floquet pieces carry no node term to drop.
         """
         if self.wave_ports:
             return "line"
@@ -464,8 +468,8 @@ class Driven2DRule(DrivenRule):
                 "gfem.Periodic pair is not available in this version: a source "
                 "inside the cell would radiate into every order of a quasi-periodic "
                 "field, and an incident plane wave needs the Bloch phase of its "
-                "load. Excite a gfem.FloquetPort of the cell, or read the section "
-                "as a slab with gfem.Mesh.from_gmsh_cross_section."
+                "load. Excite a gfem.FloquetPort of the cell, or "
+                f"{SLAB}."
             )
         check_incident_model_2d(model, self.incident)
         #: A 2D model has no perfectly matched layer, so no kept field's
