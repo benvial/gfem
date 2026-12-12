@@ -91,10 +91,12 @@ from gfem._engine.domain import boundary_region, h1_space, space_key
 from gfem._engine.driven import (
     DrivenOperator,
     DrivenRule,
+    Expansion,
     PortDesign,
     _check_low_frequency,
     _check_skipped_port_modes,
     _HostState,
+    expansion_matrix,
 )
 from gfem._engine.driven_system import DrivenSystemBuilder
 from gfem._engine.fields import dof_shape
@@ -105,13 +107,18 @@ from gfem._engine.incident2d import (
     h1_interpolant,
 )
 from gfem._engine.port_mode import admittance
-from gfem._engine.sensitivity import Derivative, is_parameter_leaf
+from gfem._engine.sensitivity import (
+    WAVE_VECTOR_KIND,
+    Derivative,
+    is_parameter_leaf,
+)
 from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces
 from gfem._linalg import ResolvedLinearSolver
 from gfem._linalg.pieces import KeptParts
 from gfem._line_section import line_section
 from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._periodic import bloch_phases, check_bloch, check_wave_vector
 from gfem._sources import DIPOLES, INCIDENT
 from gfem.model import Model
 from gfem.options import SolverOptions
@@ -174,6 +181,7 @@ class Driven2DRule(DrivenRule):
         if is_traced(problem.frequency):
             raise frequency_unverified("a 2D model")
         dispersion.refuse_mu_laws(model, "The 2D driven problem")
+        self._check_wave_vector(model, problem, options)
         self.problem = problem
         self.options = options
         self.comm = comm
@@ -231,6 +239,31 @@ class Driven2DRule(DrivenRule):
         self._host_finish({})
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
+
+    @staticmethod
+    def _check_wave_vector(
+        model: Model, problem: Driven, options: SolverOptions
+    ) -> None:
+        """The Bloch wave vector's refusals, before any assembly.
+
+        A wave vector without a pair is the first thing to fix, and the span
+        of the pair's translation needs the vector's values.
+        """
+        check_wave_vector(
+            model,
+            problem.wave_vector,
+            "Driven",
+            span=not is_traced(problem.wave_vector),
+        )
+        if problem.wave_vector is not None:
+            check_bloch(
+                "Driven",
+                device=options.device,
+                linear_solver=options.linear_solver,
+                solvers=("direct",),
+                reason="is not a direct solver",
+                sweep=problem.sweep,
+            )
 
     #: A 2D model has no Floquet port: the backward's Floquet node pass is off.
     has_floquet_ports = False
@@ -381,7 +414,12 @@ class Driven2DRule(DrivenRule):
         if last is not None and last[0] is model:
             return last[1]
         with _timing.phase("discretize") as span:
-            op = driven2d_operator(model, self.options.order, self.polarization)
+            op = driven2d_operator(
+                model,
+                self.options.order,
+                self.polarization,
+                wave_vector=self.wave_vector,
+            )
             span.set(ndof=int(op.space.ndof))
         self._last_operator = (model, op)
         return op
@@ -419,6 +457,11 @@ class Driven2DRule(DrivenRule):
             )
         if kind == ("nodes",):
             return self.nodes_unsupported
+        if tuple(kind) == WAVE_VECTOR_KIND:
+            return (
+                "the Bloch wave vector of a 2D periodic cell has no derivative in "
+                "this version: wrap problem.wave_vector in jax.lax.stop_gradient"
+            )
         if kind[0] != "material":
             return _NO_GRADIENTS
         if (
@@ -801,6 +844,8 @@ def driven2d_operator(
     *,
     elements: np.ndarray | None = None,
     faces: np.ndarray | None = None,
+    wave_vector: tuple[float, float, float] | None = None,
+    paired: bool = True,
 ) -> DrivenOperator:
     """The scalar driven operator of a 2D ``model`` (see the module docstring).
 
@@ -808,20 +853,55 @@ def driven2d_operator(
     line segments (boolean masks, ``None`` for all); the space is the
     unrestricted one and the kept-parts split of the material fields is left
     out, as for a restricted 3D operator.
+
+    A model with a `gfem.Periodic` pair of lines solves on the quasi-periodic
+    space, Bloch-phased by ``wave_vector`` (rad/m; ``None``: plain
+    periodicity), with its `Expansion` onto the unpaired space; a wave vector
+    makes the operator ``"general"``. With ``paired=False`` it acts on the
+    unpaired space instead, where result fields live (no expansion).
     """
-    disc = discretization(model.mesh, (), None)
+    periodic = model._periodic  # noqa: SLF001
+    disc = discretization(model.mesh, periodic, None)
     built = disc.built
     dirichlet, fixed_edges = _fixed(model, polarization)
     # the edges fixed besides the named lines are part of the space's key
     edges = hashlib.blake2b(fixed_edges.tobytes(), digest_size=16).hexdigest()
-    key = space_key(model, "h1", order, fixed=(polarization, *dirichlet, edges))
+    fixed_by = (polarization, *dirichlet, edges)
+    unpaired_key = key = space_key(model, "h1", order, fixed=fixed_by)
 
-    def build() -> ngs.FESpace:
+    def build_unpaired() -> ngs.FESpace:
         space = h1_space(model, built, order, dirichlet, complex_valued=True)
         _fix_edges(space, built, fixed_edges)
         return space
 
-    space = disc.space(key, build)
+    unpaired = space = disc.space(unpaired_key, build_unpaired)
+    expansion, phases = None, None
+    if periodic and paired:
+        phases = bloch_phases(model, wave_vector, pairs=built.pairs)
+        key = space_key(
+            model, "h1", order, periodic=True, phases=phases, fixed=fixed_by
+        )
+
+        def build_periodic() -> ngs.FESpace:
+            quasi = h1_space(
+                model,
+                built,
+                order,
+                dirichlet,
+                periodic=True,
+                phases=phases,
+                complex_valued=True,
+            )
+            _fix_edges(quasi, built, fixed_edges)
+            return quasi
+
+        space = disc.space(key, build_periodic, group=phases)
+        matrix = disc.space(
+            (*key, "expansion"),
+            lambda: expansion_matrix(space, unpaired, real=phases is None),
+            group=phases,
+        )
+        expansion = Expansion(matrix, unpaired)
     pieces, latent = scalar_pieces(
         model, built, order, polarization, elements=elements, faces=faces
     )
@@ -847,6 +927,8 @@ def driven2d_operator(
         pieces,
         (),
         order,
+        expansion,
+        "complex_symmetric" if wave_vector is None else "general",
         fixed=fixed,
         topology=mesh._topology,  # noqa: SLF001
         space_key=key,
@@ -861,7 +943,8 @@ def _fixed(
 
     Ez fixes the `PEC` lines. Hz fixes the `PMC` lines and every exterior edge
     of the solve domain that no `PEC`, `Absorbing` or port line covers: the
-    default PMC, on named and unnamed edges alike. Edges as ``(n, 2)`` gfem
+    default PMC, on named and unnamed edges alike; the lines of a `Periodic`
+    pair are never fixed. Edges as ``(n, 2)`` gfem
     node pairs, sorted.
     """
     names = PEC if polarization == "Ez" else PMC
@@ -880,7 +963,9 @@ def _fixed(
     natural = {
         b.surface for b in model.boundaries if isinstance(b, (PEC, Absorbing))
     } | {p.surface for p in model.ports if isinstance(p, WavePort)}
-    tags = [mesh.region(s).tag for s in natural]
+    # a paired line is no exterior of the cell: the field continues across it
+    paired = {s for p in model._periodic for s in (p.first, p.second)}  # noqa: SLF001
+    tags = [mesh.region(s).tag for s in natural | paired]
     covered = np.sort(topology.surface_elements[np.isin(topology.surface_tags, tags)])
     keep = ~_rows_in(exterior, covered)
     return dirichlet, np.ascontiguousarray(exterior[keep], np.int64)

@@ -35,10 +35,21 @@ if TYPE_CHECKING:
 
 SLAB = "read the section as a slab with gfem.Mesh.from_gmsh_cross_section"
 _GRATING = (
-    "A 1D grating is modelled as a slab: pair its two walls with gfem.Periodic "
-    "and its end faces with gfem.Periodic(('front', 'back')), give a conical "
-    "incidence as the wave vector's z component, and "
-    f"{SLAB}. A native 2D periodic cell is not in this version of gfem."
+    "A Floquet port on a 2D periodic cell is not in this version of gfem. A 1D "
+    "grating's Floquet ports run on the slab: pair its two walls with "
+    "gfem.Periodic and its end faces with gfem.Periodic(('front', 'back')), "
+    f"give a conical incidence as the wave vector's z component, and {SLAB}."
+)
+_PAIRS = (
+    "A 2D cell takes one gfem.Periodic pair of lines (a 1D grating, periodic "
+    "along the pair), with an in-plane wave vector along it. A 2D photonic "
+    f"crystal, with two pairs, runs as a slab one element thick: {SLAB}."
+)
+_CONICAL = (
+    "A 2D cell takes a wave vector in its plane, along the periodic pair. "
+    "Conical incidence (a nonzero z component of the wave vector) runs on the "
+    f"slab: pair the grating's two walls and its end faces with gfem.Periodic, "
+    f"give the z component, and {SLAB}."
 )
 _THERMAL = f"Thermal problems on a cross-section run on the slab: {SLAB}."
 _SHEET = (
@@ -73,11 +84,6 @@ _ITEMS: tuple[tuple[Callable[[Any], bool], Callable[[Any], str], str], ...] = (
         f"Feed the line with a WavePort on a straight exterior line, or {SLAB}.",
     ),
     (lambda i: isinstance(i, FloquetPort), _named, _GRATING),
-    (
-        lambda i: isinstance(i, Periodic),
-        lambda i: f"Periodic({i.surfaces!r})",
-        _GRATING,
-    ),
     (
         lambda i: isinstance(i, (Conductor, Impedance)) and i.fill is not None,
         lambda i: f"A SheetField on {_named(i)}",
@@ -144,6 +150,10 @@ def refuse_model(
     """
     if mesh.dim != 2:
         return
+    pairs = [i for i in items if isinstance(i, Periodic)]
+    if len(pairs) > 1:
+        named = ", ".join(repr(i.surfaces) for i in pairs)
+        raise _refusal(f"{len(pairs)} periodic pairs ({named})", _PAIRS)
     for item in items:
         for refused, what, remedy in _ITEMS:
             if refused(item):
@@ -209,14 +219,21 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
         )
     if options.device != "cpu":
         raise _refusal(f"device={options.device!r}", 'Solve on device="cpu".')
-    if getattr(problem, "wave_vector", None) is not None:
-        raise _refusal(
-            "A wave vector (wave_vector=)",
-            _BANDS
-            if eigenmode
-            else "A 2D model is solved at normal incidence: leave wave_vector out. "
-            f"For oblique or conical incidence, {SLAB}.",
-        )
+    wave_vector = getattr(problem, "wave_vector", None)
+    if wave_vector is not None:
+        paired = bool(model.periodic_translations)
+        if eigenmode or not paired:
+            raise _refusal(
+                "A wave vector (wave_vector=)",
+                _BANDS
+                if eigenmode
+                else "A 2D model without a gfem.Periodic pair is solved at normal "
+                "incidence: leave wave_vector out. "
+                f"For oblique or conical incidence, {SLAB}.",
+            )
+        # a traced vector's values are read by the rule once they are concrete
+        if not is_traced(wave_vector) and float(np.asarray(wave_vector)[2]) != 0.0:
+            raise _refusal("A wave vector with a z component", _CONICAL)
     if _moved(model.mesh) and not getattr(problem, "_moves_nodes_2d", False):
         raise _refusal(
             "A mesh whose nodes moved from the imported ones",

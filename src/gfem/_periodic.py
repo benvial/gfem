@@ -93,8 +93,9 @@ def _vec(x: Iterable[float]) -> str:
 def pairing(mesh: Mesh, first: str, second: str) -> Pairing:
     """The node pairs of ``first`` and ``second``, matched by translation.
 
-    Checks, in order: equal node counts, parallel planes (planar surfaces),
-    every node matched within the tolerance, and identical triangulations.
+    Checks, in order: equal node counts, parallel planes (planar surfaces; on
+    a 2D mesh, parallel lines), every node matched within the tolerance, and
+    identical triangulations (identical segments on a 2D mesh).
     Cached per mesh topology.
 
     Raises:
@@ -109,13 +110,20 @@ def pairing(mesh: Mesh, first: str, second: str) -> Pairing:
     return cache[key]
 
 
+def _xyz(nodes: np.ndarray) -> np.ndarray:
+    """Coordinates as ``(n, 3)``: a 2D mesh's nodes get ``z = 0``."""
+    x = np.asarray(nodes, dtype=float)
+    return x if x.shape[1] == 3 else np.pad(x, ((0, 0), (0, 3 - x.shape[1])))
+
+
 def _surface_triangles(mesh: Mesh, name: str) -> np.ndarray:
-    return mesh.triangles[mesh.triangle_tags == mesh.region(name).tag]
+    """The triangles of a surface, or the line segments of a 2D mesh's line."""
+    return mesh.surface_elements[mesh.elements(name)]
 
 
 def _pair(mesh: Mesh, first: str, second: str) -> Pairing:
     label = f"Periodic({(first, second)!r})"
-    x = mesh.imported_nodes
+    x = _xyz(mesh.imported_nodes)
     tf, ts = _surface_triangles(mesh, first), _surface_triangles(mesh, second)
     f, s = np.unique(tf), np.unique(ts)
     if len(f) != len(s):
@@ -130,7 +138,7 @@ def _pair(mesh: Mesh, first: str, second: str) -> Pairing:
             "gfem pairs surfaces by a translation only, and rotational or "
             "mirror periodicity is not supported."
         )
-    near = np.isin(mesh.tetrahedra, np.concatenate([f, s])).any(axis=1)
+    near = np.isin(mesh.volume_elements, np.concatenate([f, s])).any(axis=1)
     tol = REL_TOL * float(_shortest_edges(mesh)[near].min())
     a0 = x[s].mean(axis=0) - x[f].mean(axis=0)
     dist, match = KDTree(x[f]).query(x[s] - a0)
@@ -155,9 +163,10 @@ def _pair(mesh: Mesh, first: str, second: str) -> Pairing:
     twins = {tuple(t) for t in np.sort(to_first[ts], axis=1).tolist()}
     missing = len(twins - {tuple(t) for t in np.sort(tf, axis=1).tolist()})
     if missing or len(tf) != len(ts):
+        noun = "segments" if tf.shape[1] == 2 else "triangles"
         raise ValueError(
             f"{label}: the nodes match under a = {_vec(a)} m but "
-            f"{max(missing, abs(len(ts) - len(tf)))} triangles of {second!r} have no "
+            f"{max(missing, abs(len(ts) - len(tf)))} {noun} of {second!r} have no "
             f"translated twin on {first!r}; the two surface meshes must be "
             "identical up to the translation (gmsh setPeriodic)."
         )
@@ -172,11 +181,18 @@ def _pair(mesh: Mesh, first: str, second: str) -> Pairing:
 
 
 def _plane_angle(x: np.ndarray, tf: np.ndarray, ts: np.ndarray) -> float:
-    """The angle between the planes of two planar surfaces; 0 if one is curved."""
+    """The angle between the planes of two planar surfaces; 0 if one is curved.
+
+    Two lines of a 2D mesh: the angle between their directions.
+    """
     normals = []
     for tris in (tf, ts):
         p = x[tris]
-        n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        if tris.shape[1] == 2:
+            # a segment's direction plays the part of a triangle's normal
+            n = p[:, 1] - p[:, 0]
+        else:
+            n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
         n /= np.linalg.norm(n, axis=1, keepdims=True)
         ref = n[0]
         if np.linalg.norm(np.cross(n, ref), axis=1).max() > ANGLE_TOL:
@@ -188,16 +204,17 @@ def _plane_angle(x: np.ndarray, tf: np.ndarray, ts: np.ndarray) -> float:
 
 def twin_faces(mesh: Mesh, p: Pairing) -> tuple[np.ndarray, np.ndarray]:
     """Triangle indices of ``first`` and of their twins on ``second``, aligned."""
-    tri_f = np.flatnonzero(mesh.triangle_tags == mesh.region(p.first).tag)
-    tri_s = np.flatnonzero(mesh.triangle_tags == mesh.region(p.second).tag)
+    tri_f, tri_s = mesh.elements(p.first), mesh.elements(p.second)
     to_first = p.to_first(len(mesh.imported_nodes))
     index = {
         tuple(t): i
         for i, t in zip(
-            tri_f, np.sort(mesh.triangles[tri_f], axis=1).tolist(), strict=True
+            tri_f,
+            np.sort(mesh.surface_elements[tri_f], axis=1).tolist(),
+            strict=True,
         )
     }
-    mapped = np.sort(to_first[mesh.triangles[tri_s]], axis=1).tolist()
+    mapped = np.sort(to_first[mesh.surface_elements[tri_s]], axis=1).tolist()
     return np.array([index[tuple(t)] for t in mapped], dtype=np.int64), tri_s
 
 
@@ -209,7 +226,7 @@ def check_domain(mesh: Mesh, p: Pairing, domain: EMDomain) -> None:
             only excluded volume.
     """
     tri_f, tri_s = twin_faces(mesh, p)
-    nb = mesh.triangle_neighbours
+    nb = mesh._topology.surface_neighbours  # noqa: SLF001
     active = (nb >= 0) & domain.active[np.maximum(nb, 0)]
     on_f, on_s = active[tri_f].any(axis=1), active[tri_s].any(axis=1)
     bad = np.flatnonzero(on_f != on_s)
@@ -221,7 +238,7 @@ def check_domain(mesh: Mesh, p: Pairing, domain: EMDomain) -> None:
     )
     tets = nb[tri][nb[tri] >= 0]
     names = mesh._region_names()  # noqa: SLF001
-    region = names[int(mesh.tetrahedron_tags[tets[0]])]
+    region = names[int(mesh._topology.volume_tags[tets[0]])]  # noqa: SLF001
     raise ValueError(
         f"{p.label}: {bad.size} faces of {inside!r} border the solve domain where "
         f"their twins on {outside!r} border excluded volume {region!r} (or the "
@@ -231,7 +248,7 @@ def check_domain(mesh: Mesh, p: Pairing, domain: EMDomain) -> None:
 
 def side_edges(
     mesh: Mesh, p: Pairing, triangles: np.ndarray
-) -> dict[int, set[tuple[int, int]]]:
+) -> dict[int, set[tuple[int, ...]]]:
     """The edges of ``triangles`` on each side of a pair, keyed by their twins.
 
     Args:
@@ -242,16 +259,21 @@ def side_edges(
     Returns:
         ``{1: edges on p.first, 2: edges on p.second}``, each edge as its
         sorted node pair mapped to ``p.first`` (`Pairing.to_first`), so an
-        edge and its twin have the same key.
+        edge and its twin have the same key. On a 2D mesh the segments of
+        a line meet the pair at points: each key is one node.
     """
     n = len(mesh.imported_nodes)
     side = np.zeros(n, dtype=np.int8)
     side[p.first_nodes], side[p.second_nodes] = 1, 2
     to_first = p.to_first(n)
-    e = np.sort(triangles[:, [[0, 1], [1, 2], [0, 2]]].reshape(-1, 2), axis=1)
-    out: dict[int, set[tuple[int, int]]] = {}
+    if triangles.shape[1] == 2:
+        # the "edges" of a 2D mesh's line segments are their end points
+        e = triangles.reshape(-1, 1)
+    else:
+        e = np.sort(triangles[:, [[0, 1], [1, 2], [0, 2]]].reshape(-1, 2), axis=1)
+    out: dict[int, set[tuple[int, ...]]] = {}
     for k in (1, 2):
-        on = e[(side[e[:, 0]] == k) & (side[e[:, 1]] == k)]
+        on = e[(side[e[:, 0]] == k) & (side[e[:, -1]] == k)]
         out[k] = {tuple(v) for v in np.sort(to_first[on], axis=1).tolist()}
     return out
 
@@ -287,7 +309,7 @@ def check_nodes(nodes: np.ndarray, pairings: Iterable[Pairing]) -> None:
     Raises:
         ValueError: Moved nodes break a pair; the message names the remedy.
     """
-    x = np.asarray(nodes, dtype=float)
+    x = _xyz(nodes)
     for p in pairings:
         d = np.linalg.norm(x[p.second_nodes] - x[p.first_nodes] - p.translation, axis=1)
         far = d > p.tol

@@ -695,7 +695,7 @@ class Model:
         for port in self.ports:
             if not isinstance(port, WavePort):
                 continue
-            nodes = np.unique(mesh.triangles[mesh.elements(port.surface)])
+            nodes = np.unique(mesh.surface_elements[mesh.elements(port.surface)])
             for p in pairs:
                 shared = np.intersect1d(
                     nodes, np.concatenate([p.first_nodes, p.second_nodes])
