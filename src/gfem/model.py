@@ -42,6 +42,7 @@ from gfem._dim2 import refuse_model
 from gfem._domain import EMDomain, em_domain, enclosed_entities, physics_of
 from gfem._floquet import (
     C0,
+    IN_PLANE_SINE,
     FloquetFace,
     check_medium_fixed,
     floquet_face,
@@ -695,7 +696,7 @@ class Model:
         for port in self.ports:
             if not isinstance(port, WavePort):
                 continue
-            nodes = np.unique(mesh.triangles[mesh.elements(port.surface)])
+            nodes = np.unique(mesh.surface_elements[mesh.elements(port.surface)])
             for p in pairs:
                 shared = np.intersect1d(
                     nodes, np.concatenate([p.first_nodes, p.second_nodes])
@@ -716,7 +717,18 @@ class Model:
                 `gfem._floquet.floquet_face`, naming the surface's first port.
         """
         for surface, ports in floquet_surfaces(self.ports).items():
-            floquet_face(self, surface, surface_lead(surface, ports), pairs)
+            lead = surface_lead(surface, ports)
+            face = floquet_face(self, surface, lead, pairs)
+            for port in ports:
+                if face.line and port.order[1] != 0:
+                    raise ValueError(
+                        f"FloquetPort {port.name!r}: order {port.order} has "
+                        f"n = {port.order[1]}, but a 2D cell is periodic along one "
+                        "pair of lines and its orders are (m, 0). Give "
+                        f"order=({port.order[0]}, 0), or read the section as a "
+                        "slab with gfem.Mesh.from_gmsh_cross_section to model a "
+                        "conical order."
+                    )
 
     def _check_sheet(self, what: str, surface: str, field: SheetField) -> None:
         """A sheet field: on an interior surface, one fill value per face."""
@@ -928,6 +940,18 @@ class Model:
                 )
         face = self._face(surface, owner)
         e1, e2, _ = face.frame
+        if face.line:
+            # a 2D cell's wave vector lies along its pair: phi is 0 or pi, and
+            # the z component is exactly 0 (the solve refuses any other)
+            if is_traced(phi) or (abs(math.sin(float(phi))) > IN_PLANE_SINE):
+                raise NotImplementedError(
+                    f"{owner}: a 2D cell takes a wave vector along its periodic "
+                    f"pair: phi must be 0 or pi (a number), got phi={phi!r}. "
+                    "Conical incidence runs on the slab: read the section with "
+                    "gfem.Mesh.from_gmsh_cross_section, pair 'front' with "
+                    "'back', and give the z component."
+                )
+            e2 = np.zeros(3)
         if polarization not in (None, "TE", "TM"):
             raise ValueError(
                 f"{owner}: polarization must be 'TE', 'TM' or None, got "

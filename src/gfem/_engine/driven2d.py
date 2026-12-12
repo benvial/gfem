@@ -72,12 +72,20 @@ import jax.numpy as jnp
 import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
+import scipy.sparse
 
 from gfem import _mpi, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
-from gfem._boundaries import PEC, PMC, Absorbing, WavePort, port_offsets
+from gfem._boundaries import (
+    PEC,
+    PMC,
+    Absorbing,
+    FloquetPort,
+    WavePort,
+    port_offsets,
+)
 from gfem._checks import frequency_unverified, is_traced
-from gfem._dim2 import refuse_anisotropic
+from gfem._dim2 import SLAB, refuse_anisotropic
 from gfem._domain import h1_unknowns
 from gfem._engine import dispersion, points, quadrature, terms
 from gfem._engine.cache import default_retain_memory, discretization
@@ -91,10 +99,13 @@ from gfem._engine.domain import boundary_region, h1_space, space_key
 from gfem._engine.driven import (
     DrivenOperator,
     DrivenRule,
+    Expansion,
     PortDesign,
     _check_low_frequency,
     _check_skipped_port_modes,
     _HostState,
+    _lattice_vectors,
+    expansion_matrix,
 )
 from gfem._engine.driven_system import DrivenSystemBuilder
 from gfem._engine.fields import dof_shape
@@ -105,13 +116,19 @@ from gfem._engine.incident2d import (
     h1_interpolant,
 )
 from gfem._engine.port_mode import admittance
-from gfem._engine.sensitivity import Derivative, is_parameter_leaf
+from gfem._engine.sensitivity import (
+    WAVE_VECTOR_KIND,
+    Derivative,
+    is_parameter_leaf,
+)
 from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces
+from gfem._floquet import floquet_face, floquet_ports_in, surface_lead
 from gfem._linalg import ResolvedLinearSolver
 from gfem._linalg.pieces import KeptParts
 from gfem._line_section import line_section
 from gfem._materials import Material, MaterialField, PermittivityLaw
+from gfem._periodic import bloch_phases, check_bloch, check_wave_vector
 from gfem._sources import DIPOLES, INCIDENT
 from gfem.model import Model
 from gfem.options import SolverOptions
@@ -174,6 +191,7 @@ class Driven2DRule(DrivenRule):
         if is_traced(problem.frequency):
             raise frequency_unverified("a 2D model")
         dispersion.refuse_mu_laws(model, "The 2D driven problem")
+        self._check_wave_vector(model, problem, options)
         self.problem = problem
         self.options = options
         self.comm = comm
@@ -222,27 +240,134 @@ class Driven2DRule(DrivenRule):
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001
         self._check_dipoles(model)
+        #: The translation of the cell's periodic pair, m: the wave vector's
+        #: derivative reads the span of the pairs.
+        self._lattice = tuple(
+            (float(a[0]), float(a[1]), float(a[2])) for a in model.periodic_translations
+        )
         self._symmetry_planes = _symmetry.sided(model)
         self.nodes_unsupported = self._nodes_unsupported_2d(model, problem)
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
-        # no Floquet order table in 2D
-        self._host_finish({})
+        self._init_floquet(model)
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
 
-    #: A 2D model has no Floquet port: the backward's Floquet node pass is off.
+    def _init_floquet(self, model: Model) -> None:
+        """The Floquet ports of a 2D cell: refusals, faces, order table over the grid.
+
+        ``has_floquet_ports`` is whether the model has a line port on the cell's
+        open line; the order table is the host's (`_host_prepass`).
+        """
+        self.has_floquet_ports = any(isinstance(p, FloquetPort) for p in model.ports)
+        self._check_floquet_ports_2d(model)
+        self._init_faces(model)
+        # a traced wave vector or half-space medium binds on the host copy
+        # (`_host_state`), as on a 3D cell
+        traced = self._k_traced or self._medium_traced or self._planes_traced
+        orders = None if traced else self._host_prepass(model, stacklevel=6)
+        self.half_spaces = {}
+        faces = (
+            {s: f for s, (f, _) in self._faces.items()}
+            if orders is None
+            else {s: o.face for s, o in orders.items()}
+        )
+        for surface, face in faces.items():
+            self.half_spaces[face.region] = (
+                *self.half_spaces.get(face.region, ()),
+                surface,
+            )
+        if orders is not None:
+            self._host_finish(orders)
+
+    @staticmethod
+    def _check_wave_vector(
+        model: Model, problem: Driven, options: SolverOptions
+    ) -> None:
+        """The Bloch wave vector's refusals, before any assembly.
+
+        A wave vector without a pair is the first thing to fix, and the span
+        of the pair's translation needs the vector's values.
+        """
+        check_wave_vector(
+            model,
+            problem.wave_vector,
+            "Driven",
+            span=not is_traced(problem.wave_vector),
+        )
+        if problem.wave_vector_frequency is not None and len(problem.frequency) > 1:
+            raise NotImplementedError(
+                "Driven.wave_vector_frequency over several frequencies (a "
+                "fixed-angle sweep) is not available on a 2D model in this "
+                "version: the Bloch phase of the cell's pair is read at one wave "
+                "vector. Solve one frequency per Driven, or give a fixed "
+                "wave_vector (a sweep at a fixed Bloch vector)."
+            )
+        if problem.wave_vector is not None:
+            check_bloch(
+                "Driven",
+                device=options.device,
+                linear_solver=options.linear_solver,
+                solvers=("direct",),
+                reason="is not a direct solver",
+                sweep=problem.sweep,
+            )
+
+    #: Whether the model has a Floquet port; set by the constructor.
     has_floquet_ports = False
 
-    @property
-    def wave_faces_held(self) -> str:
-        """Who holds the wave ports' faces in the node pass: the 2D rule.
+    def _check_floquet_ports_2d(self, model: Model) -> None:
+        """The refusals of a Floquet line port on a 2D cell, before any assembly.
 
-        No 2D port pass carries a node term, so every line port's line is held
-        (`check_ports_held` raises on a moved node of it).
+        Raises:
+            ValueError: A port's polarization is not the solve's field's.
         """
-        return "line"
+        ports = floquet_ports_in(model.ports)
+        if not ports:
+            return
+        field = "TE" if self.polarization == "Ez" else "TM"
+        other = "TM" if field == "TE" else "TE"
+        for port in ports:
+            if port.polarization != field:
+                raise ValueError(
+                    f"FloquetPort {port.name!r} is {port.polarization}, but a 2D "
+                    f"solve with polarization={self.polarization!r} carries "
+                    f"{field} ports only ({self.polarization} is the {field} "
+                    f"field of the plane of incidence; {other} ports go with "
+                    f"{'Hz' if self.polarization == 'Ez' else 'Ez'}). Give the "
+                    f"port polarization={field!r}, or solve the other "
+                    "polarization."
+                )
+
+    @property
+    def wave_faces_held(self) -> str | None:
+        """Who holds the line ports' faces in the node pass, or ``None``.
+
+        No 2D port pass carries a node term, so a wave port's line is held
+        (`check_ports_held` raises on a moved node of it). A Floquet port's
+        line is not: its node pass moves with the line (`FloquetNodePass`),
+        unless an incident field's load reads it.
+
+        With a wave port beside a Floquet port, "line" holds the Floquet line
+        too: `check_ports_held` raises on a moved node of any wave or Floquet
+        line, so the Floquet pieces carry no node term to drop.
+        """
+        if self.wave_ports:
+            return "line"
+        return "incident" if self.incident else None
+
+    def real_space(self, model: Model) -> ngs.FESpace:
+        """A real H1 space with the numbering of the field pairs (``DiffShape``)."""
+        op = self.operator(model)
+        disc = discretization(model.mesh, model._periodic, None)  # noqa: SLF001
+        dirichlet, fixed_edges = _fixed(model, self.polarization)
+        edges = hashlib.blake2b(fixed_edges.tobytes(), digest_size=16).hexdigest()
+        fixed_by = (self.polarization, *dirichlet, edges)
+        return disc.space(
+            space_key(model, "h1", op.order, real=True, fixed=fixed_by),
+            lambda: h1_space(model, op.built, op.order, dirichlet),
+        )
 
     def _nodes_unsupported_2d(self, model: Model, problem: Driven) -> str | None:
         """Why the node coordinates cannot be differentiated here, or ``None``.
@@ -289,6 +414,22 @@ class Driven2DRule(DrivenRule):
             retain_memory=options.retain_memory,
             gauge=self.gauge.on,
             polarization=self.polarization,
+            bloch_operator=self._bloch_operator,
+        )
+
+    def _bloch_operator(
+        self,
+        model: Model,
+        order: int,
+        *,
+        wave_vector: tuple[float, float, float] | None,
+        comm: Any = None,
+        swept: bool = False,
+    ) -> DrivenOperator:
+        """The 2D operator at ``wave_vector``: the transposed system's, at -k."""
+        del comm, swept  # a 2D solve has no ranks and no swept spaces
+        return driven2d_operator(
+            model, order, self.polarization, wave_vector=wave_vector
         )
 
     def _init_columns(
@@ -320,6 +461,16 @@ class Driven2DRule(DrivenRule):
         self.emitting = self.dipoles
         self.polarized = ()
         self.columns = (*self.excite, *(s.name for s in problem.sources))
+        if model.periodic_translations and (self.incident or self.dipoles):
+            first = (*self.incident, *self.dipoles)[0]
+            raise NotImplementedError(
+                f"The {type(first).__name__} {first.name!r} on a 2D cell with a "
+                "gfem.Periodic pair is not available in this version: a source "
+                "inside the cell would radiate into every order of a quasi-periodic "
+                "field, and an incident plane wave needs the Bloch phase of its "
+                "load. Excite a gfem.FloquetPort of the cell, or "
+                f"{SLAB}."
+            )
         check_incident_model_2d(model, self.incident)
         #: A 2D model has no perfectly matched layer, so no kept field's
         #: incident part is dropped in one.
@@ -381,9 +532,25 @@ class Driven2DRule(DrivenRule):
         if last is not None and last[0] is model:
             return last[1]
         with _timing.phase("discretize") as span:
-            op = driven2d_operator(model, self.options.order, self.polarization)
+            op = driven2d_operator(
+                model,
+                self.options.order,
+                self.polarization,
+                wave_vector=self.wave_vector,
+            )
             span.set(ndof=int(op.space.ndof))
         self._last_operator = (model, op)
+        return op
+
+    def _plain_operator(self, model: Model) -> DrivenOperator:
+        """The model's operator on the unpaired space, where the pair is contracted."""
+        last = getattr(self, "_last_plain", None)
+        if last is not None and last[0] is model:
+            return last[1]
+        op = driven2d_operator(
+            model, self.options.order, self.polarization, paired=False
+        )
+        self._last_plain = (model, op)
         return op
 
     def _field_shape(self, model: Model) -> tuple[int, int]:
@@ -392,7 +559,7 @@ class Driven2DRule(DrivenRule):
             model.mesh, self.regions, self._excluded, "h1", self.options.order
         )
 
-    def unsupported_input(self, kind: tuple) -> str | None:
+    def unsupported_input(self, kind: tuple) -> str | None:  # noqa: PLR0911
         """Why a read input cannot be differentiated here, or ``None``.
 
         A `MaterialField`'s values are differentiated, as on a 3D model, those
@@ -419,6 +586,14 @@ class Driven2DRule(DrivenRule):
             )
         if kind == ("nodes",):
             return self.nodes_unsupported
+        if tuple(kind) == WAVE_VECTOR_KIND:
+            if self.has_floquet_ports:
+                return super().unsupported_input(kind)
+            return (
+                "the Bloch wave vector of a 2D periodic cell has no derivative "
+                "without a FloquetPort in this version: wrap problem.wave_vector "
+                "in jax.lax.stop_gradient"
+            )
         if kind[0] != "material":
             return _NO_GRADIENTS
         if (
@@ -504,6 +679,10 @@ class Driven2DRule(DrivenRule):
             sweep=self._adaptive_sweep_info(out),
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
+            diffraction_orders=self._diffraction_orders(
+                [self.problem.frequency.index(f) for f in frequencies]
+            ),
+            modelled_orders=self._modelled_orders(model),
         )
         return result._build_offsets()  # noqa: SLF001
 
@@ -572,6 +751,8 @@ class Driven2DRule(DrivenRule):
             ),
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
+            diffraction_orders=self._diffraction_orders(out.rows),
+            modelled_orders=self._modelled_orders(model),
             **self._signed_source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001
@@ -694,7 +875,7 @@ def _check_pec_edges(model: Model) -> None:
     """
     natural = {
         b.surface for b in model.boundaries if isinstance(b, (PEC, Absorbing))
-    } | {p.surface for p in model.ports if isinstance(p, WavePort)}
+    } | {p.surface for p in model.ports if isinstance(p, (WavePort, FloquetPort))}
     for port in model.ports:
         if not isinstance(port, WavePort):
             continue
@@ -772,7 +953,11 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
     n_y)`. Ones in Ez, where both phasings read :math:`E_z`. A port whose
     normal has :math:`n_x = n_y`, :math:`\pm(1, 1)/\sqrt{2}`, gets +1: there the 3D
     phasing integral is zero and fixes no sign, so the slab's mode may differ
-    from the 2D port's by its sign.
+    from the 2D port's by its sign. A Floquet port takes the sign of its
+    inward normal's component along the lattice frame's :math:`\hat e_3`: the
+    :math:`H_z` amplitude of a TM order is its :math:`E_t` amplitude (the 3D
+    port's) times that sign for a wave entering the cell and its opposite for
+    one leaving it.
     """
     out = np.ones(len(model.ports))
     if polarization != "Hz":
@@ -791,6 +976,15 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
         if isinstance(port, WavePort):
             n = line_section(held, port, geometry=True).frame[1]
             out[i] = -1.0 if n[1] > n[0] else 1.0
+        elif isinstance(port, FloquetPort):
+            # a TM order's H_z amplitude is the E_t amplitude of the 3D port
+            # (E along the face's lattice frame) times +1 or -1 by the way the
+            # wave travels along the frame's e3: a wave entering the cell
+            # through the face has the sign of its inward normal's e3
+            # component, the one leaving it the opposite
+            lead = surface_lead(port.surface, (port,))
+            face = floquet_face(held, port.surface, lead)
+            out[i] = 1.0 if float(face.normal @ face.frame[2]) > 0 else -1.0
     return out
 
 
@@ -801,6 +995,8 @@ def driven2d_operator(
     *,
     elements: np.ndarray | None = None,
     faces: np.ndarray | None = None,
+    wave_vector: tuple[float, float, float] | None = None,
+    paired: bool = True,
 ) -> DrivenOperator:
     """The scalar driven operator of a 2D ``model`` (see the module docstring).
 
@@ -808,20 +1004,81 @@ def driven2d_operator(
     line segments (boolean masks, ``None`` for all); the space is the
     unrestricted one and the kept-parts split of the material fields is left
     out, as for a restricted 3D operator.
+
+    A model with a `gfem.Periodic` pair of lines solves on the quasi-periodic
+    space, Bloch-phased by ``wave_vector`` (rad/m; ``None``: plain
+    periodicity), with its `Expansion` onto the unpaired space; a wave vector
+    makes the operator ``"general"``. With ``paired=False`` it acts on the
+    unpaired space instead, where result fields live (no expansion).
     """
-    disc = discretization(model.mesh, (), None)
+    periodic = model._periodic  # noqa: SLF001
+    disc = discretization(model.mesh, periodic, None)
     built = disc.built
     dirichlet, fixed_edges = _fixed(model, polarization)
     # the edges fixed besides the named lines are part of the space's key
     edges = hashlib.blake2b(fixed_edges.tobytes(), digest_size=16).hexdigest()
-    key = space_key(model, "h1", order, fixed=(polarization, *dirichlet, edges))
+    fixed_by = (polarization, *dirichlet, edges)
+    unpaired_key = key = space_key(model, "h1", order, fixed=fixed_by)
 
-    def build() -> ngs.FESpace:
+    def build_unpaired() -> ngs.FESpace:
         space = h1_space(model, built, order, dirichlet, complex_valued=True)
         _fix_edges(space, built, fixed_edges)
         return space
 
-    space = disc.space(key, build)
+    unpaired = space = disc.space(unpaired_key, build_unpaired)
+    expansion, phases = None, None
+    if periodic and paired:
+        phases = bloch_phases(model, wave_vector, pairs=built.pairs)
+        key = space_key(
+            model, "h1", order, periodic=True, phases=phases, fixed=fixed_by
+        )
+
+        def quasi_space(at: tuple[complex, ...] | None) -> ngs.FESpace:
+            quasi = h1_space(
+                model,
+                built,
+                order,
+                dirichlet,
+                periodic=True,
+                phases=at,
+                complex_valued=True,
+            )
+            _fix_edges(quasi, built, fixed_edges)
+            return quasi
+
+        space = disc.space(key, lambda: quasi_space(phases), group=phases)
+
+        def direct() -> scipy.sparse.csr_matrix:
+            return expansion_matrix(space, unpaired, real=phases is None)
+
+        # the template of P over the Bloch phases, to read the lattice vector
+        # of each of its entries (the wave vector's derivative)
+        template_key = (
+            *space_key(model, "h1", order, periodic=True, phases=None, fixed=fixed_by),
+            "expansion template",
+        )
+
+        def convert(at: tuple[complex, ...]) -> scipy.sparse.csr_matrix:
+            return expansion_matrix(quasi_space(at), unpaired, real=False)
+
+        def build() -> scipy.sparse.csr_matrix:
+            if phases is None:
+                return direct()
+            return disc.phased(template_key, phases, direct, convert)
+
+        matrix = disc.space((*key, "expansion"), build, group=phases)
+        lattice = None
+        if phases is not None:
+            lattice = functools.partial(
+                _lattice_vectors,
+                disc,
+                template_key,
+                convert,
+                matrix=matrix,
+                phases=phases,
+                translations=tuple(p.translation for p in built.pairs),
+            )
+        expansion = Expansion(matrix, unpaired, None, lattice)
     pieces, latent = scalar_pieces(
         model, built, order, polarization, elements=elements, faces=faces
     )
@@ -847,6 +1104,8 @@ def driven2d_operator(
         pieces,
         (),
         order,
+        expansion,
+        "complex_symmetric" if wave_vector is None else "general",
         fixed=fixed,
         topology=mesh._topology,  # noqa: SLF001
         space_key=key,
@@ -860,9 +1119,10 @@ def _fixed(
     """The Dirichlet lines by name, and the exterior edges fixed besides them.
 
     Ez fixes the `PEC` lines. Hz fixes the `PMC` lines and every exterior edge
-    of the solve domain that no `PEC`, `Absorbing` or port line covers: the
-    default PMC, on named and unnamed edges alike. Edges as ``(n, 2)`` gfem
-    node pairs, sorted.
+    of the solve domain that no `PEC`, `Absorbing`, wave port or Floquet port
+    line covers: the default PMC, on named and unnamed edges alike; the lines of
+    a `Periodic` pair are never fixed. Edges as ``(n, 2)`` gfem node pairs,
+    sorted.
     """
     names = PEC if polarization == "Ez" else PMC
     dirichlet = tuple(
@@ -879,8 +1139,10 @@ def _fixed(
     exterior = edges[count == 1]
     natural = {
         b.surface for b in model.boundaries if isinstance(b, (PEC, Absorbing))
-    } | {p.surface for p in model.ports if isinstance(p, WavePort)}
-    tags = [mesh.region(s).tag for s in natural]
+    } | {p.surface for p in model.ports if isinstance(p, (WavePort, FloquetPort))}
+    # a paired line is no exterior of the cell: the field continues across it
+    paired = {s for p in model._periodic for s in (p.first, p.second)}  # noqa: SLF001
+    tags = [mesh.region(s).tag for s in natural | paired]
     covered = np.sort(topology.surface_elements[np.isin(topology.surface_tags, tags)])
     keep = ~_rows_in(exterior, covered)
     return dirichlet, np.ascontiguousarray(exterior[keep], np.int64)

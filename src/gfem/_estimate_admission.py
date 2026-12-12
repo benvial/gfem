@@ -371,27 +371,53 @@ def _check_problem(
             "uniform sweep at a few frequencies of the band, then sweep "
             "adaptively on refinement.model.",
         )
-    if floquet_ports_in(model.ports):
+    if _is_periodic(model) or getattr(problem, "wave_vector", None) is not None:
+        _check_periodic_refinement(model, problem, estimators)
+
+
+def _check_periodic_refinement(
+    model: Model, problem: Any, estimators: tuple[Estimator, ...]
+) -> None:
+    """Raise for a periodic cell `refine_mesh` has no path for, before any solve.
+
+    A driven problem estimated by the field estimator refines: the bisection
+    splits the two surfaces of a pair alike and the field estimate recovers
+    in phased periodic spaces. A curved mesh does not (a mid-edge node of one
+    surface has no twin to follow). Everything else keeps its refusal, by
+    name: a quantity estimate, and an eigenmode or electrostatic problem.
+    """
+    wave_vector = getattr(problem, "wave_vector", None) is not None
+    if not isinstance(problem, Driven) or not _only_field(estimators):
+        quantity = isinstance(problem, Driven)
+        if floquet_ports_in(model.ports):
+            feature, what = "floquet port", "a Floquet port"
+        elif wave_vector:
+            feature, what = "bloch", "a Bloch wave vector"
+        else:
+            feature, what = "periodic", "a periodic model"
+        if quantity:
+            raise MeshRefinementUnsupportedError(
+                feature,
+                f"Mesh refinement has no path for {what} under a quantity "
+                "estimate: its dual is the solve at the opposite wave vector, "
+                "which has no verified identity here. Refine with "
+                "gfem.FieldEstimator().",
+            )
         raise MeshRefinementUnsupportedError(
-            "floquet port",
-            "Mesh refinement has no path for a Floquet port: refining one side "
-            "of a periodic pair would break its node pairing. Refine the mesh in "
-            "your mesher.",
-        )
-    if getattr(problem, "wave_vector", None) is not None:
-        raise MeshRefinementUnsupportedError(
-            "bloch",
-            "Mesh refinement has no path for a Bloch wave vector: refining one "
-            "side of a periodic pair would break its node pairing. Refine the "
+            feature,
+            f"Mesh refinement has no path for {what} under a "
+            f"gfem.{type(problem).__name__} problem: it refines the port-driven "
+            "fields of a gfem.Driven problem on a periodic cell. Refine the "
             "mesh in your mesher.",
         )
-    if model._periodic:  # noqa: SLF001
+    if model._periodic and model.mesh.curved:  # noqa: SLF001
         raise MeshRefinementUnsupportedError(
-            "periodic",
-            "Mesh refinement has no path for a periodic model: refining one "
-            "side of a periodic pair would break its node pairing. Refine the "
-            "mesh in your mesher.",
+            "curved periodic mesh",
+            "Mesh refinement has no path for a curved periodic mesh: a mid-edge "
+            "node of one surface of a pair has no twin to follow. Refine a "
+            "straight-sided periodic mesh; a curved one is error_estimate only.",
         )
+    _check_periodic_cell("gfem.FieldEstimator", problem.sources, model)
 
 
 def _only_field(estimators: Sequence[Estimator]) -> bool:
@@ -461,6 +487,19 @@ def _refuse_dipole_quantity(
     )
 
 
+def _source_feature(source: Any) -> str:
+    """The name a refusal gives a source's kind."""
+    if isinstance(source, INCIDENT):
+        return "incident field"
+    if isinstance(source, POLARIZATION):
+        return "polarization source"
+    if isinstance(source, LineCurrent):
+        return "line current"
+    if isinstance(source, SurfaceCurrent):
+        return "surface current"
+    return "point dipole"
+
+
 def _refuse_source(subject: str, source: Any) -> MeshRefinementUnsupportedError:
     """The refusal of an estimator or refinement on a problem with a source.
 
@@ -468,16 +507,7 @@ def _refuse_source(subject: str, source: Any) -> MeshRefinementUnsupportedError:
     volume or a point source would make them mark the scatterer, the polarized
     region or the dipole's position, where the field is right.
     """
-    if isinstance(source, INCIDENT):
-        feature = "incident field"
-    elif isinstance(source, POLARIZATION):
-        feature = "polarization source"
-    elif isinstance(source, LineCurrent):
-        feature = "line current"
-    elif isinstance(source, SurfaceCurrent):
-        feature = "surface current"
-    else:
-        feature = "point dipole"
+    feature = _source_feature(source)
     return MeshRefinementUnsupportedError(
         feature,
         f"{subject} has no path for the {feature} {source.name!r}: its error "
@@ -918,7 +948,86 @@ def _touching(model: Model, surface: str) -> np.ndarray:
     return nodes[np.asarray(mesh.tetrahedra)].any(axis=1)
 
 
+def _is_periodic(model: Model) -> bool:
+    """Whether the model has periodic pairs or Floquet ports."""
+    return bool(model._periodic) or bool(floquet_ports_in(model.ports))  # noqa: SLF001
+
+
+def _check_periodic(result: Any, estimator: Estimator, model: Model) -> None:
+    """Raise for what the estimate of a periodic cell has no path for.
+
+    A periodic cell's field estimate recovers in phased periodic spaces
+    (`FluxRecovery`) and covers the port-driven fields of a driven result,
+    plain periodic or Bloch. Refused, each by name: a quantity estimate
+    (its dual at a Bloch wave vector is the solve at the opposite one, which
+    has no verified identity), an eigenmode or electrostatic result, a source
+    (its load is not a port's, and a dipole's ball would ignore the seams), a
+    perfectly matched layer, and an interior PEC sheet (the recovery would be
+    cut along it, which a phased space does not support).
+    """
+    name = f"gfem.{type(estimator).__name__}"
+    if isinstance(result, (EigenmodeResult, ElectrostaticResult)):
+        kind = (
+            "an eigenmode"
+            if isinstance(result, EigenmodeResult)
+            else "an electrostatic"
+        )
+        raise MeshRefinementUnsupportedError(
+            "periodic",
+            f"{name} has no path for {kind} result on a periodic model: it "
+            "estimates port-driven fields of a driven result on a periodic "
+            "cell only.",
+        )
+    if not isinstance(result, DrivenResult):
+        return
+    if isinstance(estimator, QuantityEstimator):
+        if floquet_ports_in(model.ports):
+            feature, what = "floquet port", "a Floquet port"
+        elif any(f._wave_vector is not None for f in _fields(result)):  # noqa: SLF001
+            feature, what = "bloch", "a Bloch wave vector"
+        else:
+            feature, what = "periodic", "a periodic model"
+        raise MeshRefinementUnsupportedError(
+            feature,
+            f"{name} has no path for {what}: its dual is the solve at the "
+            "opposite wave vector, which has no verified identity here. "
+            "Estimate the field with gfem.FieldEstimator().",
+        )
+    _check_periodic_cell(name, result.sources.values(), model)
+
+
+def _check_periodic_cell(name: str, sources: Iterable[Any], model: Model) -> None:
+    """Raise for a source, a layer or a PEC sheet on a periodic cell."""
+    for source in sources:
+        feature = _source_feature(source)
+        raise MeshRefinementUnsupportedError(
+            feature,
+            f"{name} has no path for the {feature} {source.name!r} on a "
+            "periodic model: on a periodic cell it estimates port-driven "
+            "fields. Excite the cell through its ports.",
+        )
+    if model.pml is not None:
+        raise MeshRefinementUnsupportedError(
+            "perfectly matched layer",
+            f"{name} has no path for a perfectly matched layer on a periodic "
+            "model: use gfem.FloquetPort faces instead of a layer on a "
+            "periodic cell.",
+        )
+    from gfem._engine.domain import pec_surfaces
+
+    sheets = [s for s in pec_surfaces(model) if model._domain.interior(s)]  # noqa: SLF001
+    if sheets:
+        raise MeshRefinementUnsupportedError(
+            "PEC sheet",
+            f"{name} has no path for the interior PEC sheet {sheets[0]!r} on a "
+            "periodic model: its recovery is cut along the sheet, which a "
+            "phased space does not yet support.",
+        )
+
+
 def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
+    if _is_periodic(model):
+        _check_periodic(result, estimator, model)
     if isinstance(result, DrivenResult):
         _check_sources(
             f"gfem.{type(estimator).__name__}",
@@ -943,18 +1052,6 @@ def _check_estimable(result: Any, estimator: Estimator, model: Model) -> None:
             None,
             field=isinstance(estimator, FieldEstimator),
             driven=isinstance(result, DrivenResult),
-        )
-    if floquet_ports_in(model.ports):
-        raise MeshRefinementUnsupportedError(
-            "floquet port",
-            f"gfem.{type(estimator).__name__} has no path for a Floquet port: its "
-            "flux recovery does not pair the periodic surfaces.",
-        )
-    if model._periodic:  # noqa: SLF001
-        raise MeshRefinementUnsupportedError(
-            "periodic",
-            f"gfem.{type(estimator).__name__} has no path for a periodic model: "
-            "its flux recovery does not pair the periodic surfaces.",
         )
     if isinstance(result, DrivenResult):
         _check_kept(result, estimator)

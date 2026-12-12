@@ -13,7 +13,7 @@ import numpy as np
 
 from gfem import _floquet, _progress
 from gfem._checks import check_fixed, is_traced
-from gfem._diffraction.outputs import refuse_kept_model
+from gfem._diffraction.outputs import refuse_2d_cell, refuse_kept_model
 from gfem._pytree import register_fields
 from gfem._text import hertz_band
 from gfem.errors import NonDifferentiableError, UnrequestedOrderWarning
@@ -290,6 +290,12 @@ def angle_sweep(
     from gfem.problems import Driven
 
     who = "angle_sweep"
+    refuse_2d_cell(
+        model,
+        who,
+        "a 2D cell takes an in-plane wave vector along its pair, and the sweep "
+        "reads both polarizations at every polar and azimuthal angle",
+    )
     refuse_kept_model(
         model,
         who,

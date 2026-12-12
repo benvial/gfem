@@ -51,6 +51,7 @@ from gfem._boundaries import Absorbing, FloquetPort, Periodic, surfaces_of
 from gfem._checks import host_values, host_zero, is_traced
 from gfem._domain import physics_of
 from gfem._floquet_exterior import (
+    ETA0,
     ExteriorScalars,
     dtn_lambda,
     exterior_scalars,
@@ -65,7 +66,7 @@ from gfem._materials import (
     field_principal_values,
     principal_tensor,
 )
-from gfem._periodic import Pairing, side_edges
+from gfem._periodic import Pairing, _xyz, side_edges
 from gfem._text import hertz, hertz_band
 from gfem._transfer_matrix import layer_constants
 from gfem.errors import (
@@ -463,15 +464,20 @@ class Truncation:
     weight: float = 1.0
 
 
-def _orders_within(a: np.ndarray, kt: np.ndarray, radius: float) -> list[Order]:
+def _orders_within(
+    a: np.ndarray, kt: np.ndarray, radius: float, line: bool = False
+) -> list[Order]:
     """The orders whose |κ| may be below ``radius``, rad/m: a box around the disc.
 
     ``a`` holds the pairs' translations as rows, ``kt`` the Bloch wave vector.
+    A ``line`` face (one pair) has the orders :math:`(m, 0)` only.
     """
     centre = a @ kt / (2 * np.pi)
     reach = radius * np.linalg.norm(a, axis=1) / (2 * np.pi)
     ms = range(math.floor(-reach[0] - centre[0]), math.ceil(reach[0] - centre[0]) + 1)
     ns = range(math.floor(-reach[1] - centre[1]), math.ceil(reach[1] - centre[1]) + 1)
+    if line:
+        ns = range(1)
     return [(m, n) for m in ms for n in ns]
 
 
@@ -520,7 +526,7 @@ def modelled_orders(
             radius2 = reach * (float(np.real(kf**2)) + alpha_max**2)
             if radius2 < 0:
                 continue
-            grid = _orders_within(a, ktf, math.sqrt(radius2))
+            grid = _orders_within(a, ktf, math.sqrt(radius2), face.line)
             rows = _rows(
                 grid,
                 f[i : i + 1],
@@ -542,10 +548,10 @@ def modelled_orders(
             for m in range(-cap[0], cap[0] + 1)
             for n in range(-cap[1], cap[1] + 1)
         }
-        cut = set(_ring(cap))
+        cut = set(_ring(cap, face.line))
     alpha_cap = math.nan
     if cut:
-        ring = _ring(cap)
+        ring = _ring(cap, face.line)
         rows = _rows(ring, f, k, kt, a1=a[0], a2=a[1], ratio=ratio)
         alpha_cap = float(rows.gamma.real.min())
     return Truncation(sort_orders(kept), cap, sort_orders(cut), alpha_cap)
@@ -599,10 +605,10 @@ def _modelled_through_stack(
     candidates: set[Order] = {
         (m, n) for m in range(-cap[0], cap[0] + 1) for n in range(-cap[1], cap[1] + 1)
     }
-    ring = _ring(cap)
+    ring = _ring(cap, face.line)
     candidates |= set(ring)
     for r, ktf in zip(radii, kt, strict=True):
-        candidates |= set(_orders_within(a, ktf, float(r)))
+        candidates |= set(_orders_within(a, ktf, float(r), face.line))
     orders = sort_orders(candidates)
     rows = _rows(orders, f, k_face, kt, a1=a[0], a2=a[1])
     frame = face.frame
@@ -665,15 +671,20 @@ def propagating_orders(
         )
         ratio = face.ratios(fk)
         reach = 1.0 if ratio is None else float(np.max(np.abs(1 / ratio)))
-        grid = _orders_within(a, kt, radius * math.sqrt(reach))
+        grid = _orders_within(a, kt, radius * math.sqrt(reach), face.line)
         rows = face.rows(grid, fk, kt)
         found |= {o for o, p in zip(grid, rows.propagating[0], strict=True) if p.any()}
     return sort_orders(found)
 
 
-def _ring(cap: tuple[int, int]) -> list[Order]:
-    """The orders just past the cap: |m| = M1 + 1 or |n| = M2 + 1."""
+def _ring(cap: tuple[int, int], line: bool = False) -> list[Order]:
+    r"""The orders just past the cap.
+
+    Those with $|m| = M_1 + 1$ or $|n| = M_2 + 1$; only $m$ on a line.
+    """
     m1, m2 = cap[0] + 1, cap[1] + 1
+    if line:
+        return [(-m1, 0), (m1, 0)]
     return [
         (m, n)
         for m in range(-m1, m1 + 1)
@@ -810,7 +821,7 @@ class FloquetFace:
         origin: A point of the face plane (its nodes' mean), m.
         a1: The first in-plane pair's translation, m.
         a2: The second in-plane pair's translation, m.
-        pairs: The two pairs, in ``boundaries`` order.
+        pairs: The two pairs, in ``boundaries`` order (the one pair of a line).
         area: The face area, m².
         h_face: The longest edge of the face's triangles, m.
         distance: d, m: the smallest normal distance from the face to a
@@ -829,6 +840,10 @@ class FloquetFace:
         mu_n: The permeability along the normal, as ``eps_n``.
         tan_delta_n: The loss tangent along the normal, as ``eps_n``.
         conductivity_n: The conductivity along the normal, S/m, as ``eps_n``.
+        line: Whether this is the line face of a 2D cell: one periodic pair, the
+            orders :math:`(m, 0)` only, ``a2`` the unit vector along the
+            invariant axis, and ``area`` the period length (m), a power per
+            unit length of that axis.
     """
 
     surface: str
@@ -839,7 +854,7 @@ class FloquetFace:
     origin: np.ndarray
     a1: np.ndarray
     a2: np.ndarray
-    pairs: tuple[Pairing, Pairing]
+    pairs: tuple[Pairing, ...]
     area: float
     h_face: float
     distance: float
@@ -851,6 +866,7 @@ class FloquetFace:
     mu_n: Any = None
     tan_delta_n: Any = None
     conductivity_n: Any = None
+    line: bool = False
 
     @property
     def anisotropic(self) -> bool:
@@ -1126,7 +1142,9 @@ class FloquetFace:
     def cap(self, order: int) -> tuple[int, int]:
         """The order cap at element order ``order``."""
         b1, b2 = self.reciprocal
-        return order_cap(b1, b2, self.h_face, order)
+        cap = order_cap(b1, b2, self.h_face, order)
+        # the invariant axis carries no order but n = 0
+        return (cap[0], 0) if self.line else cap
 
     def rows(
         self, orders: Sequence[Order], frequency: Any, wave_vector: Any
@@ -1242,6 +1260,8 @@ def floquet_face(
             f"that meet {surface!r} with gfem.Periodic, or end a closed model with "
             "gfem.WavePort or gfem.Absorbing."
         )
+    if model.mesh.dim == 2:
+        return _line_face(model, surface, lead, pairs, sources)
     tris, tets, origin, normal = _plane(model, surface, lead)
     for p in pairs:
         a = np.asarray(p.translation)
@@ -1293,6 +1313,165 @@ def floquet_face(
             _source_distance(sources, origin, normal),
         ),
         stack=stack,
+    )
+
+
+def _straight(
+    x: np.ndarray, used: np.ndarray, lead: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """The centroid and the unit normal (in the xy plane) of the line through ``used``.
+
+    Raises:
+        PortGeometryError: A node is off the best-fit line by more than
+            `PLANE_RTOL` of the line's length.
+    """
+    origin = x[used].mean(axis=0)
+    *_, vt = np.linalg.svd(x[used][:, :2] - origin[:2], full_matrices=False)
+    normal = np.array([vt[1][0], vt[1][1], 0.0])
+    size = float(np.ptp(x[used][:, :2], axis=0).max())
+    off = float(np.abs((x[used] - origin) @ normal).max())
+    if off > PLANE_RTOL * size:
+        raise PortGeometryError(
+            f"{lead}: the line is not straight (its nodes are up to {off:.3g} m "
+            "off their best-fit line). A Floquet surface is one straight line "
+            "across the cell."
+        )
+    return origin, normal
+
+
+def _line_face(
+    model: Model,
+    surface: str,
+    lead: str,
+    pairs: list[Pairing],
+    sources: Sequence[Any],
+) -> FloquetFace:
+    r"""`floquet_face` of a 2D mesh: a straight exterior line across the cell.
+
+    The face is the line a thin slab would have: its lattice is the one pair's
+    translation :math:`a_1` and a unit vector :math:`a_2` along :math:`z`, so
+    the TE reference is :math:`\hat z` and the only orders are :math:`(m, 0)`.
+    Its ``area`` is the period (a power per unit length of :math:`z`).
+    """
+    mesh = model.mesh
+    x = _xyz(mesh.imported_nodes)
+    sel = mesh.elements(surface)
+    segments = mesh.surface_elements[sel]
+    origin, normal = _straight(x, np.unique(segments), lead)
+    neighbours = mesh._topology.surface_neighbours[sel]  # noqa: SLF001
+    active = model._domain.active  # noqa: SLF001
+    side_ok = (neighbours >= 0) & active[np.maximum(neighbours, 0)]
+    if (side_ok.sum(axis=1) != 1).any():
+        raise PortGeometryError(
+            f"{lead}: the solve domain lies on both sides of {surface!r} (or on "
+            "neither); a Floquet surface has the domain on one side only."
+        )
+    areas = np.where(side_ok[:, 0], neighbours[:, 0], neighbours[:, 1])
+    centroid = x[mesh.volume_elements[areas]].mean(axis=1)
+    inward = np.sign((centroid - x[segments].mean(axis=1)) @ normal)
+    normal = normal * inward[0]
+    pair = _rim_pair(model, surface, lead, segments, pairs)
+    a1 = np.asarray(pair.translation, float)
+    if abs(float(a1 @ normal)) > IN_PLANE_SINE * float(np.linalg.norm(a1)):
+        raise ValueError(
+            f"{lead}: {pair.label} translates along the normal of {surface!r}, so "
+            f"{surface!r} is not an open face of the cell. Remove that pair: a "
+            "Floquet port needs the cell open along its normal."
+        )
+    region, material = _medium(model, surface, lead, areas, normal, line=True)
+    split = transverse_split(material, normal)
+    if split is not None:
+        raise NotImplementedError(
+            f"{lead}: the medium of region {region!r} behind it is "
+            "transverse-isotropic, which a 2D mesh does not take (a scalar field "
+            "has one value per property)."
+        )
+    background = model.background
+    if background is not None and (
+        len(background.interfaces) > 0 or background.ground is not None
+    ):
+        raise NotImplementedError(
+            f"{lead}: the model's background has planes, and a layered exterior "
+            "beyond a Floquet line is not available on a 2D mesh. Give the "
+            "background one layer."
+        )
+    lengths = np.linalg.norm(x[segments[:, 0]] - x[segments[:, 1]], axis=1)
+    return FloquetFace(
+        surface=surface,
+        region=region,
+        eps_r=_medium_value(material, "eps_r"),
+        mu_r=_medium_value(material, "mu_r"),
+        tan_delta=_medium_value(material, "tan_delta", 0.0),
+        conductivity=_medium_value(material, "conductivity", 0.0),
+        law=material.eps_r if isinstance(material.eps_r, PermittivityLaw) else None,
+        normal=normal,
+        origin=origin,
+        a1=a1,
+        a2=np.array([0.0, 0.0, 1.0]),
+        pairs=(pair,),
+        area=float(np.linalg.norm(a1)),
+        h_face=float(lengths.max()),
+        distance=min(
+            _distance(model, region, origin, normal, surface),
+            _source_distance(sources, origin, normal),
+        ),
+        stack=None,
+        line=True,
+    )
+
+
+def _rim_pair(
+    model: Model, surface: str, lead: str, segments: np.ndarray, pairs: list[Pairing]
+) -> Pairing:
+    """The pair whose two lines the face's end points lie on, one on each.
+
+    Raises:
+        PortGeometryError: The face is not one line with two end points, an end
+            point lies on no pair's line, or the end points are not twins (the
+            face is not one period of the cell).
+    """
+    nodes, counts = np.unique(segments, return_counts=True)
+    rim = nodes[counts == 1]
+    if len(rim) != 2 or (counts > 2).any():
+        raise PortGeometryError(
+            f"{lead}: {surface!r} is not one connected line with two end points. "
+            "A Floquet surface is one line across the cell, with no other "
+            "boundary or structure on it."
+        )
+    x = _xyz(model.mesh.imported_nodes)
+    same = None
+    for p in pairs:
+        first, second = (set(map(int, n)) for n in (p.first_nodes, p.second_nodes))
+        ends = [int(r) for r in rim]
+        if not all(r in first or r in second for r in ends):
+            continue
+        a = [r for r in ends if r in first]
+        b = [r for r in ends if r in second]
+        if len(a) != 1 or len(b) != 1:
+            same = p
+            break
+        twin = int(np.asarray(p.second_nodes)[list(p.first_nodes).index(a[0])])
+        if twin != b[0]:
+            raise PortGeometryError(
+                f"{lead}: its end points lie on {p.first!r} and {p.second!r} but "
+                f"are not twins, so {surface!r} is not one period of the cell. "
+                f"Mesh {surface!r} across the whole cell."
+            )
+        return p
+    if same is not None:
+        raise PortGeometryError(
+            f"{lead}: both end points of {surface!r} lie on one line of the "
+            f"gfem.Periodic pair ({same.first!r}, {same.second!r}), so it does "
+            "not cross the cell. A Floquet surface runs from one line of the "
+            f"pair to the other: mesh {surface!r} across the whole cell."
+        )
+    lone = rim[0]
+    raise PortGeometryError(
+        f"{lead}: its end points lie on no periodic pair's pair of lines (one at "
+        f"{_vec(x[lone])} m). A Floquet surface spans the whole cell, its two "
+        "end points on the two lines of the gfem.Periodic pair: make "
+        f"{surface!r} one straight line across the cell, with no other boundary "
+        "or structure on it."
     )
 
 
@@ -1480,9 +1659,14 @@ def check_planar(model: Model) -> None:
     nodes = np.asarray(mesh.nodes)
     if not np.any(nodes != mesh.imported_nodes):
         return
+    nodes = _xyz(nodes)
     for surface, ports in floquet_surfaces(model.ports).items():
-        used = np.unique(mesh.triangles[mesh.triangle_tags == mesh.region(surface).tag])
-        _flat(nodes, used, surface_lead(surface, ports))
+        used = np.unique(mesh.surface_elements[mesh.elements(surface)])
+        lead = surface_lead(surface, ports)
+        if mesh.dim == 2:
+            _straight(nodes, used, lead)
+        else:
+            _flat(nodes, used, lead)
 
 
 def _plane(
@@ -1562,7 +1746,9 @@ def _rim_pairs(
             f"and on {listed}. In this version of gfem a Floquet port needs a cell "
             "periodic along both directions of its face: pair the two walls with "
             "gfem.Periodic as well; one element across them is enough. A 1D "
-            "grating is modelled this way: read its section with "
+            "grating is a native 2D cell: read its section (triangles and "
+            "lines) with gfem.Mesh.from_gmsh and pair its two lines with "
+            "gfem.Periodic; for conical incidence read the section with "
             "gfem.Mesh.from_gmsh_cross_section and pair 'front' with 'back'."
         )
     if lone or len(met) != 2:
@@ -1603,7 +1789,13 @@ def _check_twins(
 
 
 def _medium(
-    model: Model, surface: str, lead: str, tets: np.ndarray, normal: np.ndarray
+    model: Model,
+    surface: str,
+    lead: str,
+    tets: np.ndarray,
+    normal: np.ndarray,
+    *,
+    line: bool = False,
 ) -> tuple[str, Material | MaterialField]:
     """The one region behind the face and its material.
 
@@ -1616,7 +1808,8 @@ def _medium(
 
     mesh = model.mesh
     volumes = mesh._region_names()  # noqa: SLF001
-    regions = list(dict.fromkeys(volumes[int(t)] for t in mesh.tetrahedron_tags[tets]))
+    tags = mesh._topology.volume_tags[tets]  # noqa: SLF001
+    regions = list(dict.fromkeys(volumes[int(t)] for t in tags))
     if len(regions) > 1:
         raise NotImplementedError(
             f"{lead}: the elements behind {surface!r} belong to regions "
@@ -1645,7 +1838,7 @@ def _medium(
             "one value of eps_r and mu_r."
         )
     if what:
-        raise NotImplementedError(_unfit(lead, region, what))
+        raise NotImplementedError(_unfit(lead, region, what, line=line))
     return region, material
 
 
@@ -2054,8 +2247,18 @@ def check_isotropic(face: FloquetFace, who: str, needs: str, remedy: str) -> Non
         )
 
 
-def _unfit(lead: str, region: str, what: str) -> str:
+def _unfit(lead: str, region: str, what: str, *, line: bool = False) -> str:
     """The message of a medium that a Floquet port cannot sit behind."""
+    if line:
+        return (
+            f"{lead}: region {region!r} behind it has {what}. A Floquet port on a "
+            "2D cell needs a passive isotropic material behind its line, lossless "
+            "or absorbing, constant or dispersive (its wave number squared positive "
+            "or with a negative imaginary part); an anisotropic half-space is not "
+            "available on a 2D mesh. Put a layer of such a material between the "
+            "line and that medium, or read the section as a slab with "
+            "gfem.Mesh.from_gmsh_cross_section."
+        )
     return (
         f"{lead}: region {region!r} behind it has {what}. In this version of gfem "
         "a Floquet port needs a passive material behind its face, isotropic or "
@@ -2157,11 +2360,12 @@ def _distance(
     declares its pairs (`floquet_ports`) leaves it as an unnamed face.
     """
     mesh = model.mesh
-    x = mesh.imported_nodes
+    x = _xyz(mesh.imported_nodes)
     active = model._domain.active  # noqa: SLF001
+    topology = mesh._topology  # noqa: SLF001
     tag = mesh.region(region).tag
-    other = active & (mesh.tetrahedron_tags != tag)
-    nodes = [mesh.tetrahedra[other].ravel()]
+    other = active & (topology.volume_tags != tag)
+    nodes = [mesh.volume_elements[other].ravel()]
     skip = {s for b in model.boundaries if isinstance(b, Periodic) for s in b.surfaces}
     skip |= {p.surface for p in floquet_ports_in(model.ports)} | {surface}
     named = [
@@ -2174,7 +2378,7 @@ def _distance(
     for s in dict.fromkeys([*named, *model.default_pmc]):
         if s in skip:
             continue
-        nodes.append(mesh.triangles[mesh.triangle_tags == mesh.region(s).tag].ravel())
+        nodes.append(mesh.surface_elements[mesh.elements(s)].ravel())
     scatter = np.unique(np.concatenate(nodes))
     if not scatter.size:
         return math.inf
@@ -2240,6 +2444,10 @@ class SurfaceOrders:
         kept: ``(n_o, 2)`` the (order, polarization) entries of the ports that
             keep their order as a pseudo-wave (`FloquetPort.allow_evanescent`),
             or ``None`` without one. Static: `exterior_scalars` reads it.
+        column: The one polarization column (index into `POLARIZATIONS`) a 2D
+            cell's line face carries: ``0`` (TE) for :math:`E_z` and ``1`` (TM)
+            for :math:`H_z`; the other column is not modelled. ``None`` on a
+            3D face, which carries both.
     """
 
     face: FloquetFace
@@ -2254,6 +2462,7 @@ class SurfaceOrders:
     exterior_inputs: tuple[Any, ...]
     layers: tuple[Any, ...] | None = None
     kept: np.ndarray | None = None
+    column: int | None = None
 
     @property
     def lossy(self) -> bool:
@@ -2288,8 +2497,10 @@ def order_table(
     wave_vector: Any,
     options: SolverOptions,
     sources: Sequence[Any] = (),
+    *,
+    polarization: str | None = None,
 ) -> dict[str, SurfaceOrders]:
-    """The order table of every Floquet surface of ``model``, by surface.
+    r"""The order table of every Floquet surface of ``model``, by surface.
 
     A pure function of its arguments: the parent and every frequency
     worker compute the same rows.
@@ -2300,6 +2511,14 @@ def order_table(
         wave_vector: ``None``, one 3-vector or one per frequency, rad/m.
         options: Read for ``order`` and ``floquet_order_tolerance``.
         sources: The problem's sources (`floquet_face`).
+        polarization: The field of a 2D cell, ``"Ez"`` or ``"Hz"``; unread on a
+            3D model. :math:`H_z` is the dual of :math:`E_z`: its column (TM)
+            holds the scalars of the TE column of the medium with
+            :math:`\varepsilon` and :math:`\mu` swapped, so that
+            :math:`\lambda=\gamma/\varepsilon` and the Robin weight is
+            :math:`\sqrt{\mu_r/\varepsilon_r}`. The power waves are those of the
+            :math:`H_z` amplitude, and ``impedance`` is the physical TM wave
+            impedance, :math:`\eta_0^2/Z` of the dual.
     """
     f = np.atleast_1d(np.asarray(frequency, float))
     out: dict[str, SurfaceOrders] = {}
@@ -2324,20 +2543,37 @@ def order_table(
         kappa = np.hypot(rows.wave_vector @ frame[0], rows.wave_vector @ frame[1])
         eps, mu = face.values(f)
         eps_n, mu_n = face.normal_values(f)
+        dual = face.line and polarization == "Hz"
+        if dual:
+            eps, mu, eps_n, mu_n = mu, eps, mu_n, eps_n
         inputs = (kappa, 2 * np.pi * f / C0, eps, eps_n, mu, mu_n, face.area)
         layers = None
         if face.stack is not None:
             face.stack.require_lengths()
             layers = (face.stack.values(f), np.asarray(face.stack.thickness))
         kept_mask = kept_order_mask(orders, ports)
+        # the dual's TE column is the TM column of the table
+        kept_read = kept_mask[:, ::-1] if dual and kept_mask is not None else kept_mask
         exterior = exterior_scalars(
             np,
             *inputs[:-1],
             area=face.area,
             layers=None if layers is None else layers[0],
             thickness=None if layers is None else layers[1],
-            kept=kept_mask,
+            kept=kept_read,
         )
+        impedance = exterior.z_ref
+        column = None
+        if face.line:
+            # one polarization column: the dual's TE column is the TM column
+            column = 1 if dual else 0
+            if dual:
+                exterior = type(exterior)(
+                    *(np.flip(v, axis=-1) if np.ndim(v) == 3 else v for v in exterior)
+                )
+                # the masked column has no impedance: its reciprocal is not read
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    impedance = ETA0**2 / exterior.z_ref
         modelled = set(truncation.orders)
         out[surface] = SurfaceOrders(
             face=face,
@@ -2347,11 +2583,12 @@ def order_table(
             modelled=np.array([o in modelled for o in orders]),
             lam=exterior.lam_in,
             infinite=exterior.infinite,
-            impedance=exterior.z_ref,
+            impedance=impedance,
             exterior=exterior,
             exterior_inputs=inputs,
             layers=layers,
             kept=kept_mask,
+            column=column,
         )
     return out
 
@@ -2532,7 +2769,8 @@ def log_modelled_orders(table: dict[str, SurfaceOrders], tolerance: float) -> No
     r"""One INFO record per Floquet surface: how many orders it models, at what cost.
 
     Each (order, polarization) is one rank-one correction and one solve column
-    per frequency, so :math:`2n` columns for the ``n`` orders of the table. The
+    per frequency, so :math:`2n` columns for the ``n`` orders of the table
+    (:math:`n` on a 2D cell's line, which has one polarization). The
     record gives the face's distance :math:`d` from the nearest structure and
     ``tolerance``, the two inputs of the truncation rule
     :math:`e^{-2|\gamma|d} > \mathrm{tol}`. Silent unless ``gfem.solver`` is
@@ -2548,7 +2786,7 @@ def log_modelled_orders(table: dict[str, SurfaceOrders], tolerance: float) -> No
             "nearest structure at floquet_order_tolerance=%g",
             surface,
             n,
-            2 * n,
+            n if surface_orders.column is not None else 2 * n,
             surface_orders.face.distance,
             tolerance,
         )
@@ -2584,7 +2822,10 @@ def warn_unrequested(table: dict[str, SurfaceOrders]) -> None:
         for k, o in enumerate(surface_orders.orders):
             if not propagating[:, k].any():
                 continue
-            pols = tuple(q for q in ("TE", "TM") if (o, q) not in declared)
+            # a 2D cell's line carries the one polarization of its field
+            column = surface_orders.column
+            mine = POLARIZATIONS if column is None else (POLARIZATIONS[column],)
+            pols = tuple(q for q in mine if (o, q) not in declared)
             if pols:
                 missing.append((o, pols))
         if not missing:

@@ -34,11 +34,16 @@ if TYPE_CHECKING:
     from gfem.options import SolverOptions
 
 SLAB = "read the section as a slab with gfem.Mesh.from_gmsh_cross_section"
-_GRATING = (
-    "A 1D grating is modelled as a slab: pair its two walls with gfem.Periodic "
-    "and its end faces with gfem.Periodic(('front', 'back')), give a conical "
-    "incidence as the wave vector's z component, and "
-    f"{SLAB}. A native 2D periodic cell is not in this version of gfem."
+_PAIRS = (
+    "A 2D cell takes one gfem.Periodic pair of lines (a 1D grating, periodic "
+    "along the pair), with an in-plane wave vector along it. A 2D photonic "
+    f"crystal, with two pairs, runs as a slab one element thick: {SLAB}."
+)
+_CONICAL = (
+    "A 2D cell takes a wave vector in its plane, along the periodic pair. "
+    "Conical incidence (a nonzero z component of the wave vector) runs on the "
+    f"slab: pair the grating's two walls and its end faces with gfem.Periodic, "
+    f"give the z component, and {SLAB}."
 )
 _THERMAL = f"Thermal problems on a cross-section run on the slab: {SLAB}."
 _SHEET = (
@@ -71,12 +76,6 @@ _ITEMS: tuple[tuple[Callable[[Any], bool], Callable[[Any], str], str], ...] = (
         lambda i: isinstance(i, LumpedPort),
         _named,
         f"Feed the line with a WavePort on a straight exterior line, or {SLAB}.",
-    ),
-    (lambda i: isinstance(i, FloquetPort), _named, _GRATING),
-    (
-        lambda i: isinstance(i, Periodic),
-        lambda i: f"Periodic({i.surfaces!r})",
-        _GRATING,
     ),
     (
         lambda i: isinstance(i, (Conductor, Impedance)) and i.fill is not None,
@@ -144,6 +143,10 @@ def refuse_model(
     """
     if mesh.dim != 2:
         return
+    pairs = [i for i in items if isinstance(i, Periodic)]
+    if len(pairs) > 1:
+        named = ", ".join(repr(i.surfaces) for i in pairs)
+        raise _refusal(f"{len(pairs)} periodic pairs ({named})", _PAIRS)
     for item in items:
         for refused, what, remedy in _ITEMS:
             if refused(item):
@@ -209,14 +212,21 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
         )
     if options.device != "cpu":
         raise _refusal(f"device={options.device!r}", 'Solve on device="cpu".')
-    if getattr(problem, "wave_vector", None) is not None:
-        raise _refusal(
-            "A wave vector (wave_vector=)",
-            _BANDS
-            if eigenmode
-            else "A 2D model is solved at normal incidence: leave wave_vector out. "
-            f"For oblique or conical incidence, {SLAB}.",
-        )
+    wave_vector = getattr(problem, "wave_vector", None)
+    if wave_vector is not None:
+        paired = bool(model.periodic_translations)
+        if eigenmode or not paired:
+            raise _refusal(
+                "A wave vector (wave_vector=)",
+                _BANDS
+                if eigenmode
+                else "A 2D model without a gfem.Periodic pair is solved at normal "
+                "incidence: leave wave_vector out. "
+                f"For oblique or conical incidence, {SLAB}.",
+            )
+        # a traced vector's values are read by the rule once they are concrete
+        if not is_traced(wave_vector) and float(np.asarray(wave_vector)[2]) != 0.0:
+            raise _refusal("A wave vector with a z component", _CONICAL)
     if _moved(model.mesh) and not getattr(problem, "_moves_nodes_2d", False):
         raise _refusal(
             "A mesh whose nodes moved from the imported ones",
@@ -235,6 +245,15 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
     name = type(problem).__name__
     if name in _PROBLEMS:
         raise _refusal(f"A {name} problem", _PROBLEMS[name])
+    floquet = [p for p in model.ports if isinstance(p, FloquetPort)]
+    if floquet and name != "Driven":
+        raise _refusal(
+            f"A {name} problem with {_named(floquet[0])}",
+            "A Floquet line port is read by gfem.Driven: solve the driven "
+            f"problem, or {SLAB}.",
+        )
+    if eigenmode and model.periodic_translations:
+        raise _refusal("An eigenmode solve of a cell with a gfem.Periodic pair", _BANDS)
 
 
 _HARMONICS = (

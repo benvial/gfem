@@ -59,7 +59,7 @@ from gfem._floquet import (
     loss_products,
     zero_loss_refusal,
 )
-from gfem._floquet_exterior import ExteriorTangent, exterior_jvp
+from gfem._floquet_exterior import ETA0, ExteriorTangent, exterior_jvp
 from gfem._linalg.base import free_mask
 from gfem.errors import NonDifferentiableError
 
@@ -176,6 +176,49 @@ def _unit_tangents(primals: Sequence[Any], moved: int, value: Any) -> tuple[Any,
     )
 
 
+def _dual(surface_orders: SurfaceOrders) -> bool:
+    r"""Whether the table is a 2D cell's :math:`H_z` one: the dual of :math:`E_z`.
+
+    Its inputs hold the medium with :math:`\varepsilon` and :math:`\mu`
+    swapped, and its scalars the dual's TE column flipped into the TM one
+    (`gfem._floquet.order_table`).
+    """
+    return surface_orders.column == 1
+
+
+def _undual(surface_orders: SurfaceOrders, tangent: ExteriorTangent) -> ExteriorTangent:
+    r"""``tangent`` of the dual's scalars as the table holds them.
+
+    The columns flip as the table's did, and the impedance is
+    :math:`\eta_0^2/Z` of the dual, so :math:`\partial Z=-\eta_0^2\,\partial Z_d/Z_d^2`
+    with :math:`Z_d` the dual's own (the table's ``exterior.z_ref``).
+    """
+    if not _dual(surface_orders):
+        return tangent
+    flipped = ExteriorTangent(
+        *(np.flip(v, axis=-1) if np.ndim(v) == 3 else v for v in tangent)
+    )
+    exterior = surface_orders.exterior
+    with np.errstate(divide="ignore", invalid="ignore"):
+        # the table's exterior is flipped already: its z_ref is the dual's
+        z_dual = np.asarray(exterior.z_ref)
+        dz = -(ETA0**2) * np.asarray(flipped.z_ref) / z_dual**2
+    # the masked column has no impedance, and no derivative
+    dz = np.where(np.isfinite(dz), dz, 0.0)
+    return flipped._replace(z_ref=dz)
+
+
+def _carried(surface_orders: SurfaceOrders, p: int) -> bool:
+    """Whether polarization column ``p`` is modelled: a line carries one."""
+    return surface_orders.column is None or surface_orders.column == p
+
+
+def _area(surface_orders: SurfaceOrders, scale: float) -> float:
+    """The face's area in file units: a line's is a length, a face's a surface."""
+    face = surface_orders.face
+    return face.area / scale if face.line else face.area / scale**2
+
+
 def _jvp(
     surface_orders: SurfaceOrders,
     tangents: tuple[Any, ...],
@@ -190,13 +233,17 @@ def _jvp(
     (a direction in them is ``layer_tangents`` and ``thickness_tangent``).
     """
     primals = surface_orders.exterior_inputs
+    dual = _dual(surface_orders)
+    kept = surface_orders.kept
+    if dual and kept is not None:
+        kept = kept[:, ::-1]  # the table's own reading of the dual's columns
     if surface_orders.layers is None:
-        return exterior_jvp(primals, tangents, kept=surface_orders.kept)
+        return _undual(surface_orders, exterior_jvp(primals, tangents, kept=kept))
     layers, thickness = surface_orders.layers
     return exterior_jvp(
         primals,
         tangents,
-        kept=surface_orders.kept,
+        kept=kept,
         layers=layers,
         thickness=thickness,
         layer_tangents=layer_tangents,
@@ -345,8 +392,9 @@ def projections_derivative(
         v = projections(built, unpaired, order, surface_orders, row)
     region = boundary_region(built, (surface_orders.face.surface,))
     # the forward's rule: psi oscillates across the face
-    rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * order + 6)
-    ds = ngs.ds(definedon=region, intrules={ngs.ET.TRIG: rule})
+    kind = ngs.ET.SEGM if built.mesh.dim == 2 else ngs.ET.TRIG
+    rule = ngs.IntegrationRule(kind, 2 * order + 6)
+    ds = ngs.ds(definedon=region, intrules={kind: rule})
     test = unpaired.TestFunction()
     free = free_mask(unpaired.FreeDofs(), unpaired.ndof)
     rows = surface_orders.rows
@@ -358,9 +406,21 @@ def projections_derivative(
         along = built.scale * (
             float(u[0]) * ngs.x + float(u[1]) * ngs.y + float(u[2]) * ngs.z
         )
+        dv = np.zeros_like(v)
+        if surface_orders.column is not None:
+            # a line's one column is the scalar sign * psi: the reference
+            # (the constant z of TE) does not move
+            for o, k in enumerate(kappa):
+                phase = ngs.exp(-1j * (k[0] * ngs.x + k[1] * ngs.y + k[2] * ngs.z))
+                sign = float(np.real(references[0][o][2]))
+                form = ngs.LinearForm(unpaired)
+                form += sign * phase * (-1j * along) * test.Trace() * ds
+                form.Assemble()
+                dv[:, 2 * o + surface_orders.column] = form.vec.FV().NumPy() * free
+            out.append(dv)
+            continue
         dte, dtm = _reference_derivatives(surface_orders, row, u)
         derivatives = (dte, dtm)
-        dv = np.zeros_like(v)
         for o, k in enumerate(kappa):
             phase = ngs.exp(-1j * (k[0] * ngs.x + k[1] * ngs.y + k[2] * ngs.z))
             for p in range(len(POLARIZATIONS)):
@@ -443,17 +503,21 @@ def _surface_derivatives(
     for k, (c, off, so, t) in enumerate(
         zip(columns.surfaces, columns.offsets, tables, scalars, strict=True)
     ):
-        area = so.face.area / scale**2
+        area = _area(so, scale)
+        # a line's power is per unit length: the load and the row take one
+        # half power of the file unit less (`floquet_couplings`)
+        line = so.face.line
         extra = 0.0 if shift is None else shift[k]
         for o in np.flatnonzero(so.modelled):
             for p in range(len(POLARIZATIONS)):
-                dC[off + 2 * o + p] = scale * t.lam_in[row, o, p] / area + extra
+                if _carried(so, p):
+                    dC[off + 2 * o + p] = scale * t.lam_in[row, o, p] / area + extra
         for port in c.ports:
             o, p = divmod(port.column, 2)
             if not port.reads[n]:
                 continue  # r = 0, d = 1: the row reads exactly 0
-            de[port.index] = scale**2 * t.load[row, o, p]
-            dr[port.index] = scale * t.row[row, o, p]
+            de[port.index] = scale ** (1.5 if line else 2) * t.load[row, o, p]
+            dr[port.index] = scale ** (0.5 if line else 1) * t.row[row, o, p]
             dg[port.index] = t.gamma_s[row, o, p]
             dz[port.index] = t.z_ref[row, o, p]
             dd[port.index] = t.direct[row, o, p]
@@ -545,6 +609,9 @@ def medium_derivatives(
     primals = surface_orders.exterior_inputs
     d_eps, d_mu = face.value_tangent(prop, surface_orders.rows.frequency, direction)
     # the half-space is isotropic: the tangential and the normal value move together
+    if _dual(surface_orders):
+        # a 2D H_z table holds the medium with eps and mu swapped
+        d_eps, d_mu = d_mu, d_eps
     moved = {2: d_eps, 3: d_eps, 4: d_mu, 5: d_mu}
     tangents = tuple(
         np.asarray(moved[i], complex)
@@ -604,7 +671,7 @@ def medium_derivative(
         if c.surface in terms:
             t = terms[c.surface]
             scalars.append(t.tangent)
-            area = so.face.area / scale**2
+            area = _area(so, scale)
             shift.append(-1j * k0_file * t.dw[row] / area)
         else:
             scalars.append(_zero_tangent(so))

@@ -47,13 +47,14 @@ MODEL_ITEMS = {
         {"ports": (gfem.LumpedPort("p", "ab", "+x"),)},
         r"LumpedPort.*WavePort on a straight exterior line",
     ),
-    "Floquet port": (
-        {"ports": (gfem.FloquetPort("f", "outer", polarization="TE"),)},
-        rf"FloquetPort.*gfem\.Periodic.*{SLAB}",
-    ),
-    "Periodic": (
-        {"boundaries": (gfem.Periodic(("ab", "cb")),)},
-        rf"Periodic.*1D grating.*{SLAB}",
+    "two Periodic pairs": (
+        {
+            "boundaries": (
+                gfem.Periodic(("ab", "cb")),
+                gfem.Periodic(("outer", "ab")),
+            )
+        },
+        rf"2 periodic pairs.*one gfem\.Periodic pair.*photonic crystal.*{SLAB}",
     ),
     "conductor sheet": (
         {"boundaries": (gfem.Conductor("ab", 1e7),)},

@@ -191,13 +191,12 @@ def to_ngsolve(
             topology and communicator; no partition passed the periodic check
             within the budget; or the search left the seed a partition of this
             topology and communicator already took.
-        NotImplementedError: A 2D mesh with periodic pairs or a communicator.
+        NotImplementedError: A 2D mesh with a communicator.
     """
-    if mesh.dim != 3 and (periodic or comm is not None):
-        what = "periodic pairs" if periodic else "a communicator (ranks)"
+    if mesh.dim != 3 and comm is not None:
         raise NotImplementedError(
-            f"A 2D mesh is built on one process without periodic pairs, but this "
-            f"build asked for {what}. Solve it on one process, or read the file "
+            "A 2D mesh is built on one process, but this build asked for a "
+            "communicator (ranks). Solve it on one process, or read the file "
             "as a slab with gfem.Mesh.from_gmsh_cross_section."
         )
     if comm is not None and mesh.curved:
@@ -302,7 +301,7 @@ def _netgen_mesh(
     that order instead of the file's.
     """
     if mesh.dim == 2:
-        return _netgen_mesh_2d(mesh, points)
+        return _netgen_mesh_2d(mesh, points, periodic)
     names = {(r.dim, r.tag): r.name for r in mesh.regions}
     ngmesh = ngm.Mesh(dim=3)  # ty: ignore[unresolved-attribute]
     number = None
@@ -402,14 +401,15 @@ def _reversed_triangles(tris: np.ndarray) -> np.ndarray:
 
 
 def _netgen_mesh_2d(
-    mesh: Mesh, points: np.ndarray
+    mesh: Mesh, points: np.ndarray, periodic: tuple[Pairing, ...] = ()
 ) -> tuple[Any, tuple[tuple[int, int], ...], np.ndarray, np.ndarray]:
     """The netgen mesh of a 2D mesh: areas, then the lines' segments.
 
     A segment's normal is its direction crossed with +z: NGSolve's, and the one
     `gfem.Mesh.adjacency` reads, so it points out of ``domin``. A segment with
     only a front side is reversed so that its normal leaves the mesh, as a 3D
-    face with only a front side is flipped.
+    face with only a front side is flipped. ``periodic`` pairs of lines are
+    replayed as point identifications; netgen derives the paired edges from them.
     """
     topology = mesh._topology  # noqa: SLF001
     names = {(r.dim, r.tag): r.name for r in mesh.regions}
@@ -444,6 +444,8 @@ def _netgen_mesh_2d(
             data=np.ascontiguousarray(segments[segment_group == j]),
             base=0,
         )
+    # before the wrap: identifications added after it are not seen
+    _identify(ngmesh, mesh, periodic, None)
     return ngmesh, tuple((int(t), int(e)) for t, e in domains), cell_order, facet_order
 
 

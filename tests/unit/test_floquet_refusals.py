@@ -105,33 +105,44 @@ def test_a_driven_path_with_no_floquet_path_refuses_before_resolving_the_solver(
 # --- the other paths -------------------------------------------------------------
 
 
-def test_mesh_refinement_refuses_a_floquet_port(f1_model, monkeypatch):
+def test_mesh_refinement_refuses_a_quantity_estimate_on_a_floquet_port(
+    f1_model, monkeypatch
+):
     def solve(*_args, **_kwargs):
         raise AssertionError("refine_mesh solved before refusing")
 
     monkeypatch.setattr("gfem.refinement._solve", solve)
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
-        gfem.refine_mesh(f1_model, gfem.Driven(pc.F1_FREQUENCY), options=P2)
+        gfem.refine_mesh(
+            f1_model,
+            gfem.Driven(pc.F1_FREQUENCY),
+            estimator=gfem.QuantityEstimator(s=("R_TE", "R_TE")),
+            options=P2,
+        )
     assert caught.value.feature == "floquet port"
     assert str(caught.value) == (
-        "Mesh refinement has no path for a Floquet port: refining one side of a "
-        "periodic pair would break its node pairing. Refine the mesh in your "
-        "mesher."
+        "Mesh refinement has no path for a Floquet port under a quantity "
+        "estimate: its dual is the solve at the opposite wave vector, which "
+        "has no verified identity here. Refine with gfem.FieldEstimator()."
     )
 
 
-@pytest.mark.parametrize(
-    "estimator",
-    [gfem.FieldEstimator(), gfem.QuantityEstimator(s=("R_TE", "R_TE"))],
-    ids=["field", "quantity"],
-)
-def test_an_error_estimate_refuses_a_floquet_port(f1_model, f1_kept, estimator):
+def test_an_error_estimate_admits_the_field_of_a_floquet_port(f1_model, f1_kept):
+    # the phased recovery pairs the periodic surfaces (`test_periodic_estimate`)
+    estimate = gfem.error_estimate(f1_kept, gfem.FieldEstimator(), model=f1_model)
+    assert estimate.kind == "field"
+    assert 0 < estimate.value < 1
+
+
+def test_a_quantity_estimate_refuses_a_floquet_port(f1_model, f1_kept):
+    estimator = gfem.QuantityEstimator(s=("R_TE", "R_TE"))
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
         gfem.error_estimate(f1_kept, estimator, model=f1_model)
     assert caught.value.feature == "floquet port"
     assert str(caught.value) == (
-        f"gfem.{type(estimator).__name__} has no path for a Floquet port: its "
-        "flux recovery does not pair the periodic surfaces."
+        "gfem.QuantityEstimator has no path for a Floquet port: its dual is the "
+        "solve at the opposite wave vector, which has no verified identity here. "
+        "Estimate the field with gfem.FieldEstimator()."
     )
 
 

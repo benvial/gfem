@@ -20,7 +20,7 @@ import numpy as np
 from scipy.special import roots_jacobi
 
 from gfem._diffraction._polarization import POLARIZATIONS
-from gfem._diffraction.outputs import balance_of
+from gfem._diffraction.outputs import balance_of, refuse_2d_cell
 from gfem._diffraction.sweep import AngleSweepResult
 from gfem._pytree import register_fields
 
@@ -215,6 +215,11 @@ def _check_polarization(polarization: Any, who: str) -> None:
 
 
 def _emit(sweep: Any, model: Model, polarization: Any, who: str) -> Emissivity:
+    refuse_2d_cell(
+        model,
+        who,
+        "the emissivity is read from an angle sweep, which a 2D cell has not",
+    )
     _check_sweep(sweep, who)
     _check_polarization(polarization, who)
     balance = balance_of(
@@ -322,6 +327,11 @@ def hemispherical_emissivity(
             rule's nodes.
     """
     who = "hemispherical_emissivity"
+    refuse_2d_cell(
+        model,
+        who,
+        "the emissivity is read from an angle sweep, which a 2D cell has not",
+    )
     _check_sweep(sweep, who)
     if not isinstance(rule, HemisphereRule):
         raise TypeError(

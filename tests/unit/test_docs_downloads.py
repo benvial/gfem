@@ -55,7 +55,12 @@ OWN_DATA = {
     "recipes/eigenmode-gradient": {"resonator.msh"},
     "recipes/emissivity": {"emitter_cell.msh"},
     "recipes/fit-measured-data": {"electrodes.msh"},
-    "recipes/floquet-ports": {"grating_cell.msh", "patch_cell.msh", "slab_cell.msh"},
+    "recipes/floquet-ports": {
+        "grating_cell.msh",
+        "grating_line.msh",
+        "patch_cell.msh",
+        "slab_cell.msh",
+    },
     "recipes/gsim": {"config.json", "device.msh", "thermal.msh"},
     "recipes/mesh-refinement": {"stack.msh"},
     "recipes/metasurface-from-cells": {"ridge_cell.msh", "ridge_response.json"},

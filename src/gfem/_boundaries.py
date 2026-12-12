@@ -1121,6 +1121,17 @@ class FloquetPort:
     wave vector. See `gfem.conventions` for the lattice frame and the TE/TM
     references.
 
+    On a 2D cell (triangles and lines, one `Periodic` pair of lines) the
+    surface is a straight exterior line whose two ends lie on the pair's two
+    lines: the cell is a thin slab one metre thick along :math:`z`, the orders
+    are :math:`(m, 0)`, and the field carries one polarization, ``"TE"`` for
+    :math:`E_z` and ``"TM"`` for :math:`H_z`. In-plane incidence only: the
+    Bloch wave vector lies along the pair; conical incidence reads the section
+    as a slab with `Mesh.from_gmsh_cross_section`. On a 2D cell S differentiates
+    with respect to the materials, the node positions, the Bloch wave vector
+    and a lossless half-space medium; an absorbing half-space medium raises
+    `gfem.NonDifferentiableError`.
+
     Attributes:
         name: The port's name; ports index S-parameters by name, in the
             order of the model's ``ports``.

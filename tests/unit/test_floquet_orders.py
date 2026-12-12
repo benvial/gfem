@@ -657,8 +657,10 @@ def test_a_rim_on_one_pair_and_walls_is_not_implemented(mesh):
         r"pair \(Periodic\(\('x_min', 'x_max'\)\)\) and on 'y_max', 'y_min'\. In this "
         r"version of gfem a Floquet port needs a cell periodic along both directions "
         r"of its face: pair the two walls with gfem\.Periodic as well; one element "
-        r"across them is enough\. A 1D grating is modelled this way: read its section "
-        r"with gfem\.Mesh\.from_gmsh_cross_section and pair 'front' with 'back'\.",
+        r"across them is enough\. A 1D grating is a native 2D cell: read its section "
+        r"\(triangles and lines\) with gfem\.Mesh\.from_gmsh and pair its two lines "
+        r"with gfem\.Periodic; for conical incidence read the section with "
+        r"gfem\.Mesh\.from_gmsh_cross_section and pair 'front' with 'back'\.",
     ):
         _model(mesh, boundaries=_pairs("x"))
 

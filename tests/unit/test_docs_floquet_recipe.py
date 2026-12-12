@@ -115,3 +115,14 @@ def test_floquet_text_names_the_floquet_surface_never_a_port_face(page):
     }
     for where, text in texts.items():
         assert "port face" not in " ".join(text.split()), where
+
+
+def test_the_2d_cell_block_uses_keywords_the_api_has(page):
+    import inspect
+
+    (block,) = [b for b in dp.blocks(page, "python") if "grating_line.msh" in b]
+    assert 'polarization="Ez"' in block
+    assert (
+        "polarization" in inspect.signature(gfem.diffraction.floquet_ports).parameters
+    )
+    assert "polarization" in inspect.signature(gfem.Driven).parameters

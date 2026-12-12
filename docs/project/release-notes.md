@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- **1D gratings on a 2D cell.** A 2D mesh with one `gfem.Periodic` pair of lines and line `gfem.FloquetPort`s of order `(m, 0)` gives a grating's S in Ez or Hz at in-plane incidence ({doc}`../recipes/floquet-ports`).
+- **Field estimates and refinement on periodic cells.** `gfem.FieldEstimator` and `gfem.refine_mesh` now handle the port-driven fields of a driven periodic cell, Floquet and Bloch included. Quantity estimates, eigenmode cells, sources, PML, interior PEC sheets and curved periodic meshes raise ({doc}`../recipes/mesh-refinement`).
+
 ## 0.4.0 (2026-12-11)
 
 Free-space scattering:
