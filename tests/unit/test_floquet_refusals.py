@@ -120,18 +120,22 @@ def test_mesh_refinement_refuses_a_floquet_port(f1_model, monkeypatch):
     )
 
 
-@pytest.mark.parametrize(
-    "estimator",
-    [gfem.FieldEstimator(), gfem.QuantityEstimator(s=("R_TE", "R_TE"))],
-    ids=["field", "quantity"],
-)
-def test_an_error_estimate_refuses_a_floquet_port(f1_model, f1_kept, estimator):
+def test_an_error_estimate_admits_the_field_of_a_floquet_port(f1_model, f1_kept):
+    # the phased recovery pairs the periodic surfaces (`test_periodic_estimate`)
+    estimate = gfem.error_estimate(f1_kept, gfem.FieldEstimator(), model=f1_model)
+    assert estimate.kind == "field"
+    assert 0 < estimate.value < 1
+
+
+def test_a_quantity_estimate_refuses_a_floquet_port(f1_model, f1_kept):
+    estimator = gfem.QuantityEstimator(s=("R_TE", "R_TE"))
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
         gfem.error_estimate(f1_kept, estimator, model=f1_model)
     assert caught.value.feature == "floquet port"
     assert str(caught.value) == (
-        f"gfem.{type(estimator).__name__} has no path for a Floquet port: its "
-        "flux recovery does not pair the periodic surfaces."
+        "gfem.QuantityEstimator has no path for a Floquet port: its dual is the "
+        "solve at the opposite wave vector, which has no verified identity here. "
+        "Estimate the field with gfem.FieldEstimator()."
     )
 
 

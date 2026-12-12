@@ -208,3 +208,19 @@ def test_the_mode_fields_have_no_gradient_under_floquet_ports(mesh):
         match=r"of a model with Floquet ports: the mode fields have no verified",
     ):
         jax.grad(participation)(4.0)
+
+
+@pytest.mark.parametrize(
+    "estimator", [gfem.FieldEstimator(), gfem.QuantityEstimator(omega=0)]
+)
+def test_an_eigenmode_on_floquet_ports_has_no_estimate(mesh, estimator):
+    model = _model(mesh)
+    result = gfem.solve(model, _problem(), options=OPTIONS)
+    with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
+        gfem.error_estimate(result, estimator, model=model)
+    assert caught.value.feature == "periodic"
+    assert str(caught.value) == (
+        f"gfem.{type(estimator).__name__} has no path for an eigenmode result on a "
+        "periodic model: it estimates port-driven fields of a driven result on a "
+        "periodic cell only."
+    )
