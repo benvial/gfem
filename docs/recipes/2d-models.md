@@ -252,8 +252,8 @@ A 2D model raises `NotImplementedError` for these, naming the alternative
 (most often the slab):
 
 - DC conduction and thermal problems;
-- oblique incidence (`wave_vector=`), conical incidence, layered backgrounds,
-  periodic pairs, Floquet ports;
+- oblique incidence (`wave_vector=`) beyond Floquet cells ({doc}`floquet-ports`),
+  conical incidence, layered backgrounds, two pairs;
 - lumped ports, conductor and impedance surfaces, sheet designs;
 - line wave ports in eigenmode solves, and Hz mode-field gradients with a
   permittivity law or conductivity in the model;
