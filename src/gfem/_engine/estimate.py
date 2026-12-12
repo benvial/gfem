@@ -64,11 +64,12 @@ from gfem._engine.dispersion import (
     static_eps,
 )
 from gfem._engine.domain import em_region, pec_surfaces
-from gfem._engine.fields import fe_space
+from gfem._engine.fields import _build, fe_space, support_region
 from gfem._engine.mesh import EngineMesh, cell_domains
 from gfem._engine.runtime import serial_spaces, task_manager
 from gfem._engine.stretch import StretchMetric, stretch_factors, stretch_metric
 from gfem._field import Field, unsplit
+from gfem._periodic import bloch_phases
 from gfem._pml import Stretch, field_stretch, layer_tetrahedra
 from gfem._sources import INCIDENT
 from gfem.model import PEC, PMC, Conductor, Model
@@ -113,6 +114,16 @@ class _Projection:
     ``constrained`` boundary elements (their trace: normal for HDiv,
     tangential for HCurl) are held at zero, and on the cut path every copy of
     one too.
+
+    On a periodic mesh (``periodic``) the space identifies the paired
+    surfaces' DOFs, so the seams are interior. With a Bloch ``phase`` per pair
+    the space is complex and the identification carries the phase: the
+    projected field is Bloch-periodic like the solved one. Its mass matrix is
+    Hermitian, not symmetric, and NGSolve's sparse Cholesky reads a complex
+    matrix as symmetric, so it is factorized with SciPy's general LU, and a
+    complex flux is projected whole (the phase couples its real and imaginary
+    parts). A cut space is not built on a periodic mesh: the cut's DOF map
+    would drop the phase.
     """
 
     def __init__(
@@ -122,15 +133,44 @@ class _Projection:
         cracks: frozenset[int],
         region: ngs.Region,
         constrained: Sequence[ngs.ElementId] = (),
+        *,
+        periodic: bool = False,
+        phase: Sequence[complex] | None = None,
     ) -> None:
         self._dx = dx
+        if periodic and cracks:
+            raise ValueError(
+                "A recovery cut along PEC sheets does not support a periodic "
+                "mesh: the cut's DOF map drops the Bloch phase."
+            )
         with serial_spaces():
-            conforming = ngs.Compress(make())
+            base = make(complex=True) if phase is not None else make()
+            if periodic:
+                base = ngs.Periodic(base, phase=None if phase is None else list(phase))
+            conforming = ngs.Compress(base)
         free = ngs.BitArray(conforming.FreeDofs())
         for el in constrained:
             for d in conforming.GetDofNrs(el):
                 if d >= 0:
                     free.Clear(d)
+        if phase is not None:
+            self.space = conforming
+            u, v = conforming.TnT()
+            mass = ngs.BilinearForm(conforming)
+            mass += u * v * dx
+            mass.Assemble()
+            rows, cols, values = mass.mat.COO()
+            full = sp.csc_matrix(
+                (np.asarray(values), (np.asarray(rows), np.asarray(cols))),
+                shape=(conforming.ndof, conforming.ndof),
+            )
+            self._kept = np.array([free[d] for d in range(len(free))], dtype=bool)
+            kept = np.flatnonzero(self._kept)
+            self._solve = spla.factorized(full[kept][:, kept].tocsc())
+            self._cut = None
+            self._phased = True
+            return
+        self._phased = False
         if not cracks:
             self.space = conforming
             u, v = conforming.TnT()
@@ -162,7 +202,12 @@ class _Projection:
         rhs += flux * self.space.TestFunction() * self._dx
         rhs.Assemble()
         recovered = ngs.GridFunction(self.space)
-        if self._cut is None:
+        if self._phased:
+            kept = self._kept
+            solved = np.zeros(self.space.ndof, complex)
+            solved[kept] = self._solve(np.asarray(rhs.vec.FV().NumPy())[kept])
+            recovered.vec.FV().NumPy()[:] = solved
+        elif self._cut is None:
             recovered.vec.data = self._inverse * rhs.vec
         else:
             b = self._cut.T @ rhs.vec.FV().NumPy()
@@ -251,6 +296,12 @@ class FluxRecovery:
     the model's interior PEC sheets. Both are constrained on the
     ``natural`` surfaces' exterior faces.
 
+    On a periodic model the spaces are built on the paired mesh, so the
+    periodic seams are interior faces, and carry the Bloch ``phases`` of the
+    solved field (`_Projection`): the recovery is phased. Fluxes are then
+    recovered whole, real and imaginary parts together (`flux_residuals`,
+    `curl_residuals`).
+
     Attributes:
         natural: The natural surfaces: with ``cracks`` the model's `PMC` and
             default PMC surfaces, otherwise every exterior surface not in
@@ -267,6 +318,7 @@ class FluxRecovery:
         static: bool = False,
         stretch: Stretch | None = None,
         layer_cut: bool = False,
+        phases: Sequence[complex] | None = None,
     ) -> None:
         """Build the recovery of an order-``order`` solution on ``model``.
 
@@ -282,10 +334,17 @@ class FluxRecovery:
         ``static`` marks an electrostatic solve, whose ``eps`` is the static
         permittivity; a wave solve's real ``eps`` takes a law region's
         eps_inf, read only where no law is present (`_lossy_eps_eff`).
+        ``phases`` are the Bloch phases of the periodic pairs
+        (`gfem._periodic.bloch_phases`), ``None`` for a real recovery.
         """
         self.model = model
         self.order = order
-        self.built = discretization(model.mesh).built
+        self.periodic = bool(model._periodic)  # noqa: SLF001
+        self.phases = None if phases is None else tuple(phases)
+        self.built = discretization(
+            model.mesh,
+            model._periodic,  # noqa: SLF001
+        ).built
         self.region = em_region(model, self.built)
         self.dx = quadrature.dx(order, definedon=self.region)
         names = set(pec_surfaces(model)) if cracks else set()
@@ -325,7 +384,15 @@ class FluxRecovery:
         def make(**more: Any) -> ngs.FESpace:
             return kind(mesh, order=order, definedon=region, **flags, **more)
 
-        return _Projection(make, self.dx, self._cracks, region, self._constrained)
+        return _Projection(
+            make,
+            self.dx,
+            self._cracks,
+            region,
+            self._constrained,
+            periodic=self.periodic,
+            phase=self.phases,
+        )
 
     def _eps_weights(
         self, static: bool
@@ -454,6 +521,26 @@ class FluxRecovery:
         """The recovered error of a flux, ``R(flux) - flux`` (eps E, eps grad V)."""
         return self.recover(flux) - flux
 
+    def _whole(
+        self, parts: Sequence[ngs.CoefficientFunction]
+    ) -> ngs.CoefficientFunction:
+        """A complex coefficient from its real part and imaginary part, if any."""
+        return parts[0] if len(parts) == 1 else parts[0] + 1j * parts[1]
+
+    def flux_residuals(
+        self, fluxes: Sequence[ngs.CoefficientFunction]
+    ) -> list[ngs.CoefficientFunction]:
+        """`flux_residual` of a flux given as its real (and imaginary) part.
+
+        A phased recovery projects the complex flux whole (its phase couples
+        the two parts) and returns the parts of the residual.
+        """
+        if self.phases is None:
+            return [self.flux_residual(f) for f in fluxes]
+        whole = self._whole(fluxes)
+        diff = self.recover(whole) - whole
+        return [diff.real, diff.imag][: len(fluxes)]
+
     def curl_residuals(
         self, curls: Sequence[ngs.CoefficientFunction]
     ) -> list[ngs.CoefficientFunction]:
@@ -465,10 +552,12 @@ class FluxRecovery:
         if self._hcurl is None:
             self._hcurl = self._projection(ngs.HCurl, type1=False)
         hcurl = self._hcurl
-        return [
-            hcurl.project(field) - field
-            for field in _times(self.mu_inverse_parts, curls)
-        ]
+        fields = _times(self.mu_inverse_parts, curls)
+        if self.phases is not None:
+            whole = self._whole(fields)
+            diff = hcurl.project(whole) - whole
+            return [diff.real, diff.imag][: len(fields)]
+        return [hcurl.project(field) - field for field in fields]
 
     def flux_error(self, flux: ngs.CoefficientFunction) -> np.ndarray:
         """``|| R(flux) - flux ||^2_{eps^-1, K}`` per tetrahedron."""
@@ -640,13 +729,16 @@ class RecoveryCache:
         static: bool = False,
         stretch: Stretch | None = None,
         layer_cut: bool = False,
+        phases: Sequence[complex] | None = None,
     ) -> FluxRecovery:
         """The `FluxRecovery` of ``model`` at ``order``, built on first use.
 
         The layer's ``stretch`` enters the key by what the stretched
         operator depends on (`Stretch.key`: the layer geometry, the
         reference frequency and the target reflection), and ``layer_cut``
-        as given.
+        as given. So do the Bloch ``phases``: a fixed-angle sweep's wave
+        vector changes with frequency, and each phased mass is factorized
+        once.
         """
         key = (
             id(model),
@@ -656,6 +748,7 @@ class RecoveryCache:
             static,
             None if stretch is None else stretch.key,
             layer_cut,
+            None if phases is None else tuple(phases),
         )
         if key not in self._recoveries:
             self._held.append(model)
@@ -667,6 +760,7 @@ class RecoveryCache:
                 static=static,
                 stretch=stretch,
                 layer_cut=layer_cut,
+                phases=phases,
             )
         return self._recoveries[key]
 
@@ -676,9 +770,18 @@ class RecoveryCache:
             self._entries[key] = make()
         return self._entries[key]
 
-    def parts(self, field: Field) -> list[ngs.GridFunction]:
-        """`_parts` of ``field``: its real part, and its imaginary part if any."""
-        return self._memo(("parts", id(field)), (field,), lambda: _parts(field))
+    def parts(
+        self, field: Field, built: EngineMesh | None = None
+    ) -> list[ngs.GridFunction]:
+        """`_parts` of ``field``: its real part, and its imaginary part if any.
+
+        On the mesh ``built`` when given (a periodic recovery's paired mesh).
+        """
+        return self._memo(
+            ("parts", id(field), id(built)),
+            (field, built),
+            lambda: _parts(field, built),
+        )
 
     def dual_field(self, field: Field, coefficients: np.ndarray) -> Field:
         """A dual solution as a field on ``field``'s space, one per solution.
@@ -738,10 +841,11 @@ class RecoveryCache:
         """
 
         def make() -> Any:
+            built = recovery.built if recovery.periodic else None
             return _mixed_view(
                 recovery,
-                self.parts(field),
-                None if scattered is None else self.parts(scattered),
+                self.parts(field, built),
+                None if scattered is None else self.parts(scattered, built),
             )
 
         return self._memo(
@@ -824,12 +928,23 @@ class Terms:
         )
 
 
-def _grid_function(field: Field, real_part: bool = True) -> ngs.GridFunction:
-    """A real NGSolve view of a field (its real or imaginary part)."""
+def _grid_function(
+    field: Field, real_part: bool = True, built: EngineMesh | None = None
+) -> ngs.GridFunction:
+    """A real NGSolve view of a field (its real or imaginary part).
+
+    On ``built`` when given, the paired mesh of a periodic model: CFs of two
+    NGSolve meshes do not mix, and the paired mesh numbers the field's DOFs
+    as the unpaired one does.
+    """
     excluded = field._excluded  # noqa: SLF001
-    _, space, _ = fe_space(
-        field.mesh, field.support, excluded, field.space, field.order
-    )
+    if built is None:
+        _, space, _ = fe_space(
+            field.mesh, field.support, excluded, field.space, field.order
+        )
+    else:
+        region = support_region(built, field.mesh, field.support, excluded)
+        space = _build(region, field.space, field.order)
     values = np.asarray(field.coefficients)
     gf = ngs.GridFunction(space)
     gf.vec.FV().NumPy()[:] = values.real if real_part else values.imag
@@ -917,6 +1032,7 @@ def driven(
                 cracks=True,
                 stretch=stretch,
                 layer_cut=scattered is not None,
+                phases=_field_phases(model, field),
             )
             # a dipole's column is measured outside its own ball only: the
             # other columns' fields are regular there
@@ -924,6 +1040,22 @@ def driven(
                 _wave(recovery, field, cache, scattered, balls.get(label))
             )
     return list(groups.values())
+
+
+def _field_phases(model: Model, field: Field) -> tuple[complex, ...] | None:
+    """The Bloch phases of a periodic model's pairs under a field's wave vector.
+
+    ``None`` without periodic pairs, without a wave vector, or for a zero one:
+    the phases are then all 1, and the real recovery (real spaces, sparse
+    Cholesky) is the same recovery.
+    """
+    wave_vector = field._wave_vector  # noqa: SLF001
+    if not model._periodic or wave_vector is None:  # noqa: SLF001
+        return None
+    if not np.any(np.asarray(wave_vector, float)):
+        return None
+    built = discretization(model.mesh, model._periodic).built  # noqa: SLF001
+    return bloch_phases(model, wave_vector, pairs=built.pairs)
 
 
 def eigenmode(
@@ -2486,11 +2618,11 @@ def _slopes(model: Model, fields: Sequence[Field], k: complex) -> np.ndarray:
     return np.array([[x @ slope for slope in slopes] for x in xs], complex)
 
 
-def _parts(field: Field) -> list[ngs.GridFunction]:
+def _parts(field: Field, built: EngineMesh | None = None) -> list[ngs.GridFunction]:
     """The real part of a field, and its imaginary part if it has one."""
     if not field.is_complex:
-        return [_grid_function(field)]
-    return [_grid_function(field, True), _grid_function(field, False)]
+        return [_grid_function(field, True, built)]
+    return [_grid_function(field, True, built), _grid_function(field, False, built)]
 
 
 def _residuals(
@@ -2508,7 +2640,7 @@ def _residuals(
     if curls is None:
         curls = [ngs.curl(gf) for gf in parts]
     curl = recovery.curl_residuals(list(curls))
-    flux = [recovery.flux_residual(v) for v in _times(eps, parts)]
+    flux = recovery.flux_residuals(_times(eps, parts))
     return curl, flux
 
 
