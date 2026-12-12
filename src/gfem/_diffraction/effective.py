@@ -23,6 +23,7 @@ from gfem._diffraction.outputs import (
     check_offsets,
     check_surface,
     jones_block,
+    refuse_2d_cell,
     refuse_kept,
 )
 from gfem._floquet import C0, IN_PLANE_SINE, check_medium_fixed, check_plain
@@ -236,7 +237,7 @@ def _check_media_fixed(who: str, *faces: Any) -> None:
         )
 
 
-def effective_medium(
+def effective_medium(  # noqa: PLR0915  (the retrieval is one long read of its blocks)
     result: DrivenResult,
     incident: str,
     transmitted: str,
@@ -325,6 +326,12 @@ def effective_medium(
     """
     who = "effective_medium"
     branch = check_branch(branch, who)
+    refuse_2d_cell(
+        model,
+        who,
+        "the retrieval needs both polarizations of the specular order, and a 2D "
+        "solve carries one",
+    )
     cell = cell_of(result, model, who)
     refuse_kept(
         cell,

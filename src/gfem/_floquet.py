@@ -1375,7 +1375,7 @@ def _line_face(
             f"{surface!r} is not an open face of the cell. Remove that pair: a "
             "Floquet port needs the cell open along its normal."
         )
-    region, material = _medium(model, surface, lead, areas, normal)
+    region, material = _medium(model, surface, lead, areas, normal, line=True)
     split = transverse_split(material, normal)
     if split is not None:
         raise NotImplementedError(
@@ -1777,7 +1777,13 @@ def _check_twins(
 
 
 def _medium(
-    model: Model, surface: str, lead: str, tets: np.ndarray, normal: np.ndarray
+    model: Model,
+    surface: str,
+    lead: str,
+    tets: np.ndarray,
+    normal: np.ndarray,
+    *,
+    line: bool = False,
 ) -> tuple[str, Material | MaterialField]:
     """The one region behind the face and its material.
 
@@ -1820,7 +1826,7 @@ def _medium(
             "one value of eps_r and mu_r."
         )
     if what:
-        raise NotImplementedError(_unfit(lead, region, what))
+        raise NotImplementedError(_unfit(lead, region, what, line=line))
     return region, material
 
 
@@ -2229,8 +2235,18 @@ def check_isotropic(face: FloquetFace, who: str, needs: str, remedy: str) -> Non
         )
 
 
-def _unfit(lead: str, region: str, what: str) -> str:
+def _unfit(lead: str, region: str, what: str, *, line: bool = False) -> str:
     """The message of a medium that a Floquet port cannot sit behind."""
+    if line:
+        return (
+            f"{lead}: region {region!r} behind it has {what}. A Floquet port on a "
+            "2D cell needs a passive isotropic material behind its line, lossless "
+            "or absorbing, constant or dispersive (its wave number squared positive "
+            "or with a negative imaginary part); an anisotropic half-space is not "
+            "available on a 2D mesh. Put a layer of such a material between the "
+            "line and that medium, or read the section as a slab with "
+            "gfem.Mesh.from_gmsh_cross_section."
+        )
     return (
         f"{lead}: region {region!r} behind it has {what}. In this version of gfem "
         "a Floquet port needs a passive material behind its face, isotropic or "

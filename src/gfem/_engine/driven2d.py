@@ -417,6 +417,16 @@ class Driven2DRule(DrivenRule):
         self.emitting = self.dipoles
         self.polarized = ()
         self.columns = (*self.excite, *(s.name for s in problem.sources))
+        if model.periodic_translations and (self.incident or self.dipoles):
+            first = (*self.incident, *self.dipoles)[0]
+            raise NotImplementedError(
+                f"The {type(first).__name__} {first.name!r} on a 2D cell with a "
+                "gfem.Periodic pair is not available in this version: a source "
+                "inside the cell would radiate into every order of a quasi-periodic "
+                "field, and an incident plane wave needs the Bloch phase of its "
+                "load. Excite a gfem.FloquetPort of the cell, or read the section "
+                "as a slab with gfem.Mesh.from_gmsh_cross_section."
+            )
         check_incident_model_2d(model, self.incident)
         #: A 2D model has no perfectly matched layer, so no kept field's
         #: incident part is dropped in one.
