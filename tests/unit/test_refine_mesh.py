@@ -529,9 +529,7 @@ def no_solve(monkeypatch):
     ("key", "feature"),
     [
         ("adaptive_sweep", "adaptive sweep"),
-        ("periodic", "periodic"),
-        ("bloch", "bloch"),
-        ("floquet_port", "floquet port"),
+        ("bloch", "bloch"),  # an eigenmode problem: no path on a periodic cell
     ],
 )
 @pytest.mark.usefixtures("no_solve")
@@ -541,6 +539,25 @@ def test_unsupported_problems_raise_before_any_solve(tmp_path, key, feature):
         gfem.refine_mesh(model, problem, options=options)
     assert caught.value.feature == feature
     assert isinstance(caught.value, NotImplementedError)
+
+
+@pytest.mark.parametrize(
+    ("key", "feature"),
+    [("periodic", "periodic"), ("floquet_port", "floquet port")],
+)
+@pytest.mark.usefixtures("no_solve")
+def test_a_quantity_estimate_on_a_periodic_cell_raises_before_any_solve(
+    tmp_path, key, feature
+):
+    model, problem, options = mpi_cases.refused(key, tmp_path)
+    with pytest.raises(gfem.MeshRefinementUnsupportedError, match="field") as caught:
+        gfem.refine_mesh(
+            model,
+            problem,
+            estimator=gfem.QuantityEstimator(s=("p2", "p1")),
+            options=options,
+        )
+    assert caught.value.feature == feature
 
 
 @pytest.mark.usefixtures("no_solve")

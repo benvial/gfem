@@ -25,8 +25,10 @@ wave field the PMC and default PMC surfaces. Unconstrained, the recovery
 there is free to miss the solved field's natural condition, and a tensor eps
 then hides the error. Each mass matrix is factorized
 once per mesh (`FluxRecovery`) and the factor reused for every field, real
-and imaginary part. NGSolve's local ``GridFunction.Set`` is never used: it
-does not converge at a corner singularity.
+and imaginary part. On a periodic model the recovery spaces are periodic and
+carry the field's Bloch phase, so a seam is an interior face. NGSolve's
+local ``GridFunction.Set`` is never used: it does not converge at a corner
+singularity.
 
 Each field's indicators are divided by its energy norm squared; `combine`
 merges the normalized indicators of several fields. Element arrays are in

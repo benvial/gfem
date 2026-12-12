@@ -44,10 +44,19 @@ from scipy.special import roots_jacobi
 
 import gfem
 from gfem._engine.coefficients import element_values
+from gfem._refine import refine_model
 
 CELLS = (4, 2, 2, 2, 2)
 #: The band of every field estimate's effectivity.
 FIELD_BAND = (0.9, 1.8)
+#: The convergence rate of the estimate over three all-marked bisections (h/2).
+RATE_BAND = (1.4, 2.1)
+#: All-marked twin bisections of the drop test. Three (4608 tetrahedra, h/2)
+#: measured a rate 1.74 but the order-4 reference solve peaked at 6.3 GB and
+#: took 5 minutes; two (2304 tetrahedra) take 107 s and 4.0 GB. Measured over
+#: two: estimates 0.0750, 0.0561, 0.0329 (rate 1.78), effectivities 1.168 and
+#: 1.264 (change +8.2 %).
+BISECTIONS = 2
 
 
 def _options(p: int) -> gfem.SolverOptions:
@@ -133,3 +142,84 @@ def test_the_field_effectivity_on_a_bloch_wave_port_slab(tmp_path):
     effectivity = estimate.value / _true_error(model, result, reference, "p1")
     low, high = FIELD_BAND
     assert low <= effectivity <= high, effectivity
+
+
+def _f2_cycle(model, p):
+    """The solved order-p result of F2 at 25 degrees, and its field estimate."""
+    k = model.bloch_wave_vector(
+        "z_max", pc.F1_FREQUENCY, theta=math.radians(25.0), phi=0.0
+    )
+    problem = gfem.Driven(
+        [pc.F1_FREQUENCY], excite=["R0,0_TE"], wave_vector=k, keep_fields=True
+    )
+    result = gfem.solve(model, problem, options=_options(p))
+    estimate = gfem.error_estimate(result, gfem.FieldEstimator(), model=model)
+    return problem, result, estimate.value
+
+
+@pytest.mark.filterwarnings("ignore:Propagating order")
+def test_the_field_estimate_of_a_floquet_grating_drops_under_refinement(tmp_path):
+    model = pc.f2(pc.f2_mesh(tmp_path))
+    estimates, effectivities = [], []
+    for cycle in range(BISECTIONS + 1):
+        problem, result, value = _f2_cycle(model, 2)
+        estimates.append(value)
+        if cycle in (0, BISECTIONS):
+            reference = gfem.solve(model, problem, options=_options(4))
+            effectivities.append(
+                value / _true_error(model, result, reference, "R0,0_TE")
+            )
+        if cycle < BISECTIONS:
+            model, _ = refine_model(model, np.ones(len(model.mesh.tetrahedra), bool))
+    # every bisection halves the volume of a tetrahedron, so h shrinks by
+    # 2^(1/3) each: the rate in h is 3 log2(ratio) / bisections
+    assert np.all(np.diff(estimates) < 0), estimates
+    rate = 3 * math.log2(estimates[0] / estimates[-1]) / BISECTIONS
+    assert RATE_BAND[0] < rate < RATE_BAND[1], (rate, estimates)
+    change = effectivities[1] / effectivities[0] - 1
+    assert abs(change) < 0.10, effectivities
+
+
+#: `refine_mesh`'s tolerance on F2, order 2, 25 degrees; cycle 0's estimate is
+#: 0.0750 (576 tetrahedra) and the loop stops at cycle 2 with 0.0469 (972).
+REFINE_TOLERANCE = 0.05
+#: How far the refined S00 may sit from the reference, in multiples of the
+#: input mesh's distance. The estimate is of the field in the energy norm and
+#: S00 is a functional of it, whose error is not monotone in it: measured,
+#: |S00 - S00_ref| is 1.099e-3 on the input mesh and 1.123e-3 on the refined
+#: one (ratio 1.02), both about the p = 2 discretization level. The gate is 2,
+#: which a broken pairing (an O(1) error in S) fails and the measured ratio
+#: passes by a factor 2.
+S_RATIO = 2.0
+
+
+@pytest.mark.filterwarnings("ignore:Propagating order")
+def test_refine_mesh_brings_a_floquet_grating_to_its_tolerance(tmp_path):
+    def problem(model):
+        k = model.bloch_wave_vector(
+            "z_max", pc.F1_FREQUENCY, theta=math.radians(25.0), phi=0.0
+        )
+        return gfem.Driven([pc.F1_FREQUENCY], excite=["R0,0_TE"], wave_vector=k)
+
+    def s00(model, result_or_none, p):
+        result = result_or_none or gfem.solve(
+            model, problem(model), options=_options(p)
+        )
+        return complex(result.s["R0,0_TE", "R0,0_TE"][0])
+
+    model = pc.f2(pc.f2_mesh(tmp_path))
+    fine = pc.f2(pc.f2_mesh(tmp_path, cells=pc.F2_FINE_CELLS))
+    reference = s00(fine, None, 3)
+    refinement = gfem.refine_mesh(
+        model, problem(model), tolerance=REFINE_TOLERANCE, options=_options(2)
+    )
+    assert refinement.stop == "tolerance"
+    assert refinement.converged
+    assert refinement.cycles[0].estimate > REFINE_TOLERANCE
+    assert refinement.estimate.value <= REFINE_TOLERANCE
+    # the refined model was rebuilt by `Model`, which re-pairs every pair
+    assert len(refinement.model._periodic) == len(model._periodic) == 2
+    assert len(refinement.model.mesh.tetrahedra) > len(model.mesh.tetrahedra)
+    before = abs(s00(model, None, 2) - reference)
+    after = abs(s00(refinement.model, refinement.result, 2) - reference)
+    assert after <= S_RATIO * before, (before, after)

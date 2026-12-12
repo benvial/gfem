@@ -371,27 +371,53 @@ def _check_problem(
             "uniform sweep at a few frequencies of the band, then sweep "
             "adaptively on refinement.model.",
         )
-    if floquet_ports_in(model.ports):
+    if _is_periodic(model) or getattr(problem, "wave_vector", None) is not None:
+        _check_periodic_refinement(model, problem, estimators)
+
+
+def _check_periodic_refinement(
+    model: Model, problem: Any, estimators: tuple[Estimator, ...]
+) -> None:
+    """Raise for a periodic cell `refine_mesh` has no path for, before any solve.
+
+    A driven problem estimated by the field estimator refines: the bisection
+    splits the two surfaces of a pair alike and the field estimate recovers
+    in phased periodic spaces. A curved mesh does not (a mid-edge node of one
+    surface has no twin to follow). Everything else keeps its refusal, by
+    name: a quantity estimate, and an eigenmode or electrostatic problem.
+    """
+    wave_vector = getattr(problem, "wave_vector", None) is not None
+    if not isinstance(problem, Driven) or not _only_field(estimators):
+        quantity = isinstance(problem, Driven)
+        if floquet_ports_in(model.ports):
+            feature, what = "floquet port", "a Floquet port"
+        elif wave_vector:
+            feature, what = "bloch", "a Bloch wave vector"
+        else:
+            feature, what = "periodic", "a periodic model"
+        if quantity:
+            raise MeshRefinementUnsupportedError(
+                feature,
+                f"Mesh refinement has no path for {what} under a quantity "
+                "estimate: its dual is the solve at the opposite wave vector, "
+                "which has no verified identity here. Refine with "
+                "gfem.FieldEstimator().",
+            )
         raise MeshRefinementUnsupportedError(
-            "floquet port",
-            "Mesh refinement has no path for a Floquet port: refining one side "
-            "of a periodic pair would break its node pairing. Refine the mesh in "
-            "your mesher.",
-        )
-    if getattr(problem, "wave_vector", None) is not None:
-        raise MeshRefinementUnsupportedError(
-            "bloch",
-            "Mesh refinement has no path for a Bloch wave vector: refining one "
-            "side of a periodic pair would break its node pairing. Refine the "
+            feature,
+            f"Mesh refinement has no path for {what} under a "
+            f"gfem.{type(problem).__name__} problem: it refines the port-driven "
+            "fields of a gfem.Driven problem on a periodic cell. Refine the "
             "mesh in your mesher.",
         )
-    if model._periodic:  # noqa: SLF001
+    if model._periodic and model.mesh.curved:  # noqa: SLF001
         raise MeshRefinementUnsupportedError(
-            "periodic",
-            "Mesh refinement has no path for a periodic model: refining one "
-            "side of a periodic pair would break its node pairing. Refine the "
-            "mesh in your mesher.",
+            "curved periodic mesh",
+            "Mesh refinement has no path for a curved periodic mesh: a mid-edge "
+            "node of one surface of a pair has no twin to follow. Refine a "
+            "straight-sided periodic mesh; a curved one is error_estimate only.",
         )
+    _check_periodic_cell("gfem.FieldEstimator", problem.sources, model)
 
 
 def _only_field(estimators: Sequence[Estimator]) -> bool:
@@ -967,7 +993,12 @@ def _check_periodic(result: Any, estimator: Estimator, model: Model) -> None:
             "opposite wave vector, which has no verified identity here. "
             "Estimate the field with gfem.FieldEstimator().",
         )
-    for source in result.sources.values():
+    _check_periodic_cell(name, result.sources.values(), model)
+
+
+def _check_periodic_cell(name: str, sources: Iterable[Any], model: Model) -> None:
+    """Raise for a source, a layer or a PEC sheet on a periodic cell."""
+    for source in sources:
         feature = _source_feature(source)
         raise MeshRefinementUnsupportedError(
             feature,

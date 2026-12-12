@@ -812,7 +812,9 @@ def refine_mesh(
             the dipole).
         MeshRefinementUnsupportedError: The problem or the estimator has no
             mesh refinement (``feature`` names what): an adaptive sweep, a port
-            mode problem, a periodic model or a Bloch wave vector, a driven
+            mode problem, a periodic model or a Bloch wave vector under an
+            eigenmode problem or a `QuantityEstimator` (a driven problem under
+            a `FieldEstimator` refines, on a straight-sided mesh), a driven
             problem with a line or surface current or a polarization source,
             or with an incident field or a point dipole under a
             `QuantityEstimator`, a driven problem on a model with a `gfem.PML`
@@ -1047,7 +1049,7 @@ def _loop(  # noqa: PLR0915 - one refinement loop, each cycle settled in order
             marking = _marking(estimates, tolerances, above)
             marked = _mark(marking, current, balls, error_fraction)
             cycles[-1] = dataclasses.replace(cycle, marked=int(marked.sum()))
-            fine, refinement = bisect(current.mesh, marked)
+            fine, refinement = bisect(current.mesh, marked, current._periodic)  # noqa: SLF001
             if max_tetrahedra is not None and len(fine.tetrahedra) > max_tetrahedra:
                 stop = "max_tetrahedra"
             # settled: the record precedes the refined mesh's solve records

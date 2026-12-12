@@ -42,8 +42,8 @@ for cycle in ref.cycles:  # cycle 0 is the imported mesh
 - On a cap with the estimate above `tolerance`, the loop warns with
   {py:obj}`gfem.MeshRefinementNotConvergedWarning`, `ref.converged` is `False`
   and `ref.stop` names the cause.
-- Uniform driven sweeps and eigenmode problems refine the same way, on the
-  worst frequency or mode.
+- Uniform driven sweeps and eigenmode problems refine on the worst frequency
+  or mode.
 
 ## Read the estimate
 
@@ -58,8 +58,7 @@ estimate.value, estimate.indicators  # relative energy error, per tetrahedron
 ```
 
 A driven result needs `keep_fields=True`. `ref.estimate.kind` names what was
-estimated; its measured range is on the verification page
-({ref}`verification-mesh-refinement`).
+estimated.
 
 ## Refine for one quantity
 
@@ -224,7 +223,6 @@ for beta in (2, 4, 8, 16):
 
 ## Check your results
 
-- `ref.cycles[k].value` settles as the estimate falls.
 - Solve `ref.model` with `SolverOptions(order=3)`: the quantity moves by the
   estimate or less.
 
@@ -246,12 +244,13 @@ How gfem checks the estimates against known answers:
   keeps its own quadratic walls: mesh curved surfaces finer in your mesher.
 - **Refusals.** `refine_mesh` raises
   {py:obj}`gfem.MeshRefinementUnsupportedError` before any solve on an
-  adaptive sweep, a port mode, a periodic or thermal problem, an eigenmode
-  with a {term}`perfectly matched layer`, and `order=1`. A layer, incident
-  field or point dipole takes {py:obj}`gfem.FieldEstimator` only; line, surface
-  and polarization sources raise. It runs on one
-  process: refine, then solve `ref.model` on ranks
-  ({doc}`distributed-solve`).
+  adaptive sweep, a port mode, a thermal problem, an eigenmode with a
+  {term}`perfectly matched layer` or on a periodic cell, and `order=1`.
+  Periodic cells refine for driven, port-driven fields with the field
+  estimate, on straight-sided meshes. Layers, incident fields and point
+  dipoles take the field estimate only; line, surface and polarization
+  sources raise. It runs on one process: refine, then solve `ref.model` on
+  ranks ({doc}`distributed-solve`).
 
 ## Next
 
