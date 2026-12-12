@@ -72,6 +72,7 @@ import jax.numpy as jnp
 import ngsolve as ngs
 import numpy as np
 import scipy.constants as const
+import scipy.sparse
 
 from gfem import _mpi, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
@@ -103,6 +104,7 @@ from gfem._engine.driven import (
     _check_low_frequency,
     _check_skipped_port_modes,
     _HostState,
+    _lattice_vectors,
     expansion_matrix,
 )
 from gfem._engine.driven_system import DrivenSystemBuilder
@@ -238,6 +240,11 @@ class Driven2DRule(DrivenRule):
         self._mesh = model.mesh
         self._excluded = model._domain.excluded  # noqa: SLF001
         self._check_dipoles(model)
+        #: The translation of the cell's periodic pair, m: the wave vector's
+        #: derivative reads the span of the pairs.
+        self._lattice = tuple(
+            (float(a[0]), float(a[1]), float(a[2])) for a in model.periodic_translations
+        )
         self._symmetry_planes = _symmetry.sided(model)
         self.nodes_unsupported = self._nodes_unsupported_2d(model, problem)
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
@@ -256,15 +263,23 @@ class Driven2DRule(DrivenRule):
         self.has_floquet_ports = any(isinstance(p, FloquetPort) for p in model.ports)
         self._check_floquet_ports_2d(model)
         self._init_faces(model)
-        if self._medium_traced or self._planes_traced:
-            raise NotImplementedError(
-                "a half-space medium behind a FloquetPort traced by JAX is not "
-                "available on a 2D mesh in this version: give the medium as "
-                "numbers"
-            )
-        orders = self._host_prepass(model, stacklevel=6)
+        # a traced wave vector or half-space medium binds on the host copy
+        # (`_host_state`), as on a 3D cell
+        traced = self._k_traced or self._medium_traced or self._planes_traced
+        orders = None if traced else self._host_prepass(model, stacklevel=6)
         self.half_spaces = {}
-        self._host_finish(orders)
+        faces = (
+            {s: f for s, (f, _) in self._faces.items()}
+            if orders is None
+            else {s: o.face for s, o in orders.items()}
+        )
+        for surface, face in faces.items():
+            self.half_spaces[face.region] = (
+                *self.half_spaces.get(face.region, ()),
+                surface,
+            )
+        if orders is not None:
+            self._host_finish(orders)
 
     @staticmethod
     def _check_wave_vector(
@@ -307,8 +322,6 @@ class Driven2DRule(DrivenRule):
 
         Raises:
             ValueError: A port's polarization is not the solve's field's.
-            NotImplementedError: A traced wave vector or medium, which the
-                order table would read on the host copy (not on a 2D cell yet).
         """
         ports = floquet_ports_in(model.ports)
         if not ports:
@@ -326,20 +339,31 @@ class Driven2DRule(DrivenRule):
                     f"port polarization={field!r}, or solve the other "
                     "polarization."
                 )
-        if self._k_traced:
-            raise NotImplementedError(
-                "a traced wave_vector with a FloquetPort on a 2D mesh is not "
-                "available in this version: pass the wave vector as numbers"
-            )
 
     @property
-    def wave_faces_held(self) -> str:
-        """Who holds the wave ports' faces in the node pass: the 2D rule.
+    def wave_faces_held(self) -> str | None:
+        """Who holds the line ports' faces in the node pass, or ``None``.
 
-        No 2D port pass carries a node term, so every line port's line is held
-        (`check_ports_held` raises on a moved node of it).
+        No 2D port pass carries a node term, so a wave port's line is held
+        (`check_ports_held` raises on a moved node of it). A Floquet port's
+        line is not: its node pass moves with the line (`FloquetNodePass`),
+        unless an incident field's load reads it.
         """
-        return "line"
+        if self.wave_ports:
+            return "line"
+        return "incident" if self.incident else None
+
+    def real_space(self, model: Model) -> ngs.FESpace:
+        """A real H1 space with the numbering of the field pairs (``DiffShape``)."""
+        op = self.operator(model)
+        disc = discretization(model.mesh, model._periodic, None)  # noqa: SLF001
+        dirichlet, fixed_edges = _fixed(model, self.polarization)
+        edges = hashlib.blake2b(fixed_edges.tobytes(), digest_size=16).hexdigest()
+        fixed_by = (self.polarization, *dirichlet, edges)
+        return disc.space(
+            space_key(model, "h1", op.order, real=True, fixed=fixed_by),
+            lambda: h1_space(model, op.built, op.order, dirichlet),
+        )
 
     def _nodes_unsupported_2d(self, model: Model, problem: Driven) -> str | None:
         """Why the node coordinates cannot be differentiated here, or ``None``.
@@ -386,6 +410,22 @@ class Driven2DRule(DrivenRule):
             retain_memory=options.retain_memory,
             gauge=self.gauge.on,
             polarization=self.polarization,
+            bloch_operator=self._bloch_operator,
+        )
+
+    def _bloch_operator(
+        self,
+        model: Model,
+        order: int,
+        *,
+        wave_vector: tuple[float, float, float] | None,
+        comm: Any = None,
+        swept: bool = False,
+    ) -> DrivenOperator:
+        """The 2D operator at ``wave_vector``: the transposed system's, at -k."""
+        del comm, swept  # a 2D solve has no ranks and no swept spaces
+        return driven2d_operator(
+            model, order, self.polarization, wave_vector=wave_vector
         )
 
     def _init_columns(
@@ -488,6 +528,17 @@ class Driven2DRule(DrivenRule):
         self._last_operator = (model, op)
         return op
 
+    def _plain_operator(self, model: Model) -> DrivenOperator:
+        """The model's operator on the unpaired space, where the pair is contracted."""
+        last = getattr(self, "_last_plain", None)
+        if last is not None and last[0] is model:
+            return last[1]
+        op = driven2d_operator(
+            model, self.options.order, self.polarization, paired=False
+        )
+        self._last_plain = (model, op)
+        return op
+
     def _field_shape(self, model: Model) -> tuple[int, int]:
         """``(width, ndof)`` of a kept field: H1 of the solve order."""
         return dof_shape(
@@ -510,12 +561,6 @@ class Driven2DRule(DrivenRule):
         source columns (plane wave, beam, line dipole) are differentiated by
         the material fields they read through.
         """
-        if self.has_floquet_ports:
-            return (
-                "a 2D model with a FloquetPort has no derivative in this version "
-                "(its orders' projections and loads are not differentiated on a "
-                "2D mesh): wrap the inputs in jax.lax.stop_gradient"
-            )
         if is_parameter_leaf(kind):
             # the leaf's own pattern holds one source index
             (index,) = re.findall(r"\[(\d+)\]", str(kind[1]))[:1]
@@ -528,9 +573,12 @@ class Driven2DRule(DrivenRule):
         if kind == ("nodes",):
             return self.nodes_unsupported
         if tuple(kind) == WAVE_VECTOR_KIND:
+            if self.has_floquet_ports:
+                return super().unsupported_input(kind)
             return (
-                "the Bloch wave vector of a 2D periodic cell has no derivative in "
-                "this version: wrap problem.wave_vector in jax.lax.stop_gradient"
+                "the Bloch wave vector of a 2D periodic cell has no derivative "
+                "without a FloquetPort in this version: wrap problem.wave_vector "
+                "in jax.lax.stop_gradient"
             )
         if kind[0] != "material":
             return _NO_GRADIENTS
@@ -971,26 +1019,52 @@ def driven2d_operator(
             model, "h1", order, periodic=True, phases=phases, fixed=fixed_by
         )
 
-        def build_periodic() -> ngs.FESpace:
+        def quasi_space(at: tuple[complex, ...] | None) -> ngs.FESpace:
             quasi = h1_space(
                 model,
                 built,
                 order,
                 dirichlet,
                 periodic=True,
-                phases=phases,
+                phases=at,
                 complex_valued=True,
             )
             _fix_edges(quasi, built, fixed_edges)
             return quasi
 
-        space = disc.space(key, build_periodic, group=phases)
-        matrix = disc.space(
-            (*key, "expansion"),
-            lambda: expansion_matrix(space, unpaired, real=phases is None),
-            group=phases,
+        space = disc.space(key, lambda: quasi_space(phases), group=phases)
+
+        def direct() -> scipy.sparse.csr_matrix:
+            return expansion_matrix(space, unpaired, real=phases is None)
+
+        # the template of P over the Bloch phases, to read the lattice vector
+        # of each of its entries (the wave vector's derivative)
+        template_key = (
+            *space_key(model, "h1", order, periodic=True, phases=None, fixed=fixed_by),
+            "expansion template",
         )
-        expansion = Expansion(matrix, unpaired)
+
+        def convert(at: tuple[complex, ...]) -> scipy.sparse.csr_matrix:
+            return expansion_matrix(quasi_space(at), unpaired, real=False)
+
+        def build() -> scipy.sparse.csr_matrix:
+            if phases is None:
+                return direct()
+            return disc.phased(template_key, phases, direct, convert)
+
+        matrix = disc.space((*key, "expansion"), build, group=phases)
+        lattice = None
+        if phases is not None:
+            lattice = functools.partial(
+                _lattice_vectors,
+                disc,
+                template_key,
+                convert,
+                matrix=matrix,
+                phases=phases,
+                translations=tuple(p.translation for p in built.pairs),
+            )
+        expansion = Expansion(matrix, unpaired, None, lattice)
     pieces, latent = scalar_pieces(
         model, built, order, polarization, elements=elements, faces=faces
     )

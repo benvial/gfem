@@ -12,104 +12,23 @@ import math
 import numpy as np
 import pytest
 import scipy.constants as const
+from floquet_2d_cases import (
+    EPS_GLASS,
+    FREQUENCY,
+    K0,
+    PORT_POLARIZATION,
+    UM,
+    _materials,
+    _model,
+    _ports,
+    _write_cell,
+)
 
 import gfem
 
 # the flat interface and the ridge grating declare the orders they read; the
 # glass carries others a test does not read, and says so
 pytestmark = pytest.mark.filterwarnings("ignore::gfem.UnrequestedOrderWarning")
-
-UM = 1e-6
-FREQUENCY = const.c / UM  # lambda = 1 um
-K0 = 2 * math.pi * FREQUENCY / const.c  # rad/m
-EPS_GLASS = 2.25
-#: The pair, the polarization of each field and the port polarization it reads.
-PORT_POLARIZATION = {"Ez": "TE", "Hz": "TM"}
-
-
-def _write_cell(path, *, a, nx, y0=-0.5, y1=0.5, ny=10, ridge=None):
-    """A gmsh 2.2 file of the cell in um, triangles and lines only.
-
-    Every square splits along one diagonal, so the left and right lines match
-    node for node. Areas ``air`` (y > 0), ``glass`` (y < 0) and, where
-    ``ridge = (width, height)`` is given, ``ridge`` (0 < y < height,
-    x < width) of the glass's material; lines ``left``, ``right``, ``bottom``,
-    ``top``.
-    """
-    xs = np.round(np.linspace(0.0, a, nx + 1), 9)
-    ys = np.round(np.linspace(y0, y1, ny + 1), 9)
-    ny1 = len(ys)
-
-    def node(i, j):
-        return 1 + i * ny1 + j
-
-    names = {1: "air", 2: "glass"}
-    if ridge is not None:
-        names[3] = "ridge"
-    lines = {4: "left", 5: "right", 6: "bottom", 7: "top"}
-    elements = []
-    for i in range(nx):
-        for j in range(ny):
-            xm, ym = 0.5 * (xs[i] + xs[i + 1]), 0.5 * (ys[j] + ys[j + 1])
-            tag = 1 if ym > 0 else 2
-            if ridge is not None and 0 < ym < ridge[1] and xm < ridge[0]:
-                tag = 3
-            p, q, r, s = node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)
-            elements += [(2, tag, (p, q, r)), (2, tag, (p, r, s))]
-    for j in range(ny):
-        elements.append((1, 4, (node(0, j), node(0, j + 1))))
-        elements.append((1, 5, (node(nx, j), node(nx, j + 1))))
-    for i in range(nx):
-        elements.append((1, 6, (node(i, 0), node(i + 1, 0))))
-        elements.append((1, 7, (node(i, ny), node(i + 1, ny))))
-    text = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$PhysicalNames"]
-    text += [str(len(names) + len(lines))]
-    text += [f'2 {t} "{n}"' for t, n in names.items()]
-    text += [f'1 {t} "{n}"' for t, n in lines.items()]
-    text += ["$EndPhysicalNames", "$Nodes", str((nx + 1) * ny1)]
-    text += [
-        f"{node(i, j)} {float(x)!r} {float(y)!r} 0"
-        for i, x in enumerate(xs)
-        for j, y in enumerate(ys)
-    ]
-    text += ["$EndNodes", "$Elements", str(len(elements))]
-    for e, (dim, tag, conn) in enumerate(elements, start=1):
-        text.append(
-            f"{e} {2 if dim == 2 else 1} 2 {tag} {tag} " + " ".join(map(str, conn))
-        )
-    text += ["$EndElements", ""]
-    path.write_text("\n".join(text))
-    return path
-
-
-def _materials(ridge=False):
-    out = {"air": gfem.Material(), "glass": gfem.Material(eps_r=EPS_GLASS)}
-    if ridge:
-        out["ridge"] = gfem.Material(eps_r=EPS_GLASS)
-    return out
-
-
-def _ports(polarization, orders=(0,), *, offset=0.0):
-    return [
-        gfem.FloquetPort(
-            f"{tag}{m}",
-            surface,
-            order=(m, 0),
-            polarization=polarization,
-            offset=offset,
-        )
-        for tag, surface in (("R", "top"), ("T", "bottom"))
-        for m in orders
-    ]
-
-
-def _model(mesh, ports, *, ridge=False):
-    return gfem.Model(
-        mesh,
-        materials=_materials(ridge),
-        boundaries=[gfem.Periodic(("left", "right"))],
-        ports=ports,
-    )
 
 
 def _s(model, polarization, theta, *, order=3, excite=None, frequency=FREQUENCY):
@@ -414,36 +333,6 @@ def test_a_floquet_port_on_a_2d_cell_refuses_other_problems(fresnel_mesh):
     model = _model(fresnel_mesh, _ports("TE", offset=H_FRESNEL * UM))
     with pytest.raises(NotImplementedError, match="Floquet"):
         gfem.solve(model, gfem.Eigenmode(FREQUENCY))
-
-
-def test_a_2d_floquet_solve_names_its_missing_gradient(grating_mesh):
-    # a design in the ridge, away from the faces: the solve itself is fine, its
-    # derivative is not available and says so
-    import jax
-    import jax.numpy as jnp
-
-    options = gfem.SolverOptions(order=2, linear_solver="direct", threads=1)
-    n = len(grating_mesh.elements("ridge"))
-    k = _model(grating_mesh, [], ridge=True).bloch_wave_vector(
-        "top", FREQUENCY, theta=0.0
-    )
-
-    def reflectance(eps):
-        materials = _materials(ridge=True)
-        materials["ridge"] = gfem.MaterialField(eps_r=jnp.full(n, eps))
-        model = gfem.Model(
-            grating_mesh,
-            materials=materials,
-            boundaries=[gfem.Periodic(("left", "right"))],
-            ports=_ports("TE", offset=0.5 * UM),
-        )
-        problem = gfem.Driven([FREQUENCY], polarization="Ez", wave_vector=k)
-        s = gfem.solve(model, problem, options=options).s
-        return jnp.abs(s["R0", "R0"][0]) ** 2
-
-    with pytest.raises(gfem.NonDifferentiableError, match="FloquetPort"):
-        # (named reason: wrap the inputs in jax.lax.stop_gradient)
-        jax.grad(reflectance)(jnp.asarray(EPS_GLASS))
 
 
 def test_a_floquet_port_on_a_2d_cell_without_a_pair_is_refused(fresnel_mesh):

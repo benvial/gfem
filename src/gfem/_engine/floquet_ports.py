@@ -591,8 +591,16 @@ class FloquetNodePass:
                 phase = k[0] * ngs.x + k[1] * ngs.y + k[2] * ngs.z
                 cos, sin = ngs.cos(phase), ngs.sin(phase)
                 for p, reference in enumerate(references):
-                    e = ngs.CF(tuple(float(c) for c in reference[o]))
+                    if so.column is not None and p != so.column:
+                        continue  # a line carries its field's column only
                     c = 2 * o + p
+                    if so.column is not None:
+                        # a line's column is the scalar sign * psi
+                        e = float(np.real(so.rows.te[self.row][o][2]))
+                        part = (re[c].Trace() * e) * cos + (im[c].Trace() * e) * sin
+                        lagrangian = part if lagrangian is None else lagrangian + part
+                        continue
+                    e = ngs.CF(tuple(float(c) for c in reference[o]))
                     # Re[(Yr + i Yi)(cos - i sin)] = Yr cos + Yi sin
                     part = (re[c].Trace() * e) * cos + (im[c].Trace() * e) * sin
                     lagrangian = part if lagrangian is None else lagrangian + part

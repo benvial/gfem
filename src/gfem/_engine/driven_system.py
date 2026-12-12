@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
@@ -91,6 +91,9 @@ class DrivenSystemBuilder:
             the port sections and their key take; ``None`` without a layer.
         n_sources: The source columns after the excited ports' (a block of
             ``len(columns) + n_sources`` right-hand sides).
+        bloch_operator: Builds the operator at a wave vector, ``(model, order,
+            wave_vector=, comm=, swept=)``, for the transposed system at
+            -k; ``None`` is the 3D `driven_operator`.
     """
 
     frequency: tuple[float, ...]
@@ -112,6 +115,7 @@ class DrivenSystemBuilder:
     polarization: Polarization | None = None
     stretch: Stretch | None = None
     n_sources: int = 0
+    bloch_operator: Callable[..., DrivenOperator] | None = None
 
     def build(
         self,
@@ -183,7 +187,7 @@ class DrivenSystemBuilder:
             kx, ky, kz = self.wave_vector
             minus_k = (-kx, -ky, -kz)
             transposed = functools.partial(
-                driven_operator,
+                self.bloch_operator or driven_operator,
                 model,
                 op.order,
                 wave_vector=minus_k,

@@ -2567,6 +2567,7 @@ class DrivenRule:
             extra=self.floquet_pieces(op)
             if nodes and self.wave_faces_held is None
             else (),
+            space=lambda: self.real_space(model),
         )
 
     def floquet_pieces(self, op: DrivenOperator) -> tuple[Piece, ...]:
@@ -5139,6 +5140,7 @@ def operator_terms(
     nodes: bool,
     waves: str | None = "eigenmode",
     extra: Sequence[terms.Piece] = (),
+    space: Callable[[], ngs.FESpace] | None = None,
 ) -> list[Term]:
     """The pieces of ``model``'s driven operator as the kernel sees them.
 
@@ -5162,6 +5164,9 @@ def operator_terms(
         extra: Pieces beside the operator's (the Floquet surfaces' Robin
             terms): the ones flagged as surface forms are terms, the
             others are skipped like a port's.
+        space: Builds the real space the surface terms' fields live on, with
+            the numbering of ``op``'s field pairs; `real_space` (H(curl)) by
+            default.
 
     Raises:
         PortGeometryError: ``nodes`` and a node of a port surface has moved
@@ -5184,7 +5189,7 @@ def operator_terms(
                 piece.name,
                 "surface",
                 integrand=piece.integrand,
-                space=real_space(model, op),
+                space=real_space(model, op) if space is None else space(),
                 **common,
             )
         elif piece.kind == "port":
