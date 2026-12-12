@@ -321,9 +321,10 @@ line_s = gfem.solve(cell, problem, options=options).s
 ```
 
 - Conical incidence, a second pair, a `wave_vector_frequency` band, layered or
-  anisotropic half-spaces and incident sources raise. For conical incidence
-  model the slab (`gfem.Mesh.from_gmsh_cross_section`, `front`/`back` paired).
-- Materials and the wave vector differentiate.
+  anisotropic half-spaces and incident sources raise. Conical incidence needs
+  the slab ({py:obj}`gfem.Mesh.from_gmsh_cross_section`).
+- Materials, nodes, $k$ and a lossless half-space differentiate; a lossy one
+  raises.
 
 ## Behind the face
 
