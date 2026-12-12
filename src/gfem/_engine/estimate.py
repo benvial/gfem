@@ -539,9 +539,15 @@ class FluxRecovery:
         """
         if self.phases is None:
             return [self.flux_residual(f) for f in fluxes]
+        if len(fluxes) != 2:
+            raise AssertionError(
+                "a phased recovery needs the flux as real and imaginary parts, "
+                f"got {len(fluxes)} part(s): the imaginary part of its residual "
+                "would be dropped"
+            )
         whole = self._whole(fluxes)
         diff = self.recover(whole) - whole
-        return [diff.real, diff.imag][: len(fluxes)]
+        return [diff.real, diff.imag]
 
     def curl_residuals(
         self, curls: Sequence[ngs.CoefficientFunction]
@@ -556,9 +562,15 @@ class FluxRecovery:
         hcurl = self._hcurl
         fields = _times(self.mu_inverse_parts, curls)
         if self.phases is not None:
+            if len(fields) != 2:
+                raise AssertionError(
+                    "a phased recovery needs the curl as real and imaginary "
+                    f"parts, got {len(fields)} part(s): the imaginary part of "
+                    "its residual would be dropped"
+                )
             whole = self._whole(fields)
             diff = hcurl.project(whole) - whole
-            return [diff.real, diff.imag][: len(fields)]
+            return [diff.real, diff.imag]
         return [hcurl.project(field) - field for field in fields]
 
     def flux_error(self, flux: ngs.CoefficientFunction) -> np.ndarray:

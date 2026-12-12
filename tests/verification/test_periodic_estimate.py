@@ -11,10 +11,11 @@ of the two in the estimator's norm,
     \|\nabla\times e\|^2 + k_0^2\,\|\sqrt{\varepsilon_r}\,e\|^2,
 
 relative to the order-p field's, integrated by a collapsed Gauss rule of 4
-points per direction (the integrand is a polynomial of degree 2(p + 2) - 2
-times a piecewise-constant weight, and the rule is exact to degree 7; the
+points per direction. The integrand is a polynomial of degree 2(p + 2) (the
+mass term $|e_{ref}|^2$; 8 at p = 2, 10 at p = 3) times a piecewise-constant
+weight, so the rule is not exact; it is chosen by measured sensitivity: the
 effectivity moved by under 1 % from 4 to 5 points in `test_open_estimate`,
-whose rule this is).
+whose rule this is.
 
 Each case's effectivity (estimate over true error) must lie in the field band
 (0.9, 1.8), as the field estimates of the open cases do. Measured (ostau,
@@ -177,7 +178,15 @@ def test_the_field_estimate_of_a_floquet_grating_drops_under_refinement(tmp_path
     rate = 3 * math.log2(estimates[0] / estimates[-1]) / BISECTIONS
     assert RATE_BAND[0] < rate < RATE_BAND[1], (rate, estimates)
     change = effectivities[1] / effectivities[0] - 1
-    assert abs(change) < 0.10, effectivities
+    # Each level sits in the field band, and the effectivity drifts by +8.2 %
+    # over the bisections (measured: the estimate is still pre-asymptotic at 576
+    # tets). A broken pairing at the seams reads 7-20 % low per element there
+    # and is not shift invariant, so it lands the effectivity under the band
+    # or moves it by more than the pre-asymptotic drift; 0.15 leaves a margin
+    # of about 1.8 over the measured drift.
+    for effectivity in effectivities:
+        assert FIELD_BAND[0] < effectivity < FIELD_BAND[1], effectivities
+    assert abs(change) < 0.15, effectivities
 
 
 #: `refine_mesh`'s tolerance on F2, order 2, 25 degrees; cycle 0's estimate is

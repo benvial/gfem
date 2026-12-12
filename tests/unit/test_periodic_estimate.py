@@ -162,7 +162,7 @@ def _refusal(result, estimator, model):
     return caught.value
 
 
-def test_a_lumped_port_cell_with_pec_walls_is_estimated_plain_and_under_bloch(c1_model):
+def test_a_lumped_port_cell_with_pmc_walls_is_estimated_plain_and_under_bloch(c1_model):
     # PMC y walls (the default) are natural surfaces: the phased recovery holds
     # their trace DOFs at zero
     for wave_vector in (None, pc.C1_K):

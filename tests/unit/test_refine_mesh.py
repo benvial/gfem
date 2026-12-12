@@ -24,6 +24,7 @@ import structured_meshes as sm
 import gfem
 from gfem._engine import estimate
 from gfem._engine.estimate import FluxRecovery
+from gfem._estimate_admission import _check_periodic_refinement
 from gfem.refinement import _dorfler, _track_mode
 from gfem.solve import _solve
 
@@ -541,6 +542,18 @@ def test_unsupported_problems_raise_before_any_solve(tmp_path, key, feature):
     assert isinstance(caught.value, NotImplementedError)
 
 
+@pytest.mark.usefixtures("no_solve")
+def test_a_curved_periodic_mesh_raises_before_any_solve():
+    # a stub of the two attributes the refusal reads: a periodic pairing and a
+    # curved mesh (no curved fixture carries a periodic pair)
+    model = types.SimpleNamespace(
+        _periodic=("pair",), mesh=types.SimpleNamespace(curved=True)
+    )
+    with pytest.raises(gfem.MeshRefinementUnsupportedError) as caught:
+        _check_periodic_refinement(model, gfem.Driven(1e9), (gfem.FieldEstimator(),))
+    assert caught.value.feature == "curved periodic mesh"
+
+
 @pytest.mark.parametrize(
     ("key", "feature"),
     [("periodic", "periodic"), ("floquet_port", "floquet port")],
@@ -550,7 +563,9 @@ def test_a_quantity_estimate_on_a_periodic_cell_raises_before_any_solve(
     tmp_path, key, feature
 ):
     model, problem, options = mpi_cases.refused(key, tmp_path)
-    with pytest.raises(gfem.MeshRefinementUnsupportedError, match="field") as caught:
+    with pytest.raises(
+        gfem.MeshRefinementUnsupportedError, match="FieldEstimator"
+    ) as caught:
         gfem.refine_mesh(
             model,
             problem,
