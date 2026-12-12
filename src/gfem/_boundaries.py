@@ -1127,8 +1127,10 @@ class FloquetPort:
     are :math:`(m, 0)`, and the field carries one polarization, ``"TE"`` for
     :math:`E_z` and ``"TM"`` for :math:`H_z`. In-plane incidence only: the
     Bloch wave vector lies along the pair; conical incidence reads the section
-    as a slab with `Mesh.from_gmsh_cross_section`. A 2D cell with a Floquet
-    port has no derivative in this version.
+    as a slab with `Mesh.from_gmsh_cross_section`. On a 2D cell S differentiates
+    with respect to the materials, the node positions, the Bloch wave vector
+    and a lossless half-space medium; an absorbing half-space medium raises
+    `gfem.NonDifferentiableError`.
 
     Attributes:
         name: The port's name; ports index S-parameters by name, in the

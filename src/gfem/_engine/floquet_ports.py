@@ -278,7 +278,7 @@ def projections(
     surface_orders: SurfaceOrders,
     row: int = 0,
 ) -> np.ndarray:
-    """``(unpaired ndof, 2 n_o)``: ``v = ∫ N · ψ dS`` per (order, polarization).
+    r"""``(unpaired ndof, 2 n_o)``: ``v = ∫ N · ψ dS`` per (order, polarization).
 
     κ and the reference vectors at the table's row ``row``, the output
     grid's first frequency: one wave vector holds at every frequency of a
@@ -286,8 +286,9 @@ def projections(
     Zero on the unpaired space's fixed DOFs.
 
     On a 2D mesh the space is scalar (H1) and the line's one polarization
-    column holds ``∫ N ψ ds`` with ``ψ`` the order's phase times the
-    :math:`z` component of its TE reference; the other column is zero.
+    column holds :math:`\int N\,\psi\,\mathrm{d}s` with ``ψ`` the order's
+    phase times the :math:`z` component of its TE reference; the other column
+    is zero.
     """
     # ψ oscillates across the face: integrate it above the default rule
     ds = _pinned_ds(built, order, surface_orders.face.surface)

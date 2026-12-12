@@ -29,6 +29,7 @@ import scipy.constants
 from numpy.typing import ArrayLike
 
 from gfem._checks import is_traced, require_fixed_frequency
+from gfem._dim2 import SLAB
 from gfem._pytree import NamedValues, register_fields
 from gfem._symmetry import refuse_planes
 from gfem._text import hertz, hertz_band
@@ -473,7 +474,7 @@ def _check_blocks(blocks: list[Block]) -> None:
                 "lines and areas with one gfem.Periodic pair) is not available "
                 "in this version: a Floquet cascade joins the ports of both "
                 "polarizations of 3D periodic cells. Read S of the cell, or "
-                "read the section as a slab with gfem.Mesh.from_gmsh_cross_section."
+                f"{SLAB}."
             )
     freq = blocks[0].s.frequency
     for i, blk in enumerate(blocks):

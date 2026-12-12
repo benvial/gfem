@@ -193,15 +193,15 @@ def test_a_quasi_periodic_field_is_interpolated_at_discretization_level(
 ):
     r"""$e^{-i(k_x x + k_y y)}$ lies in the periodic space up to interpolation error.
 
-    Interpolating at equispaced nodes of spacing :math:`h/p` leaves at most
-    :math:`(kh)^{p+1} / (4 (p+1)\,p^{p+1})` per unit amplitude along a line of
-    length :math:`h`, with :math:`h` the longest edge and :math:`k = 1.5 k_0`
-    the wave number in the glass. Here :math:`h = 0.1\sqrt{2}\,\mu	ext{m}`,
-    so :math:`kh = 1.33` and the bounds are 2.4e-2, 2.4e-3 and 2.1e-4; the gates
+    Interpolating at equispaced nodes of spacing $h/p$ leaves at most
+    $(kh)^{p+1} / (4 (p+1)\,p^{p+1})$ per unit amplitude along a line of
+    length $h$, with $h$ the longest edge and $k = 1.5 k_0$
+    the wave number in the glass. Here $h = 0.1\sqrt{2}\,\mu\text{m}$,
+    so $kh = 1.33$ and the bounds are 2.4e-2, 2.4e-3 and 2.1e-4; the gates
     are twice those, for the second direction of the triangle and the
-    :math:`L^2` mean (the measured errors are 7e-3, 4e-4 and 4e-5, well
+    $L^2$ mean (the measured errors are 7e-3, 4e-4 and 4e-5, well
     inside). A phase of the wrong sign or an unpaired twin puts an
-    :math:`O(1)` error here.
+    $O(1)$ error here.
     """
     model = cell(mesh)
     op = operator(model, order)
@@ -229,11 +229,15 @@ def test_the_space_phase_is_the_bloch_phase_first_to_second(mesh):
     scale = op.built.scale
     gf = ngs.GridFunction(op.space)
     gf.Set(ngs.exp(-1j * KX * ngs.x * scale))
-    # the field at a point of the first line and at its twin: ratio exp(-i k a)
+    # the field at a point of the first line and at its twin: ratio exp(-i k a).
+    # Both points are mesh vertices, where the interpolant takes the exponential's
+    # own values: the ratio of two unit-modulus numbers, each good to an ulp, with
+    # a phase of 1.9 rad, so round-off of a few 1e-16 (measured 6e-16); the gate
+    # is 1e-13, two orders above, still far below any wrong phase
     mip = op.built.mesh
     left = complex(gf(mip(0.0, 0.25)))
     right = complex(gf(mip(A, 0.25)))
-    assert right / left == pytest.approx(cmath.exp(-1j * KX * A * 1e-6), abs=1e-6)
+    assert right / left == pytest.approx(cmath.exp(-1j * KX * A * 1e-6), abs=1e-13)
 
 
 # --- what a 2D cell refuses -----------------------------------------------------
