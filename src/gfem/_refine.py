@@ -10,7 +10,14 @@ NumPy:
   its longest, so faces follow their tetrahedra.
 
 Edges are ordered globally by length, then by their sorted node ids, so the
-result does not depend on anything but the mesh and the mark. A child keeps
+result does not depend on anything but the mesh and the mark.
+
+On a periodic mesh the split set is closed under the pairs' translations, so
+the two surfaces of a pair stay twins: a split edge's twin edges (only those
+present in the current cells) split with it, and their midpoints become twin
+nodes. Edges are then ordered by their image on the pairs' first surfaces
+(length, then key of the image, then own key): twin edges tie exactly, so twin
+faces bisect alike. A child keeps
 its parent's node order with one vertex replaced by the midpoint, so it keeps
 the parent's orientation; unrefined elements keep their relative order, old
 nodes keep their indices and midpoints are appended.
@@ -74,7 +81,7 @@ class Refinement:
     triangle_parents: np.ndarray
 
 
-def bisect(mesh: Mesh, marked) -> tuple[Mesh, Refinement]:
+def bisect(mesh: Mesh, marked, pairings=()) -> tuple[Mesh, Refinement]:
     """Bisect the marked tetrahedra, and their neighbours until the mesh conforms.
 
     The mesh is bisected at its current node coordinates, which become the
@@ -85,13 +92,16 @@ def bisect(mesh: Mesh, marked) -> tuple[Mesh, Refinement]:
     Args:
         mesh: The mesh to refine (concrete node coordinates).
         marked: Boolean mask over the mesh's tetrahedra, shape ``(n_tet,)``.
+        pairings: The mesh's periodic pairs (a model's ``_periodic``). The
+            refined mesh keeps every pair: twin surfaces bisect alike.
 
     Returns:
         The refined mesh (a new topology with no source file) and the one-level
         parent indices of its tetrahedra and triangles.
 
     Raises:
-        ValueError: ``marked`` is not a boolean mask over the tetrahedra.
+        ValueError: ``marked`` is not a boolean mask over the tetrahedra, or
+            the mesh is curved and has periodic pairs.
     """
     tets = np.asarray(mesh.tetrahedra, np.int64)
     marked = np.asarray(marked)
@@ -101,13 +111,23 @@ def bisect(mesh: Mesh, marked) -> tuple[Mesh, Refinement]:
             f"per tetrahedron; got {marked.dtype} of shape {marked.shape}."
         )
     old = mesh._topology  # noqa: SLF001
-    splits = _Splits(np.asarray(mesh.nodes, dtype=float))
+    if pairings and old.volume_midnodes is not None:
+        raise ValueError(
+            "Cannot bisect a curved mesh with periodic pairs: a mid-edge node "
+            "off a seam has no twin to keep it on the pair's translation."
+        )
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    splits = _Splits(nodes, _Twins(len(nodes), pairings) if pairings else None)
     if old.volume_midnodes is not None:
         splits.use_mid_nodes(
             tets, old.volume_midnodes, old.surface_elements, old.surface_midnodes
         )
     first = tets[marked]
-    splits.add(np.unique(_longest_edge_keys(splits.x, first, _TET_EDGE_PAIRS)))
+    splits.close(
+        np.unique(_longest_edge_keys(splits.x, first, _TET_EDGE_PAIRS, splits.twins)),
+        tets,
+        _TET_EDGE_PAIRS,
+    )
     tets, tet_parents = _bisect_cells(
         splits, tets, np.arange(len(tets)), _TET_EDGE_PAIRS, grow=True
     )
@@ -173,7 +193,7 @@ def refine_model(model: Model, marked) -> tuple[Model, Refinement]:
     """
     _check_concrete(model)
     _check_quality(model.mesh, model._domain.active, stacklevel=2)  # noqa: SLF001
-    fine, refinement = bisect(model.mesh, marked)
+    fine, refinement = bisect(model.mesh, marked, model._periodic)  # noqa: SLF001
     return transfer_design(model, fine, refinement), refinement
 
 
@@ -323,8 +343,9 @@ def _check_concrete(model: Model) -> None:
 class _Splits:
     """The split edges, by key, with their midpoint node ids; and all nodes."""
 
-    def __init__(self, nodes: np.ndarray) -> None:
+    def __init__(self, nodes: np.ndarray, twins: _Twins | None = None) -> None:
         self.x = nodes
+        self.twins = twins
         self.keys = np.empty(0, np.int64)
         self.mids = np.empty(0, np.int64)
         # a curved mesh's mid-edge node of every edge, by sorted edge key
@@ -404,6 +425,30 @@ class _Splits:
     def midpoint(self, keys: np.ndarray) -> np.ndarray:
         return self.mids[np.searchsorted(self.keys, keys)]
 
+    def close(self, keys: np.ndarray, cells: np.ndarray, pairs: np.ndarray) -> None:
+        """Split these new edges (unique, sorted keys) and their twins.
+
+        Without pairings this is `add`. With them, the split set is closed
+        under the twin maps, keeping only twin edges that are an edge of
+        ``cells`` (two seam nodes off the seam have no twin edge), and the
+        midpoints of twin split edges are registered as twins.
+        """
+        twins = self.twins
+        if twins is None:
+            self.add(keys)
+            return
+        present = np.unique(_keys(cells[:, pairs[:, 0]], cells[:, pairs[:, 1]]))
+        todo = keys
+        while len(todo):
+            self.add(todo)
+            twins.grow(len(self.x))
+            nxt = [np.empty(0, np.int64)]
+            for ta, tb in twins.images(todo // _KEY_BASE, todo % _KEY_BASE):
+                k = _keys(ta, tb)
+                nxt.append(k[np.isin(k, present) & ~self.has(k)])
+            todo = np.unique(np.concatenate(nxt))
+        twins.pair_midpoints(self.keys, self.mids, self.has, self.midpoint)
+
     def add(self, keys: np.ndarray) -> None:
         """Split these new edges (unique, sorted keys): append their midpoints.
 
@@ -429,16 +474,91 @@ def _keys(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.minimum(a, b) * _KEY_BASE + np.maximum(a, b)
 
 
-def _longest_local_edge(x: np.ndarray, cells: np.ndarray, pairs: np.ndarray):
-    """Per cell, its longest local edge: by length, then the larger edge key."""
+class _Twins:
+    """Per pair, each node's twin across it (-1: none), grown with the nodes.
+
+    ``forward`` maps a node of the pair's first surface to its twin on the
+    second, ``backward`` the other way.
+    """
+
+    def __init__(self, n: int, pairings) -> None:
+        self.forward, self.backward = [], []
+        for p in pairings:
+            f = np.full(n, -1, np.int64)
+            b = np.full(n, -1, np.int64)
+            f[p.first_nodes] = p.second_nodes
+            b[p.second_nodes] = p.first_nodes
+            self.forward.append(f)
+            self.backward.append(b)
+
+    def grow(self, n: int) -> None:
+        """Extend every map to ``n`` nodes, the new ones without a twin."""
+        for maps in (self.forward, self.backward):
+            for i, m in enumerate(maps):
+                if len(m) < n:
+                    maps[i] = np.concatenate([m, np.full(n - len(m), -1, np.int64)])
+
+    def canonical(self, a: np.ndarray, b: np.ndarray):
+        """Each edge's image on the first surfaces: maps applied until none moves.
+
+        An edge moves under a pair only when both its nodes have a twin
+        across it. A translation toward the first surface strictly shrinks the
+        coordinate along its axis, so the loop ends.
+        """
+        a, b = a.copy(), b.copy()
+        moved = True
+        while moved:
+            moved = False
+            for m in self.backward:
+                ok = (m[a] >= 0) & (m[b] >= 0)
+                if ok.any():
+                    a[ok], b[ok] = m[a[ok]], m[b[ok]]
+                    moved = True
+        return a, b
+
+    def images(self, a: np.ndarray, b: np.ndarray):
+        """The twin edges of edges ``(a, b)``, one step across every pair."""
+        for maps in (self.forward, self.backward):
+            for m in maps:
+                ok = (m[a] >= 0) & (m[b] >= 0)
+                yield m[a[ok]], m[b[ok]]
+
+    def pair_midpoints(self, keys, mids, has, midpoint) -> None:
+        """Register the midpoints of twin split edges as twins (idempotent)."""
+        a, b = keys // _KEY_BASE, keys % _KEY_BASE
+        for f, bw in zip(self.forward, self.backward, strict=True):
+            ok = (f[a] >= 0) & (f[b] >= 0)
+            twin = _keys(f[a[ok]], f[b[ok]])
+            found = has(twin)
+            m1, m2 = mids[ok][found], midpoint(twin[found])
+            f[m1], bw[m2] = m2, m1
+
+
+def _longest_local_edge(
+    x: np.ndarray, cells: np.ndarray, pairs: np.ndarray, twins: _Twins | None = None
+):
+    """Per cell, its longest local edge: by length, then the larger edge key.
+
+    With twins the length and the key are those of the edge's image on the
+    first surfaces, then the edge's own key: equal on twin edges, and a total
+    order, so twin cells pick twin edges.
+    """
     a, b = cells[:, pairs[:, 0]], cells[:, pairs[:, 1]]
-    length = np.linalg.norm(x[a] - x[b], axis=-1)
+    if twins is None:
+        length = np.linalg.norm(x[a] - x[b], axis=-1)
+        tied = length == length.max(axis=1, keepdims=True)
+        return np.argmax(np.where(tied, _keys(a, b), -1), axis=1)
+    ca, cb = twins.canonical(a.ravel(), b.ravel())
+    ca, cb = ca.reshape(a.shape), cb.reshape(b.shape)
+    length = np.linalg.norm(x[ca] - x[cb], axis=-1)
     tied = length == length.max(axis=1, keepdims=True)
+    image = _keys(ca, cb)
+    tied &= image == np.where(tied, image, -1).max(axis=1, keepdims=True)
     return np.argmax(np.where(tied, _keys(a, b), -1), axis=1)
 
 
-def _longest_edge_keys(x, cells, pairs) -> np.ndarray:
-    k = _longest_local_edge(x, cells, pairs)
+def _longest_edge_keys(x, cells, pairs, twins=None) -> np.ndarray:
+    k = _longest_local_edge(x, cells, pairs, twins)
     rows = np.arange(len(cells))
     return _keys(cells[rows, pairs[k, 0]], cells[rows, pairs[k, 1]])
 
@@ -456,7 +576,7 @@ def _bisect_cells(splits: _Splits, cells, parents, pairs, *, grow: bool):
         if not active.any():
             return cells, parents
         hit = cells[active]
-        k = _longest_local_edge(splits.x, hit, pairs)
+        k = _longest_local_edge(splits.x, hit, pairs, splits.twins)
         rows = np.arange(len(hit))
         i, j = pairs[k, 0], pairs[k, 1]
         keys = _keys(hit[rows, i], hit[rows, j])
@@ -466,7 +586,7 @@ def _bisect_cells(splits: _Splits, cells, parents, pairs, *, grow: bool):
                 raise RuntimeError(
                     "Bisection left a surface triangle split off its longest edge."
                 )
-            splits.add(np.unique(keys[new]))
+            splits.close(np.unique(keys[new]), cells, pairs)
         mid = splits.midpoint(keys)
         if grow and splits.curved:
             _face_nodes(splits, hit, rows, i, j)
