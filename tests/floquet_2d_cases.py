@@ -20,14 +20,15 @@ EPS_GLASS = 2.25
 PORT_POLARIZATION = {"Ez": "TE", "Hz": "TM"}
 
 
-def _write_cell(path, *, a, nx, y0=-0.5, y1=0.5, ny=10, ridge=None):
+def _write_cell(path, *, a, nx, y0=-0.5, y1=0.5, ny=10, ridge=None, split=False):
     """A gmsh 2.2 file of the cell in um, triangles and lines only.
 
     Every square splits along one diagonal, so the left and right lines match
     node for node. Areas ``air`` (y > 0), ``glass`` (y < 0) and, where
     ``ridge = (width, height)`` is given, ``ridge`` (0 < y < height,
     x < width) of the glass's material; lines ``left``, ``right``, ``bottom``,
-    ``top``.
+    ``top``. With ``split`` the bottom line is two lines, ``bottom_a`` (the
+    left half of the period) and ``bottom_b``.
     """
     xs = np.round(np.linspace(0.0, a, nx + 1), 9)
     ys = np.round(np.linspace(y0, y1, ny + 1), 9)
@@ -40,6 +41,8 @@ def _write_cell(path, *, a, nx, y0=-0.5, y1=0.5, ny=10, ridge=None):
     if ridge is not None:
         names[3] = "ridge"
     lines = {4: "left", 5: "right", 6: "bottom", 7: "top"}
+    if split:
+        lines = {4: "left", 5: "right", 6: "bottom_a", 8: "bottom_b", 7: "top"}
     elements = []
     for i in range(nx):
         for j in range(ny):
@@ -53,7 +56,8 @@ def _write_cell(path, *, a, nx, y0=-0.5, y1=0.5, ny=10, ridge=None):
         elements.append((1, 4, (node(0, j), node(0, j + 1))))
         elements.append((1, 5, (node(nx, j), node(nx, j + 1))))
     for i in range(nx):
-        elements.append((1, 6, (node(i, 0), node(i + 1, 0))))
+        half = split and xs[i] >= 0.5 * a - 1e-12
+        elements.append((1, 8 if half else 6, (node(i, 0), node(i + 1, 0))))
         elements.append((1, 7, (node(i, ny), node(i + 1, ny))))
     text = ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$PhysicalNames"]
     text += [str(len(names) + len(lines))]

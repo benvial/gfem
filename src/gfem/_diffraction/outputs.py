@@ -123,8 +123,8 @@ def floquet_ports(
     On a 2D cell (a mesh of lines and areas, one pair of periodic lines) the
     orders are :math:`(m, 0)` and a port reads the one polarization of the
     solve's field: ``polarization="Ez"`` declares ``TE`` ports and
-    ``"Hz"`` declares ``TM`` ones, one per order, so the ranks of
-    ``section`` run over the orders alone.
+    ``"Hz"`` declares ``TM`` ones, one per order. ``section`` and ``facing``
+    (a Floquet cascade) are not available on a 2D cell.
 
     Where no order propagates (a total reflection), the specular order is
     declared all the same: a face without ports would be a perfect magnetic
@@ -198,6 +198,13 @@ def floquet_ports(
             f"{who}: surface {surface!r} is a line of a 2D cell, whose ports read "
             "the one field of the solve: give polarization='Ez' (TE ports) or "
             f"polarization='Hz' (TM ports), got {polarization!r}."
+        )
+    if line and (section is not None or facing is not None):
+        refuse_2d_cell(
+            model,
+            f"{who} with section=",
+            "a cascade joins the ports of both polarizations of 3D periodic "
+            "cells through a spacer, and a 2D cell has no Floquet cascade",
         )
     if polarization is not None and not line:
         raise ValueError(
@@ -758,6 +765,29 @@ def refuse_kept(cell: Cell, why: str) -> None:
             f"does not propagate; {why}. Build the ports without "
             "allow_evanescent for this output."
         )
+
+
+def refuse_2d_cell(model: Any, who: str, why: str) -> None:
+    """Raise if ``model`` is a 2D cell (a mesh of lines and areas).
+
+    A 2D cell solves one field, Ez or Hz, so what needs both polarizations of
+    an order, an angle of incidence off the plane of the mesh, or a 3D lattice
+    has no 2D reading.
+
+    Raises:
+        NotImplementedError: ``model``'s mesh is two-dimensional; ``why`` says
+            what ``who`` needs and the message names the remedy.
+    """
+    if getattr(getattr(model, "mesh", None), "dim", 3) != 2:
+        return
+    from gfem._dim2 import SLAB
+
+    raise NotImplementedError(
+        f"{who} is not available on a 2D cell (a mesh of lines and areas with one "
+        f"gfem.Periodic pair of lines): {why}. Read S, gfem.diffraction.efficiencies "
+        "and gfem.diffraction.power_balance of one Driven solve per field "
+        f"(polarization='Ez' and 'Hz'), or {SLAB}."
+    )
 
 
 def refuse_kept_model(model: Any, who: str, why: str) -> None:
@@ -1624,6 +1654,9 @@ def jones(
             sequence.
     """
     who = "jones"
+    refuse_2d_cell(
+        model, who, "a 2D solve carries one polarization, so it has no Jones matrix"
+    )
     cell = cell_of(result, model, who)
     order = check_order(order, who)
     incident_order = check_order(incident_order, who, "incident_order")

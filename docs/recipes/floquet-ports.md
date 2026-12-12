@@ -1,7 +1,7 @@
 # Floquet ports
 
-Light a periodic structure with a plane wave, and
-read the power in each diffraction order. Pair a cell's sides with {py:obj}`gfem.Periodic`
+Light a periodic structure with a plane wave and
+read each diffraction order's power. Pair a cell's sides with {py:obj}`gfem.Periodic`
 ({doc}`periodic-cell`) and close each open face, a {term}`Floquet surface`,
 with {py:obj}`gfem.FloquetPort` ports. A {term}`Floquet port` is one
 {term}`diffraction order` in one polarization; $|S|^2$ is its
@@ -67,9 +67,8 @@ for pol in ("TE", "TM"):
     print(pol, abs(s[f"T {pol}", f"R {pol}"][0] - t))  # transmission error
 ```
 
-- Both shrink with refinement or `order`; see {doc}`../verification`.
-- At normal incidence a flat interface reflects $(n_1 - n_2) / (n_1 + n_2)$ in
-  both polarizations.
+- Both shrink with refinement or `order` ({doc}`../verification`).
+- At normal incidence a flat interface reflects $(n_1 - n_2) / (n_1 + n_2)$.
 
 ## Name the orders
 
@@ -155,8 +154,7 @@ plt.show()
   `SolverOptions.floquet_order_tolerance` (1e-4), fewer the farther the face
   sits. For the propagating orders alone put it at
   $d \ge \ln(1/\mathrm{tol})/(2\alpha_1)$ ({ref}`why <floquet-face-distance>`).
-  Read the count in `result.modelled_orders` or the INFO line under
-  `gfem.log.enable()`; {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
+  `result.modelled_orders` counts them; {py:obj}`gfem.FloquetOrderCapWarning` names the remedy.
 
 ## Oblique incidence and a fixed angle across a band
 
@@ -171,8 +169,7 @@ oblique = gfem.solve(slab, tilted, options=options).s
 ```
 
 A fixed `wave_vector` holds at every frequency, so the angle changes. Give the
-frequency it holds at and the solve at f uses k f / f_ref, keeping the angle.
-Orders open as the frequency rises, so list them at the highest:
+frequency it holds at and the solve at f uses k f / f_ref. List the orders at the highest:
 
 ```python
 band = np.linspace(0.9, 1.1, 5) * f
@@ -190,7 +187,7 @@ fixed = gfem.Driven(
 sweep = gfem.solve(grating.replace(ports=ports), fixed, options=options)
 ```
 
-- Only the uniform sweep takes a wave vector. For several angles use
+- Only the uniform sweep takes a wave vector; for several angles use
   `gfem.diffraction.angle_sweep` ({doc}`diffraction-efficiency`).
 
 ## Polarization
@@ -238,9 +235,8 @@ grad = jax.grad(efficiency_of)(jnp.full(n, 4.0))
 
 - Build objectives from $|S|^2$, $|S|$ or $\operatorname{Re} S$; the row of an
   evanescent order is exactly 0, so take dB after optimizing.
-- A pixel design takes {py:obj}`gfem.design.LayerGrid` with `periodic=(True, False)`.
-- For finite differences keep orders away from a {term}`Rayleigh anomaly`,
-  where $|S|$ varies as $\sqrt{|\gamma|}$.
+- A pixel design takes {py:obj}`gfem.design.LayerGrid`, `periodic=(True, False)`.
+- Keep finite differences away from a {term}`Rayleigh anomaly`.
 
 ## Angular sensitivity
 
@@ -271,8 +267,7 @@ check = (efficiency_at(theta0 + h, eps0) - efficiency_at(theta0 - h, eps0)) / (2
 ## A fed cell
 
 A phased-array element: a feed in the cell, a Floquet port on its open face, the
-scan angle set by `wave_vector`. S gives the active reflection and the
-efficiency into each order:
+scan angle in `wave_vector`:
 
 ```python
 element = gfem.Model(
@@ -292,8 +287,43 @@ active_reflection = scan["feed", "feed"][0]
 ```
 
 - A Floquet row's reference impedance is the order's wave impedance,
-  $\eta / \cos\theta$ for TE and $\eta \cos\theta$ for TM, NaN where it does
-  not propagate (`scan.z_ref`).
+  $\eta / \cos\theta$ for TE and $\eta \cos\theta$ for TM (`scan.z_ref`).
+
+## A 1D grating on a 2D cell
+
+A grating constant along $z$ is a plane ({doc}`2d-models`): one
+{py:obj}`gfem.Periodic` pair of lines, the open lines Floquet surfaces. A line
+port reads order `(m, 0)` in $E_z$ (`polarization="Ez"`, port `"TE"`) or $H_z$
+(`"Hz"`, `"TM"`); `wave_vector` is in-plane.
+
+```python
+line = gfem.Mesh.from_gmsh("grating_line.msh", length_unit="um")  # triangles
+bare = gfem.Model(
+    line,
+    materials={
+        "air": air,
+        "glass": gfem.Material(eps_r=2.25),
+        "ridge": gfem.Material(eps_r=4.0),
+    },
+    boundaries=[gfem.Periodic(("left", "right"))],
+)
+k = bare.bloch_wave_vector("top", f, theta=np.radians(20.0))  # (kx, 0, 0)
+ports = [
+    port
+    for face in ("top", "bottom")
+    for port in gfem.diffraction.floquet_ports(
+        bare, face, f, wave_vector=k, polarization="Ez"
+    )
+]
+cell = bare.replace(ports=ports)
+problem = gfem.Driven(f, polarization="Ez", wave_vector=k, excite="top (0, 0) TE")
+line_s = gfem.solve(cell, problem, options=options).s
+```
+
+- Conical incidence, a second pair, a `wave_vector_frequency` band, layered or
+  anisotropic half-spaces and incident sources raise. For conical incidence
+  model the slab (`gfem.Mesh.from_gmsh_cross_section`, `front`/`back` paired).
+- Materials and the wave vector differentiate.
 
 ## Behind the face
 
@@ -318,8 +348,7 @@ k_te = uniaxial.bloch_wave_vector(
 
 - An absorbing medium (`tan_delta`, `conductivity`, complex $\varepsilon$, a
   permittivity law) has ports you read, never excite; $|S|^2$ is the power
-  entering it. A kept order ({doc}`periodic-stacks`) is the exception: it
-  can be excited there.
+  entering it; a kept order ({doc}`periodic-stacks`) can be excited there.
 - A `background=` with an interface beyond a face is that face's exterior; ports
   report in its outermost layer. The face's region must equal the layer it
   lies in.
@@ -334,8 +363,7 @@ k_te = uniaxial.bloch_wave_vector(
 - **Reciprocity.** The signed form holds, not the plain transpose
   ({doc}`../plane-waves-and-floquet-orders`):
   $S_{p\leftarrow q}(\mathbf{k}) = \sigma_p \sigma_q S_{-q\leftarrow -p}(-\mathbf{k})$.
-- **Moving a face.** Moving an open face and growing `offset` equally leaves
-  S unchanged.
+- **Moving a face.** Moving an open face while growing `offset` equally keeps S.
 
 ## Limits
 
@@ -344,10 +372,8 @@ k_te = uniaxial.bloch_wave_vector(
   (`Background`) or not; anything else raises `NotImplementedError`.
   `effective_medium` and `cell_response` refuse all but a plain medium
   (`cell_response` reads lossless layers).
-- **Two pairs.** Model a 1D grating as the slab `gfem.Mesh.from_gmsh_cross_section`
-  reads, its `front` and `back` faces paired too; conical incidence is the wave
-  vector's component along the slab.
-- **Which problems.** The uniform driven sweep, on `direct`, `bddc_gmres` or `pmg_gmres`,
+- **Two pairs.** A 2D cell has one pair, a slab two ({py:obj}`gfem.Mesh.from_gmsh_cross_section`).
+- **Which problems.** The uniform driven sweep (`direct`, `bddc_gmres`, `pmg_gmres`)
   and `Eigenmode` ({doc}`../modes-and-ports`); the adaptive sweep, PETSc, GPU,
   MPI and refinement raise.
 - **Gradients.** The wave vector, angle and stack planes differentiate. So do

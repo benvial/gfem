@@ -19,7 +19,7 @@ import numpy as np
 
 from gfem import _codec, _progress
 from gfem._checks import is_traced
-from gfem._diffraction.outputs import refuse_kept_model
+from gfem._diffraction.outputs import refuse_2d_cell, refuse_kept_model
 from gfem._pytree import readonly, register_fields
 from gfem.errors import NonDifferentiableError
 
@@ -544,7 +544,7 @@ def _order_arrays(parts: Sequence[DiffractionOrderResult]) -> DiffractionOrderRe
     return dataclasses.replace(first, **cat)
 
 
-def cell_response(
+def cell_response(  # noqa: PLR0915  (one tabulation: checks, resume, solve, table)
     make_cell: Callable[[float, Any], Model],
     parameter: ArrayLike,
     *,
@@ -628,6 +628,11 @@ def cell_response(
         return model
 
     model0 = concrete(p0)
+    refuse_2d_cell(
+        model0,
+        who,
+        "the table keeps both polarizations of every order, and a 2D solve carries one",
+    )
     refuse_kept_model(
         model0,
         who,

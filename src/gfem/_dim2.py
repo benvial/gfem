@@ -252,6 +252,8 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
             "A Floquet line port is read by gfem.Driven: solve the driven "
             f"problem, or {SLAB}.",
         )
+    if eigenmode and model.periodic_translations:
+        raise _refusal("An eigenmode solve of a cell with a gfem.Periodic pair", _BANDS)
 
 
 _HARMONICS = (

@@ -465,6 +465,16 @@ def _check_blocks(blocks: list[Block]) -> None:
         raise ValueError("cascade: give at least one block.")
     for blk in blocks:
         require_fixed_frequency(blk.s.frequency, "cascade")
+        # a 2D solve carries its field's polarization; a 2D Floquet cell is the
+        # only 2D block with diffraction orders
+        if blk.diffraction_orders and blk.polarization is not None:
+            raise NotImplementedError(
+                "cascade: a block with Floquet ports of a 2D cell (a mesh of "
+                "lines and areas with one gfem.Periodic pair) is not available "
+                "in this version: a Floquet cascade joins the ports of both "
+                "polarizations of 3D periodic cells. Read S of the cell, or "
+                "read the section as a slab with gfem.Mesh.from_gmsh_cross_section."
+            )
     freq = blocks[0].s.frequency
     for i, blk in enumerate(blocks):
         if blk.s.frequency != freq:
