@@ -34,12 +34,6 @@ if TYPE_CHECKING:
     from gfem.options import SolverOptions
 
 SLAB = "read the section as a slab with gfem.Mesh.from_gmsh_cross_section"
-_GRATING = (
-    "A Floquet port on a 2D periodic cell is not in this version of gfem. A 1D "
-    "grating's Floquet ports run on the slab: pair its two walls with "
-    "gfem.Periodic and its end faces with gfem.Periodic(('front', 'back')), "
-    f"give a conical incidence as the wave vector's z component, and {SLAB}."
-)
 _PAIRS = (
     "A 2D cell takes one gfem.Periodic pair of lines (a 1D grating, periodic "
     "along the pair), with an in-plane wave vector along it. A 2D photonic "
@@ -83,7 +77,6 @@ _ITEMS: tuple[tuple[Callable[[Any], bool], Callable[[Any], str], str], ...] = (
         _named,
         f"Feed the line with a WavePort on a straight exterior line, or {SLAB}.",
     ),
-    (lambda i: isinstance(i, FloquetPort), _named, _GRATING),
     (
         lambda i: isinstance(i, (Conductor, Impedance)) and i.fill is not None,
         lambda i: f"A SheetField on {_named(i)}",
@@ -252,6 +245,13 @@ def refuse_solve(model: Model, problem: Any, options: SolverOptions, comm: Any) 
     name = type(problem).__name__
     if name in _PROBLEMS:
         raise _refusal(f"A {name} problem", _PROBLEMS[name])
+    floquet = [p for p in model.ports if isinstance(p, FloquetPort)]
+    if floquet and name != "Driven":
+        raise _refusal(
+            f"A {name} problem with {_named(floquet[0])}",
+            "A Floquet line port is read by gfem.Driven: solve the driven "
+            f"problem, or {SLAB}.",
+        )
 
 
 _HARMONICS = (

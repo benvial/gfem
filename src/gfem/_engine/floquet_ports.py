@@ -266,8 +266,9 @@ def _pinned_ds(built: EngineMesh, order: int, surface: str) -> Any:
     them must use the same one.
     """
     region = boundary_region(built, (surface,))
-    rule = ngs.IntegrationRule(ngs.ET.TRIG, 2 * order + 6)
-    return ngs.ds(definedon=region, intrules={ngs.ET.TRIG: rule})
+    kind = ngs.ET.SEGM if built.mesh.dim == 2 else ngs.ET.TRIG
+    rule = ngs.IntegrationRule(kind, 2 * order + 6)
+    return ngs.ds(definedon=region, intrules={kind: rule})
 
 
 def projections(
@@ -283,6 +284,10 @@ def projections(
     grid's first frequency: one wave vector holds at every frequency of a
     solve (a fixed-angle sweep solves each frequency on its own).
     Zero on the unpaired space's fixed DOFs.
+
+    On a 2D mesh the space is scalar (H1) and the line's one polarization
+    column holds ``∫ N ψ ds`` with ``ψ`` the order's phase times the
+    :math:`z` component of its TE reference; the other column is zero.
     """
     # ψ oscillates across the face: integrate it above the default rule
     ds = _pinned_ds(built, order, surface_orders.face.surface)
@@ -291,8 +296,16 @@ def projections(
     kappa = surface_orders.rows.wave_vector[row] * built.scale  # rad per file unit
     references = (surface_orders.rows.te[row], surface_orders.rows.tm[row])
     out = np.zeros((unpaired.ndof, 2 * len(surface_orders.orders)), complex)
+    column = surface_orders.column
     for o, k in enumerate(kappa):
         phase = ngs.exp(-1j * (k[0] * ngs.x + k[1] * ngs.y + k[2] * ngs.z))
+        if column is not None:
+            sign = float(np.real(surface_orders.rows.te[row][o][2]))
+            form = ngs.LinearForm(unpaired)
+            form += sign * phase * v * ds
+            form.Assemble()
+            out[:, 2 * o + column] = form.vec.FV().NumPy() * free
+            continue
         for p, reference in enumerate(references):
             form = ngs.LinearForm(unpaired)
             psi = phase * ngs.CF(tuple(float(c) for c in reference[o]))
@@ -330,6 +343,10 @@ def floquet_couplings(
     if op.expansion is None:  # pragma: no cover - a Floquet model is periodic
         raise ValueError("A Floquet port needs the periodic space's expansion.")
     built, scale = op.built, op.built.scale
+    # a 2D cell's line face has the period for its "area" (a power per unit
+    # length of z, in file units) and a power wave carries 1/sqrt(area):
+    # the load and the row take one half power of the scale less than a
+    # face's
     grid = list(frequency if grid is None else grid)
     at = [grid.index(f) for f in frequency]  # the table's rows of the output grid
     omegas = 2 * np.pi * np.asarray(frequency, float)
@@ -344,7 +361,8 @@ def floquet_couplings(
     hosted = {p.name: p for p in floquet_ports_in(model.ports)}
     for surface, surface_orders in table.items():
         face = surface_orders.face
-        area = face.area / scale**2
+        line = face.line
+        area = face.area / scale if line else face.area / scale**2
         v = projections(built, op.expansion.space, op.order, surface_orders, at[0])
         vectors = (expansion.conj().T @ v) * free[:, None]
         n_o = len(surface_orders.orders)
@@ -353,16 +371,25 @@ def floquet_couplings(
         # an infinite λ stays a flag (scaling inf+0j would make it inf+nanj)
         lam = np.where(infinite, 0, exterior.lam_in[at].reshape(len(omegas), 2 * n_o))
         lam = lam * scale
-        modelled = np.repeat(surface_orders.modelled, 2)[None, :] & ~infinite
+        carried = np.ones(2 * n_o, bool)
+        if surface_orders.column is not None:
+            carried[:] = np.arange(2 * n_o) % 2 == surface_orders.column
+        modelled = (np.repeat(surface_orders.modelled, 2) & carried)[
+            None, :
+        ] & ~infinite
         robin = 1j * k0 * exterior.robin[at]
         # the table is in m and m²; the load 2 λ sqrt(2 Z / A) is in 1/m times
         # 1/sqrt(m²) = scale² per file unit² of area, and the row
         # sqrt(A / 2 Z) / A scale per file unit of area
-        load = scale**2 * exterior.load[at].reshape(len(omegas), 2 * n_o)
-        row = scale * exterior.row[at].reshape(len(omegas), 2 * n_o)
+        load = scale ** (1.5 if line else 2) * exterior.load[at].reshape(
+            len(omegas), 2 * n_o
+        )
+        row = scale ** (0.5 if line else 1) * exterior.row[at].reshape(
+            len(omegas), 2 * n_o
+        )
         safe = np.where(modelled, lam, 0.0)
         shift = np.where(modelled, (safe - robin[:, None]) / area, 0.0)
-        infinite = infinite & np.repeat(surface_orders.modelled, 2)[None, :]
+        infinite = infinite & (np.repeat(surface_orders.modelled, 2) & carried)[None, :]
         z = surface_orders.impedance[at].reshape(len(omegas), 2 * n_o)
         ports = []
         for port in surface_orders.ports:

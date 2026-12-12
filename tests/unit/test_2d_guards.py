@@ -47,10 +47,6 @@ MODEL_ITEMS = {
         {"ports": (gfem.LumpedPort("p", "ab", "+x"),)},
         r"LumpedPort.*WavePort on a straight exterior line",
     ),
-    "Floquet port": (
-        {"ports": (gfem.FloquetPort("f", "outer", polarization="TE"),)},
-        rf"FloquetPort.*gfem\.Periodic.*{SLAB}",
-    ),
     "two Periodic pairs": (
         {
             "boundaries": (

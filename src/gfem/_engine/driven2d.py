@@ -75,7 +75,14 @@ import scipy.constants as const
 
 from gfem import _mpi, _symmetry, _timing
 from gfem._adjoint import adjoint_tolerance
-from gfem._boundaries import PEC, PMC, Absorbing, WavePort, port_offsets
+from gfem._boundaries import (
+    PEC,
+    PMC,
+    Absorbing,
+    FloquetPort,
+    WavePort,
+    port_offsets,
+)
 from gfem._checks import frequency_unverified, is_traced
 from gfem._dim2 import refuse_anisotropic
 from gfem._domain import h1_unknowns
@@ -114,6 +121,7 @@ from gfem._engine.sensitivity import (
 )
 from gfem._engine.sweep_outputs import SweepOutputs
 from gfem._engine.system_operator import FixedPieces
+from gfem._floquet import floquet_face, floquet_ports_in, surface_lead
 from gfem._linalg import ResolvedLinearSolver
 from gfem._linalg.pieces import KeptParts
 from gfem._line_section import line_section
@@ -235,10 +243,28 @@ class Driven2DRule(DrivenRule):
         #: Per port, the sign its Hz S row and column take (`hz_signs`); ones
         #: in Ez.
         self.signs = hz_signs(model, self.polarization)
-        # no Floquet order table in 2D
-        self._host_finish({})
+        self._init_floquet(model)
         _check_low_frequency(model, problem.frequency, None, stacklevel=4)
         _check_skipped_port_modes(model, stacklevel=4)
+
+    def _init_floquet(self, model: Model) -> None:
+        """The Floquet ports of a 2D cell: refusals, faces, order table over the grid.
+
+        ``has_floquet_ports`` is whether the model has a line port on the cell's
+        open line; the order table is the host's (`_host_prepass`).
+        """
+        self.has_floquet_ports = any(isinstance(p, FloquetPort) for p in model.ports)
+        self._check_floquet_ports_2d(model)
+        self._init_faces(model)
+        if self._medium_traced or self._planes_traced:
+            raise NotImplementedError(
+                "a half-space medium behind a FloquetPort traced by JAX is not "
+                "available on a 2D mesh in this version: give the medium as "
+                "numbers"
+            )
+        orders = self._host_prepass(model, stacklevel=6)
+        self.half_spaces = {}
+        self._host_finish(orders)
 
     @staticmethod
     def _check_wave_vector(
@@ -255,6 +281,14 @@ class Driven2DRule(DrivenRule):
             "Driven",
             span=not is_traced(problem.wave_vector),
         )
+        if problem.wave_vector_frequency is not None and len(problem.frequency) > 1:
+            raise NotImplementedError(
+                "Driven.wave_vector_frequency over several frequencies (a "
+                "fixed-angle sweep) is not available on a 2D model in this "
+                "version: the Bloch phase of the cell's pair is read at one wave "
+                "vector. Solve one frequency per Driven, or give a fixed "
+                "wave_vector (a sweep at a fixed Bloch vector)."
+            )
         if problem.wave_vector is not None:
             check_bloch(
                 "Driven",
@@ -265,8 +299,38 @@ class Driven2DRule(DrivenRule):
                 sweep=problem.sweep,
             )
 
-    #: A 2D model has no Floquet port: the backward's Floquet node pass is off.
+    #: Whether the model has a Floquet port; set by the constructor.
     has_floquet_ports = False
+
+    def _check_floquet_ports_2d(self, model: Model) -> None:
+        """The refusals of a Floquet line port on a 2D cell, before any assembly.
+
+        Raises:
+            ValueError: A port's polarization is not the solve's field's.
+            NotImplementedError: A traced wave vector or medium, which the
+                order table would read on the host copy (not on a 2D cell yet).
+        """
+        ports = floquet_ports_in(model.ports)
+        if not ports:
+            return
+        field = "TE" if self.polarization == "Ez" else "TM"
+        other = "TM" if field == "TE" else "TE"
+        for port in ports:
+            if port.polarization != field:
+                raise ValueError(
+                    f"FloquetPort {port.name!r} is {port.polarization}, but a 2D "
+                    f"solve with polarization={self.polarization!r} carries "
+                    f"{field} ports only ({self.polarization} is the {field} "
+                    f"field of the plane of incidence; {other} ports go with "
+                    f"{'Hz' if self.polarization == 'Ez' else 'Ez'}). Give the "
+                    f"port polarization={field!r}, or solve the other "
+                    "polarization."
+                )
+        if self._k_traced:
+            raise NotImplementedError(
+                "a traced wave_vector with a FloquetPort on a 2D mesh is not "
+                "available in this version: pass the wave vector as numbers"
+            )
 
     @property
     def wave_faces_held(self) -> str:
@@ -430,7 +494,7 @@ class Driven2DRule(DrivenRule):
             model.mesh, self.regions, self._excluded, "h1", self.options.order
         )
 
-    def unsupported_input(self, kind: tuple) -> str | None:
+    def unsupported_input(self, kind: tuple) -> str | None:  # noqa: PLR0911
         """Why a read input cannot be differentiated here, or ``None``.
 
         A `MaterialField`'s values are differentiated, as on a 3D model, those
@@ -446,6 +510,12 @@ class Driven2DRule(DrivenRule):
         source columns (plane wave, beam, line dipole) are differentiated by
         the material fields they read through.
         """
+        if self.has_floquet_ports:
+            return (
+                "a 2D model with a FloquetPort has no derivative in this version "
+                "(its orders' projections and loads are not differentiated on a "
+                "2D mesh): wrap the inputs in jax.lax.stop_gradient"
+            )
         if is_parameter_leaf(kind):
             # the leaf's own pattern holds one source index
             (index,) = re.findall(r"\[(\d+)\]", str(kind[1]))[:1]
@@ -547,6 +617,10 @@ class Driven2DRule(DrivenRule):
             sweep=self._adaptive_sweep_info(out),
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
+            diffraction_orders=self._diffraction_orders(
+                [self.problem.frequency.index(f) for f in frequencies]
+            ),
+            modelled_orders=self._modelled_orders(model),
         )
         return result._build_offsets()  # noqa: SLF001
 
@@ -615,6 +689,8 @@ class Driven2DRule(DrivenRule):
             ),
             port_modes=self._port_modes(out),
             offsets=port_offsets(model),
+            diffraction_orders=self._diffraction_orders(out.rows),
+            modelled_orders=self._modelled_orders(model),
             **self._signed_source_leaves(out),
         )
         return result._build_offsets()  # noqa: SLF001
@@ -737,7 +813,7 @@ def _check_pec_edges(model: Model) -> None:
     """
     natural = {
         b.surface for b in model.boundaries if isinstance(b, (PEC, Absorbing))
-    } | {p.surface for p in model.ports if isinstance(p, WavePort)}
+    } | {p.surface for p in model.ports if isinstance(p, (WavePort, FloquetPort))}
     for port in model.ports:
         if not isinstance(port, WavePort):
             continue
@@ -815,7 +891,11 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
     n_y)`. Ones in Ez, where both phasings read :math:`E_z`. A port whose
     normal has :math:`n_x = n_y`, :math:`\pm(1, 1)/\sqrt{2}`, gets +1: there the 3D
     phasing integral is zero and fixes no sign, so the slab's mode may differ
-    from the 2D port's by its sign.
+    from the 2D port's by its sign. A Floquet port takes the sign of its
+    inward normal's component along the lattice frame's :math:`\hat e_3`: the
+    :math:`H_z` amplitude of a TM order is its :math:`E_t` amplitude (the 3D
+    port's) times that sign for a wave entering the cell and its opposite for
+    one leaving it.
     """
     out = np.ones(len(model.ports))
     if polarization != "Hz":
@@ -834,6 +914,15 @@ def hz_signs(model: Model, polarization: Polarization) -> np.ndarray:
         if isinstance(port, WavePort):
             n = line_section(held, port, geometry=True).frame[1]
             out[i] = -1.0 if n[1] > n[0] else 1.0
+        elif isinstance(port, FloquetPort):
+            # a TM order's H_z amplitude is the E_t amplitude of the 3D port
+            # (E along the face's lattice frame) times +1 or -1 by the way the
+            # wave travels along the frame's e3: a wave entering the cell
+            # through the face has the sign of its inward normal's e3
+            # component, the one leaving it the opposite
+            lead = surface_lead(port.surface, (port,))
+            face = floquet_face(held, port.surface, lead)
+            out[i] = 1.0 if float(face.normal @ face.frame[2]) > 0 else -1.0
     return out
 
 
@@ -942,10 +1031,10 @@ def _fixed(
     """The Dirichlet lines by name, and the exterior edges fixed besides them.
 
     Ez fixes the `PEC` lines. Hz fixes the `PMC` lines and every exterior edge
-    of the solve domain that no `PEC`, `Absorbing` or port line covers: the
-    default PMC, on named and unnamed edges alike; the lines of a `Periodic`
-    pair are never fixed. Edges as ``(n, 2)`` gfem
-    node pairs, sorted.
+    of the solve domain that no `PEC`, `Absorbing`, wave port or Floquet port
+    line covers: the default PMC, on named and unnamed edges alike; the lines of
+    a `Periodic` pair are never fixed. Edges as ``(n, 2)`` gfem node pairs,
+    sorted.
     """
     names = PEC if polarization == "Ez" else PMC
     dirichlet = tuple(
@@ -962,7 +1051,7 @@ def _fixed(
     exterior = edges[count == 1]
     natural = {
         b.surface for b in model.boundaries if isinstance(b, (PEC, Absorbing))
-    } | {p.surface for p in model.ports if isinstance(p, WavePort)}
+    } | {p.surface for p in model.ports if isinstance(p, (WavePort, FloquetPort))}
     # a paired line is no exterior of the cell: the field continues across it
     paired = {s for p in model._periodic for s in (p.first, p.second)}  # noqa: SLF001
     tags = [mesh.region(s).tag for s in natural | paired]

@@ -5578,7 +5578,12 @@ def _floquet_prepass(
     Floquet ports.
     """
     orders = _floquet.order_table(
-        model, grid, wave_vectors(problem, grid), options, problem.sources
+        model,
+        grid,
+        wave_vectors(problem, grid),
+        options,
+        problem.sources,
+        polarization=problem.polarization,
     )
     if problem.wave_vector_frequency is not None:
         for port in _floquet.floquet_ports_in(model.ports):
