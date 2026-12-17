@@ -193,9 +193,9 @@ _BEND_STEPS = 32
 # Two eigenvalues this close (relative) are one mode found twice.
 _SAME_MODE = 1e-6
 # On a section with a metal the shift sits above the plasmon estimate's
-# Re n^2 by this fraction of it, or by `_LOSS_MARGIN` |Im n^2| if more: a
-# lossy mode near the shift then stays below it, where the rank and the
-# climb expect it.
+# $\mathrm{Re}\,n^2$ by this fraction of it, or by `_LOSS_MARGIN`
+# $|\mathrm{Im}\,n^2|$ if more: a lossy mode near the shift then stays below
+# it, where the rank and the climb expect it.
 _PLASMON_MARGIN = 0.1
 _LOSS_MARGIN = 2.0
 # How many times one exact solve on a section with a metal may raise its
@@ -1625,6 +1625,7 @@ class _Greedy:
             self.k_max[j] = max(self.k_max[j], _SLOW_WAVE * beta)
         if slowest is not None and j == 0:
             self._warn_slow(slowest, start)
+            self._carry_climb(-self.shift[0] / k0**2 / start)
         lam, vecs, res, share, _ = scan
         return _Candidates(
             lam=lam[ranked],
@@ -1633,6 +1634,25 @@ class _Greedy:
             share=share[ranked],
             factor=factor if self.dispersive_modes else None,
         )
+
+    def _carry_climb(self, ratio: float) -> None:
+        r"""Carry the cold start's climb to the other frequencies.
+
+        The estimate that missed a slower mode at the first frequency
+        undershoots the same way at the others (the missed mode is a feature
+        of the geometry, whose index changes slowly with the frequency): their
+        shifts and :math:`k_{max}` rise by the same :math:`n^2` ratio
+        ``ratio`` of the first frequency's final shift to its start (the
+        wavenumber :math:`k_{max}` by its square root), so that a tracked
+        frequency's exact solve does not climb again. Only a rise: a lower
+        shift or window would drop a mode the estimate caught.
+        """
+        if not ratio > 1:
+            return
+        metal = np.array([e is not None for e in self.plasmon])
+        metal[0] = False
+        self.shift[metal] *= ratio
+        self.k_max[metal] *= math.sqrt(ratio)
 
     def _live(self, scan: _Scan, j: int) -> np.ndarray:
         """Which pairs of ``scan`` are converged, propagating and off the layer.
@@ -1684,14 +1704,23 @@ class _Greedy:
         scan = self._window_scan(j, pencil)
         k0 = self.k0[j]
         n2, n2_first = -scan.lam / k0**2, -first / k0**2
-        # mode 1 found again by this scan agrees to the eigensolver's accuracy
-        slower = self._live(scan, j) & (
-            n2.real > n2_first.real + _SAME_MODE * abs(n2_first)
-        )
+        # slower is by $\mathrm{Re}\,\beta$, as the rank is (`_ranked`):
+        # $\mathrm{Re}\sqrt{n^2}$ of the pair against mode 1's, within the
+        # eigensolver's accuracy
+        beta = np.sqrt(n2 + 0j).real
+        beta_first = np.sqrt(n2_first + 0j).real
+        slower = self._live(scan, j) & (beta > beta_first * (1 + _SAME_MODE))
         if slower.any():
-            return complex(n2[slower][np.argmax(n2[slower].real)])
+            return complex(n2[slower][np.argmax(beta[slower])])
         top = -(self.k_max[j] ** 2)
-        reach = np.abs(scan.lam - top).max() if len(scan.lam) else 0.0
+        # the disc's reach: its converged pairs only (an unconverged pair of
+        # the scan says nothing about how far the converged spectrum extends)
+        converged = scan.res < _UNCONVERGED
+        reach = (
+            np.abs(scan.lam[converged] - top).max()
+            if len(scan.lam) and converged.any()
+            else 0.0
+        )
         if reach >= abs(first - top) * (1 - _SAME_MODE):
             return None
         raise PortModeError(
@@ -3119,6 +3148,11 @@ def _covers(lam: np.ndarray, estimates: np.ndarray | None) -> bool:
     return True
 
 
+def _k0(section: PortSection | LineSection, frequency: float) -> float:
+    """:math:`k_0` of ``frequency`` (Hz) per local unit: no search, no estimate."""
+    return 2 * math.pi * frequency / scipy.constants.c * section.scale
+
+
 def _wavenumbers(
     section: PortSection | LineSection, frequency: float
 ) -> tuple[float, float, float]:
@@ -3171,7 +3205,7 @@ def _check_forward_power(
     if metal and power.real <= 0:
         raise PortModeError(
             f"{who}: mode {mode} at {hertz(frequency)} carries its power against "
-            "its phase direction (Re P < 0), as a plasmon above its resonance "
+            "its phase direction (Re P <= 0), as a plasmon above its resonance "
             "does; such a port mode is not supported in this version of gfem. "
             "Leave out the frequencies near the surface plasmon resonance, or "
             "use a LumpedPort."
@@ -3205,7 +3239,7 @@ def _search(
 ) -> tuple[float, float, float, PlasmonEstimate | None]:
     """`_wavenumbers`, and the plasmon estimate of a section with a metal."""
     k0_si = 2 * math.pi * frequency / scipy.constants.c
-    k0 = k0_si * section.scale
+    k0 = _k0(section, frequency)
     n2_shift, n2_max = section.index_squared(
         section.max_conductivity * _Z0 / k0_si, frequency
     )

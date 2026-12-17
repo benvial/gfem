@@ -39,7 +39,7 @@ from gfem._engine.port_mode_adjoint import (
 )
 from gfem._engine.port_mode_normalization import normalize_rows
 from gfem._engine.port_rows import Mode, ModeValues, Row, RowInputs, sample_factor
-from gfem._sweep.port_mode import _branch_gamma, _wavenumbers
+from gfem._sweep.port_mode import _branch_gamma, _k0
 
 __all__ = ["LineFaceForms", "line_face", "line_pullback_row"]
 
@@ -233,7 +233,7 @@ def line_face(
         if sample not in factors:
             factors.clear()
             factors[sample] = sample_factor(space, freq[sample])
-        k0 = _wavenumbers(section, freq[n])[0]
+        k0 = _k0(section, freq[n])
         pencil = space.pencil.at(k0)
         n_modes = len(sweeps)
         field = np.zeros((len(space.free), n_modes), complex)
