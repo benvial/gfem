@@ -23,6 +23,7 @@ STACK_PAGE = dp.DOCS / "recipes" / "far-field-over-a-stack.md"
 REFUSALS = (
     dp.ROOT / "tests" / "unit" / "test_far_field.py",
     dp.ROOT / "tests" / "unit" / "test_far_field_plane_checks.py",
+    dp.ROOT / "tests" / "unit" / "test_far_field_stack_orbit.py",
 )
 #: Each item of the page's Limits (its bold lead) -> the tests that refuse it.
 LIMITS = {
@@ -53,6 +54,7 @@ STACK_LIMITS = {
         "test_a_result_of_a_distributed_solve_refuses_the_planes_gradient",
         "test_a_traced_ground_of_a_single_medium_background_is_refused",
     ),
+    "Symmetry planes": ("test_a_z_plane_over_a_stack_with_traced_heights_is_refused",),
     "A declared PEC ground only": (
         "test_far_field_refuses_a_pmc_wall_over_a_stack",
         "test_far_field_refuses_an_undeclared_ground_under_a_stack",
