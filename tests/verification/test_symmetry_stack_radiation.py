@@ -172,8 +172,11 @@ def _read(result, model, name, theta, phi):
     return gfem.far_field(result, name, theta=theta, phi=phi, model=model)
 
 
-def _compare(got, want):
+def _compare(got, want, record_property, label="amplitude"):
     assert np.abs(want).max() > 0.0
+    # the measured discrepancy, relative to the largest value
+    error = np.abs(got - want).max() / np.abs(want).max()
+    record_property(f"{label} relative error", str(error))
     np.testing.assert_allclose(got, want, rtol=RTOL, atol=RTOL * np.abs(want).max())
 
 
@@ -225,7 +228,9 @@ def stack(request, tmp_path_factory):
     return out
 
 
-def test_far_field_of_a_dipole_off_the_planes_sums_its_signed_images(stack):
+def test_far_field_of_a_dipole_off_the_planes_sums_its_signed_images(
+    stack, record_property
+):
     # the full box solves each image alone: its far field is linear in the
     # columns, so the cut box's equals the sum over the images
     full_model, full = stack["full"]
@@ -237,16 +242,18 @@ def test_far_field_of_a_dipole_off_the_planes_sums_its_signed_images(stack):
             for d in stack["images"][key]
         )
         got = _amplitude(_read(result, model, "gen", theta, phi))
-        _compare(got, want)
+        _compare(got, want, record_property)
 
 
-def test_a_dipole_on_the_plane_has_the_full_boxs_power_and_directivity(stack):
+def test_a_dipole_on_the_plane_has_the_full_boxs_power_and_directivity(
+    stack, record_property
+):
     full_model, full = stack["full"]
     model, result = stack["x"]
     theta, phi = stack["theta"], stack["phi"]
     want = _read(full, full_model, "on", theta, phi)
     got = _read(result, model, "on", theta, phi)
-    _compare(_amplitude(got), _amplitude(want))
+    _compare(_amplitude(got), _amplitude(want), record_property)
     np.testing.assert_allclose(
         np.asarray(got.radiated_power), np.asarray(want.radiated_power), rtol=RTOL
     )
@@ -255,13 +262,15 @@ def test_a_dipole_on_the_plane_has_the_full_boxs_power_and_directivity(stack):
     )
 
 
-def test_a_split_plane_reads_the_full_boxs_amplitude_power_and_directivity(stack):
+def test_a_split_plane_reads_the_full_boxs_amplitude_power_and_directivity(
+    stack, record_property
+):
     full_model, full = stack["full"]
     model, result = stack["split"]
     theta, phi = stack["theta"], stack["phi"]
     want = _read(full, full_model, "gen", theta, phi)
     got = _read(result, model, "gen", theta, phi)
-    _compare(_amplitude(got), _amplitude(want))
+    _compare(_amplitude(got), _amplitude(want), record_property)
     np.testing.assert_allclose(
         np.asarray(got.radiated_power), np.asarray(want.radiated_power), rtol=RTOL
     )
@@ -341,7 +350,9 @@ def membrane(tmp_path_factory):
 
 
 @pytest.mark.parametrize("wall", ["PMC", "PEC"])
-def test_a_z_plane_over_a_membrane_reads_the_signed_images(membrane, wall):
+def test_a_z_plane_over_a_membrane_reads_the_signed_images(
+    membrane, wall, record_property
+):
     full_model, full = membrane["full"]
     model, result = membrane[wall]
     want = sum(
@@ -349,7 +360,7 @@ def test_a_z_plane_over_a_membrane_reads_the_signed_images(membrane, wall):
         for d in membrane["images"][wall]
     )
     got = _amplitude(_read(result, model, "gen", THETA, PHI))
-    _compare(got, want)
+    _compare(got, want, record_property)
 
 
 # --- gradients by the plane heights ----------------------------------------------
@@ -403,7 +414,9 @@ def _gradient(case, names, directions, stack_at, hat):
     return float(_alone(jax.grad(objective), jnp.asarray(0.0)))
 
 
-def test_the_gradient_by_a_plane_height_of_a_cut_box_is_the_full_boxs(stack):
+def test_the_gradient_by_a_plane_height_of_a_cut_box_is_the_full_boxs(
+    stack, record_property
+):
     # the film's top over the film stack, the ground over the grounded one,
     # through the stack rebuilt from the height and the nodes moved with it
     stack_at, hat = stack["moving"]
@@ -412,4 +425,5 @@ def test_the_gradient_by_a_plane_height_of_a_cut_box_is_the_full_boxs(stack):
     full = _gradient(stack["full"], names, (theta, phi), stack_at, hat)
     cut = _gradient(stack["x"], ["gen"], (theta, phi), stack_at, hat)
     assert full != 0.0
+    record_property("gradient relative error", str(abs(cut - full) / abs(full)))
     assert abs(cut - full) <= RTOL * abs(full), (cut, full)
