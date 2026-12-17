@@ -175,14 +175,6 @@ def test_a_half_gap_matches_the_full_gap():
     assert abs(g_half - g_full) <= 2e-6 * abs(g_full)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PortMode n_g on a Drude section disagrees with the closed form and with"
-        " the central difference of its own n_eff: 1.5171-0.0012j against"
-        " 1.4775-0.0016j at 250 THz (rel 2.7e-2)"
-    ),
-)
 def test_the_interface_plasmon_group_index():
     freqs = (250e12, 450e12)
     result = gfem.solve(
@@ -191,9 +183,10 @@ def test_the_interface_plasmon_group_index():
     n_g = np.asarray(result.n_g).ravel()
     for f, got in zip(freqs, n_g, strict=True):
         ref = pc.closed_form_ng(pc.INTERFACE, f, _closed_form("INTERFACE", f))
-        # n_g = n - f dn/df: its discretization error is a small multiple of
-        # that of n (1.6e-7 here); the reference derivative is exact to ~1e-12.
-        # 1e-5 is a 60x margin; a wrong sign or a missing law term is O(1e-2)
+        # n_g = n + f dn/df: its discretization error is a small multiple of
+        # that of n; measured 1.2e-7 (250 THz) and 5.6e-7 (450 THz), the
+        # reference derivative is exact to ~1e-10. 1e-5 is an 18x margin; a
+        # wrong sign of f dn/df or a missing law term is O(1e-2)
         assert abs(got - ref) <= 1e-5 * abs(ref)
 
 

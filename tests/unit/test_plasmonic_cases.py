@@ -94,10 +94,11 @@ def test_group_index_matches_a_finite_difference(stack):
     n = pc.closed_form(layers, f, _start(stack, f))
     h = 1e-4 * f
 
-    def root(freq):
-        return pc.closed_form(layers, freq, n)
+    def k(freq):
+        # the wavenumber over 2 pi / c: n_g = c dk/d omega is its f-derivative
+        return freq * pc.closed_form(layers, freq, n)
 
-    ng_fd = root(f) - f * (root(f + h) - root(f - h)) / (2 * h)
+    ng_fd = (k(f + h) - k(f - h)) / (2 * h)
     ng = pc.closed_form_ng(layers, f, n)
     # Central difference: truncation (h/f)^2/6 times the third-derivative
     # scale ~ 1e-9, round-off 1e-14/1e-4 ~ 1e-10; the implicit form's slopes

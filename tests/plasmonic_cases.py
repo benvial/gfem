@@ -142,7 +142,7 @@ def closed_form(layers, f: float, guess: complex) -> complex:
 
 
 def closed_form_ng(layers, f: float, n: complex) -> complex:
-    r"""$n_g = n - f\,\partial_f n$ at the root ``n``, by implicit differentiation.
+    r"""$n_g = \partial_f (f n) = n + f\,\partial_f n$ at the root ``n``, implicitly.
 
     $\partial_f n = -\partial_f D / \partial_n D$, both partials by a central
     difference of the double-precision $D$ with relative step $10^{-6}$.
@@ -151,7 +151,7 @@ def closed_form_ng(layers, f: float, n: complex) -> complex:
     hf = 1e-6 * f
     d_n = (dispersion(layers, f, n + hn) - dispersion(layers, f, n - hn)) / (2 * hn)
     d_f = (dispersion(layers, f + hf, n) - dispersion(layers, f - hf, n)) / (2 * hf)
-    return n + f * d_f / d_n
+    return n - f * d_f / d_n  # dn/df = -d_f / d_n
 
 
 # --- semi-infinite forms (start points) -----------------------------------------
