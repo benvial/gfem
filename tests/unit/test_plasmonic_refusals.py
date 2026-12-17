@@ -79,7 +79,8 @@ def metal_inside(tmp_path_factory):
     )
 
 
-def test_eigenmode_refuses_a_wave_port_through_a_metal(mim, no_eigen_solve):
+@pytest.mark.usefixtures("no_eigen_solve")
+def test_eigenmode_refuses_a_wave_port_through_a_metal(mim):
     with pytest.raises(NotImplementedError) as raised:
         gfem.solve(mim, gfem.Eigenmode(target=EIGEN_TARGET), options=OPTIONS)
     message = str(raised.value)
@@ -91,7 +92,8 @@ def test_eigenmode_refuses_a_wave_port_through_a_metal(mim, no_eigen_solve):
     assert "gfem.Driven" in message  # the remedy
 
 
-def test_eigenmode_refuses_a_metal_reached_in_the_sweep_band(mim, no_eigen_solve):
+@pytest.mark.usefixtures("no_eigen_solve")
+def test_eigenmode_refuses_a_metal_reached_in_the_sweep_band(mim):
     # the target 2.6e15 Hz is above the plasma frequency 2.183e15 Hz (Re eps =
     # 0.29 > 0), and the band's lower end 0.7 * 2.6e15 = 1.82e15 Hz is below it
     # (Re eps = -0.44 < 0)
@@ -99,7 +101,8 @@ def test_eigenmode_refuses_a_metal_reached_in_the_sweep_band(mim, no_eigen_solve
         gfem.solve(mim, gfem.Eigenmode(target=2.6e15), options=OPTIONS)
 
 
-def test_eigenmode_keeps_a_metal_away_from_its_ports(metal_inside, no_eigen_solve):
+@pytest.mark.usefixtures("no_eigen_solve")
+def test_eigenmode_keeps_a_metal_away_from_its_ports(metal_inside):
     # the rule passes its static checks and reaches the (patched) port sweep
     with pytest.raises(_SolvedError):
         gfem.solve(metal_inside, gfem.Eigenmode(target=EIGEN_TARGET), options=OPTIONS)
@@ -108,7 +111,8 @@ def test_eigenmode_keeps_a_metal_away_from_its_ports(metal_inside, no_eigen_solv
 S21 = gfem.QuantityEstimator(s=("p2", "p1"))
 
 
-def test_the_s_estimate_refuses_a_plasmonic_wave_port(mim, reaches_solve):
+@pytest.mark.usefixtures("reaches_solve")
+def test_the_s_estimate_refuses_a_plasmonic_wave_port(mim):
     with pytest.raises(gfem.MeshRefinementUnsupportedError) as raised:
         gfem.refine_mesh(mim, gfem.Driven([DEEP_F]), estimator=S21, options=OPTIONS)
     assert raised.value.feature == "plasmonic wave port"
@@ -120,7 +124,8 @@ def test_the_s_estimate_refuses_a_plasmonic_wave_port(mim, reaches_solve):
     assert "gfem.FieldEstimator()" in message  # the remedy
 
 
-def test_a_field_estimate_is_admitted_on_a_plasmonic_wave_port(mim, reaches_solve):
+@pytest.mark.usefixtures("reaches_solve")
+def test_a_field_estimate_is_admitted_on_a_plasmonic_wave_port(mim):
     with pytest.raises(_SolvedError):
         gfem.refine_mesh(
             mim,
