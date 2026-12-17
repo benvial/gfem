@@ -39,7 +39,9 @@ class RecoveredField:
             :math:`\|F^\ast - F_h\|/\|F_h\|` between the recovered field
             :math:`F^\ast` and the solved one :math:`F_h`, over the field's
             support (all components, real and imaginary parts); 0 for a zero
-            field. A Zienkiewicz-Zhu style indicator, not a bound on the error.
+            field. A Zienkiewicz-Zhu style indicator, not a bound on the error. NaN
+            under `jax.jit`, `jax.grad` and `jax.vmap`: it is a diagnostic of
+            concrete fields.
         quantity: The quantity of the field, e.g. ``"E"``.
         unit: Its SI unit.
         order: The polynomial order :math:`q = \max(p, 1)` of the recovered
@@ -213,11 +215,76 @@ def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int | None) 
     return _symmetry.unfold_sample(sampled, planes, source.quantity)
 
 
+class _RecoveryKernel:
+    r"""The recovered coefficients $L c$ and the transpose $L^\mathsf{T}$.
+
+    $L$ is real and linear, applied to the real and the imaginary part of a
+    complex field alike. A real linear map has the cotangent $L^\mathsf{T}\bar y$
+    in JAX's convention, without conjugation. Only the coefficients are read:
+    the mesh nodes are not differentiated.
+    """
+
+    name = "a field recovery"
+    pieces = frozenset[str]()
+    comm = None
+
+    def __init__(self, field: Field, shape: tuple[int, ...], dtype: Any) -> None:
+        self.field = field
+        self.output_specs = {"values": jax.ShapeDtypeStruct(shape, dtype)}
+        self._transpose: Any = None
+
+    def role(self, name: str) -> str:
+        del name
+        return "read"
+
+    def unsupported(self, name: str) -> str | None:
+        del name
+        return None
+
+    def describe(self, name: str) -> str:
+        return f"the field {name}"
+
+    def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        from gfem._engine import recovery
+
+        held = dataclasses.replace(self.field, coefficients=values["coefficients"])
+        return {"values": recovery.recover(held, diagnostics=False)[0]}
+
+    def backward(
+        self,
+        values: dict[str, np.ndarray],
+        cotangents: dict[str, np.ndarray],
+        wanted: tuple[str, ...],
+    ) -> dict[str, np.ndarray]:
+        if wanted != ("coefficients",):
+            raise NotImplementedError(f"no field recovery gradient for {wanted}")
+        from gfem._engine import recovery
+
+        if self._transpose is None:
+            self._transpose = recovery.Transpose(self.field)
+        ct = np.asarray(cotangents["values"])
+        grad = self._transpose(ct.real)
+        if np.iscomplexobj(values["coefficients"]):
+            grad = grad + 1j * self._transpose(ct.imag)
+        return {"coefficients": grad}
+
+
 def recovered(field: Field) -> RecoveredField:
-    """The `RecoveredField` of a concrete field on one process."""
+    """The `RecoveredField` of a field on one process, concrete or traced."""
     from gfem._engine import recovery
 
-    coefficients, order, indicator, squares = recovery.recover(field)
+    if is_traced(field.coefficients):
+        from gfem._adjoint.measure import measure
+
+        c = jnp.asarray(field.coefficients)
+        count = field.mesh.dim if field.space in ("hcurl", "hdiv") else 1
+        order = max(field.order, 1)
+        ndof = recovery.target_ndof(field)
+        kernel = _RecoveryKernel(field, (count, ndof), c.dtype)
+        coefficients = measure(kernel, {"coefficients": c})["values"]
+        indicator, squares = float("nan"), None
+    else:
+        coefficients, order, indicator, squares = recovery.recover(field)
     vector = COMPONENTS[field.space] == 3
     names = (
         [f"{field.quantity}{_AXES[k]}" for k in range(len(coefficients))]
