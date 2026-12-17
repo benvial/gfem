@@ -398,3 +398,84 @@ def slot_slab(
         boundaries=[gfem.PEC("pec")],
         ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
     )
+
+
+# --- the 2D line guide -----------------------------------------------------------
+
+
+def layered_line(
+    layers,
+    length: float = LENGTH,
+    ny: int = NZ,
+    *,
+    refine: int = 1,
+    absorbing: str | None = None,
+    path: str | Path | None = None,
+) -> gfem.Model:
+    r"""The stack of `layered_slab` as a 2D model: line ports ``p1``, ``p2``.
+
+    The layers run along $x$ from the first PEC line, the guide along $y$ from
+    the line port ``p1`` ($y = 0$) to ``p2`` ($y = L$). Its Hz mode $H_z(x)$
+    solves the same 1D problem as the slab's TM mode $H_y(x)$ (PEC is the
+    natural end of Hz), so `closed_form` is its reference too.
+
+    Args:
+        layers: The `Layer` stack from the first $x$ line.
+        length: Guide length $L$, um.
+        ny: Cells along $y$.
+        refine: Each cell (of the layers and along $y$) split into this many.
+        absorbing: ``"min"`` or ``"max"``: that $x$ line is a first-order
+            `gfem.Absorbing` line instead of PEC.
+        path: Mesh file; a temporary one by default.
+    """
+    layers = list(layers)
+    xs = [np.zeros(1)]
+    x0 = 0.0
+    for lay in layers:
+        xs.append(x0 + np.linspace(0, lay.thickness, lay.cells * refine + 1)[1:])
+        x0 += lay.thickness
+    x = np.concatenate(xs)
+    y = np.linspace(0, length, ny * refine + 1)
+    tops = np.cumsum([lay.thickness for lay in layers])
+    nx = len(x)
+    nodes = np.stack(
+        [np.tile(x, len(y)), np.repeat(y, nx), np.zeros(nx * len(y))], axis=1
+    )
+
+    def nid(i, j):
+        return i + j * nx
+
+    tris, names = [], []
+    for j in range(len(y) - 1):
+        for i in range(nx - 1):
+            xc = 0.5 * (x[i] + x[i + 1])
+            name = layers[min(int(np.searchsorted(tops, xc)), len(layers) - 1)].name
+            a, b, c, d = nid(i, j), nid(i + 1, j), nid(i + 1, j + 1), nid(i, j + 1)
+            tris += [(a, b, c), (a, c, d)]
+            names += [name, name]
+    lo = "abc" if absorbing == "min" else "pec"
+    hi = "abc" if absorbing == "max" else "pec"
+    segs, seg_names = [], []
+    for i in range(nx - 1):
+        segs += [
+            (nid(i, 0), nid(i + 1, 0)),
+            (nid(i + 1, len(y) - 1), nid(i, len(y) - 1)),
+        ]
+        seg_names += ["port1", "port2"]
+    for j in range(len(y) - 1):
+        segs += [(nid(0, j + 1), nid(0, j)), (nid(nx - 1, j), nid(nx - 1, j + 1))]
+        seg_names += [lo, hi]
+    if path is None:
+        path = Path(tempfile.mkdtemp(prefix="plasmonic_line_")) / "line.msh"
+    sm.write_msh22(path, (nodes, np.array(tris), names, np.array(segs), seg_names))
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    materials = {lay.name: gfem.Material(eps_r=lay.material) for lay in layers}
+    boundaries = [gfem.PEC("pec")] if "pec" in (lo, hi) else []
+    if absorbing is not None:
+        boundaries.append(gfem.Absorbing("abc"))
+    return gfem.Model(
+        mesh,
+        materials=materials,
+        boundaries=boundaries,
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )

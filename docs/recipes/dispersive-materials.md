@@ -183,7 +183,7 @@ neighbour's.
 | --- | --- | --- |
 | {py:obj}`gfem.Driven` | both sweeps, metals included | `Absorbing` face on a law region where $\operatorname{Re} \varepsilon \le 0$: move it into a dielectric |
 | {py:obj}`gfem.Eigenmode` | modes nearest the target | target in the {term}`unresolved band`: move or refine; a mode with non-positive {term}`energy permittivity`: use `gfem.Conductor`; `Absorbing` face beside a law: add a dielectric layer |
-| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section`, a law blend with $\operatorname{Re} \varepsilon > 0$, or a {term}`plasmonic cross-section` | a sign change in the band: split it; a metal-only section: add a dielectric; an unbound plasmon near the resonance: drop those frequencies; an absorbing edge or layer on the metal: use a PEC wall; a bend or magnetic neighbour: use a straight guide, $\mu_r = 1$; a 2D line port: solve in 3D |
+| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section`, a law blend with $\operatorname{Re} \varepsilon > 0$, or a {term}`plasmonic cross-section` | a sign change in the band: split it; a metal-only section: add a dielectric; an unbound plasmon near the resonance: drop those frequencies; an absorbing edge or layer on the metal: use a PEC wall; a bend or magnetic neighbour: use a straight guide, $\mu_r = 1$; an Ez line port: use Hz |
 | {py:obj}`gfem.Electrostatic` | the {term}`static permittivity` `law(0)` | a Drude law has none: use a `PEC` terminal |
 
 {py:obj}`gfem.interface_participation` raises on a side in a law region

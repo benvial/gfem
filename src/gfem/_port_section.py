@@ -510,12 +510,7 @@ class PortSection:
                 nn = eps[f][1].real
                 top = int(np.argmax(nn))
                 raise ValueError(
-                    f"WavePort {name!r}: every region of the port's "
-                    f"cross-section has Re eps <= 0 at {hertz(f)} (region "
-                    f"{self._region_name(top)!r}: {nn[top]:.3g}): a "
-                    "cross-section with no dielectric has no bound mode. Give "
-                    "the section a dielectric region beside the metal, or "
-                    "leave this frequency out."
+                    metal_only_message(name, self._region_name(top), nn[top], f)
                 )
         for f in frequencies:
             self._check_bound_plasmon(f, eps[f], metal[f])
@@ -547,24 +542,9 @@ class PortSection:
 
     def _check_sign_crossing(self, frequencies: list[float]) -> None:
         """Raise where a law region changes the sign of Re eps inside the grid."""
-        order = sorted(set(frequencies))
-        if len(order) < 2:
-            return
-        values = [self._law_eps(f) for f in order]
-        for g, (region, _) in enumerate(self.laws):
-            if self.law_axes and self.law_axes[g] is not None:
-                continue
-            for k in range(len(order) - 1):
-                a, b = values[k][g], values[k + 1][g]
-                if (a > 0) != (b > 0):
-                    raise ValueError(
-                        f"WavePort {self.port.name!r}: region {region!r} has Re "
-                        f"eps = {a:.3g} at {hertz(order[k])} and {b:.3g} at "
-                        f"{hertz(order[k + 1])} in the port's cross-section: a "
-                        "port mode sweep does not follow a mode across Re eps = "
-                        f"0. Split the band where Re eps crosses 0 (between "
-                        f"{hertz(order[k])} and {hertz(order[k + 1])})."
-                    )
+        check_sign_crossing(
+            self.port, self.laws, self._law_eps, frequencies, self.law_axes
+        )
 
     def _check_bound_plasmon(self, f: float, eps, metal: np.ndarray) -> None:
         """Raise where a metal beside a dielectric binds no surface plasmon."""
@@ -586,13 +566,13 @@ class PortSection:
         if bad.any():
             k = int(np.flatnonzero(bad)[np.argmax((em + ed)[bad])])
             raise ValueError(
-                f"WavePort {self.port.name!r}: region {self._region_name(int(m[k]))!r} "
-                f"has Re eps = {em[k]:.3g} at {hertz(f)} beside region "
-                f"{self._region_name(int(d[k]))!r} (Re eps = {ed[k]:.3g}) in the "
-                "port's cross-section: a surface plasmon is bound only where "
-                "the metal's Re eps is below minus the dielectric's "
-                f"(-{ed[k]:.3g} here). Leave out the frequencies near the "
-                "surface plasmon resonance, or use a LumpedPort."
+                unbound_plasmon_message(
+                    self.port.name,
+                    (self._region_name(int(m[k])), em[k]),
+                    (self._region_name(int(d[k])), ed[k]),
+                    f,
+                    METAL_REMEDY,
+                )
             )
 
     def _check_absorbing_metal(self, frequencies: list[float]) -> None:
@@ -629,11 +609,7 @@ class PortSection:
         else:
             return
         raise NotImplementedError(
-            f"WavePort {self.port.name!r}: the port's cross-section holds a "
-            f"metal ({where}) and a magnetic region {region!r} (mu_r != 1); a "
-            "plasmonic port mode beside a magnetic material is not supported "
-            "in this version of gfem. Give the section's regions mu_r = 1, or "
-            "use a LumpedPort."
+            magnetic_message(self.port.name, where, region, METAL_REMEDY)
         )
 
     def _check_blend_frequencies(self, frequencies) -> None:
@@ -660,6 +636,93 @@ class PortSection:
         return (self.origin + np.asarray(local, float) @ self.frame[:2]) * self.scale
 
 
+#: The remedy a refusal of a 3D port section with a metal ends on.
+METAL_REMEDY = "use a LumpedPort"
+
+
+def check_sign_crossing(
+    port: WavePort, laws, law_eps, frequencies: list[float], axes=()
+) -> None:
+    """Raise where a law region changes the sign of Re eps inside the grid.
+
+    Args:
+        port: The wave port, for messages.
+        laws: The section's ``(region, law)`` pairs.
+        law_eps: ``frequency -> [Re eps of each law]``.
+        frequencies: Hz.
+        axes: The principal axis of each law (``None`` for an isotropic
+            one); an anisotropic law is checked per axis elsewhere.
+
+    Raises:
+        ValueError: A law's Re eps has opposite signs at two adjacent grid
+            frequencies.
+    """
+    order = sorted(set(frequencies))
+    if len(order) < 2:
+        return
+    values = [law_eps(f) for f in order]
+    for g, (region, _) in enumerate(laws):
+        if axes and axes[g] is not None:
+            continue
+        for k in range(len(order) - 1):
+            a, b = values[k][g], values[k + 1][g]
+            if (a > 0) != (b > 0):
+                raise ValueError(
+                    f"WavePort {port.name!r}: region {region!r} has Re "
+                    f"eps = {a:.3g} at {hertz(order[k])} and {b:.3g} at "
+                    f"{hertz(order[k + 1])} in the port's cross-section: a "
+                    "port mode sweep does not follow a mode across Re eps = "
+                    f"0. Split the band where Re eps crosses 0 (between "
+                    f"{hertz(order[k])} and {hertz(order[k + 1])})."
+                )
+
+
+def metal_only_message(name: str, region: str, eps: float, f: float) -> str:
+    """The refusal of a cross-section whose every region is a metal at ``f``."""
+    return (
+        f"WavePort {name!r}: every region of the port's "
+        f"cross-section has Re eps <= 0 at {hertz(f)} (region "
+        f"{region!r}: {eps:.3g}): a "
+        "cross-section with no dielectric has no bound mode. Give "
+        "the section a dielectric region beside the metal, or "
+        "leave this frequency out."
+    )
+
+
+def unbound_plasmon_message(
+    name: str,
+    metal: tuple[str, float],
+    dielectric: tuple[str, float],
+    f: float,
+    remedy: str,
+) -> str:
+    """The refusal of a metal beside a dielectric that binds no surface plasmon.
+
+    ``metal`` and ``dielectric`` are each a region and its Re eps at ``f``.
+    """
+    (rm, em), (rd, ed) = metal, dielectric
+    return (
+        f"WavePort {name!r}: region {rm!r} "
+        f"has Re eps = {em:.3g} at {hertz(f)} beside region "
+        f"{rd!r} (Re eps = {ed:.3g}) in the "
+        "port's cross-section: a surface plasmon is bound only where "
+        "the metal's Re eps is below minus the dielectric's "
+        f"(-{ed:.3g} here). Leave out the frequencies near the "
+        f"surface plasmon resonance, or {remedy}."
+    )
+
+
+def magnetic_message(name: str, where: str, region: str, remedy: str) -> str:
+    """The refusal of a metal (``where``) beside the magnetic ``region``."""
+    return (
+        f"WavePort {name!r}: the port's cross-section holds a "
+        f"metal ({where}) and a magnetic region {region!r} (mu_r != 1); a "
+        "plasmonic port mode beside a magnetic material is not supported "
+        "in this version of gfem. Give the section's regions mu_r = 1, or "
+        f"{remedy}."
+    )
+
+
 def check_blend_frequencies(
     port: WavePort, blends, blend_index, eps_real_at, frequencies, *, line=False
 ) -> None:
@@ -676,7 +739,7 @@ def check_blend_frequencies(
         eps_real_at: ``frequency -> Re eps`` of each triangle or segment.
         frequencies: Hz.
         line: The ends are those of a law-end layer grid of a line port: a
-            metal raises the line port's refusal (`check_law_frequencies`).
+            metal raises the line port's refusal of a metal in a design.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of an end of a blend
@@ -709,7 +772,7 @@ def check_blend_frequencies(
             if bad.any():
                 lowest = float(eps[bad].min())
                 if line:
-                    raise ValueError(_line_metal(name, region, lowest, f))
+                    raise ValueError(_line_grid_metal(name, region, lowest, f))
                 raise ValueError(
                     f"WavePort {name!r}: {int(bad.sum())} element(s) of region "
                     f"{region!r}, a density blend, have Re eps = "
@@ -724,13 +787,26 @@ def check_blend_frequencies(
 
 
 def _line_metal(name: str, region: str, eps: float, f: float) -> str:
-    """The refusal of a metal in a line port's cross-section."""
+    """The refusal of a metal in an Ez line port's cross-section."""
     return (
         f"WavePort {name!r}: region {region!r} has Re eps = {eps:.3g} at "
-        f"{hertz(f)} in the line port's cross-section; a line port with a metal "
-        "in its cross-section is not supported in this version of gfem. Move "
-        "the port line so that its cross-section is dielectric, or solve the "
-        "guide as a 3D model with a WavePort."
+        f"{hertz(f)} in the line port's cross-section; an Ez line port with a "
+        "metal in its cross-section is not supported: E along z lies parallel "
+        "to the metal's surface, which binds no surface plasmon there. Solve "
+        'the Hz polarization (polarization="Hz"), whose mode is the plasmon, '
+        "or move the port line so that its cross-section is dielectric."
+    )
+
+
+def _line_grid_metal(name: str, region: str, eps: float, f: float) -> str:
+    """The refusal of a metal in a layer grid of a line port's cross-section."""
+    return (
+        f"WavePort {name!r}: region {region!r}, a layer grid with a "
+        f"permittivity-law end, has Re eps = {eps:.3g} at {hertz(f)} in the "
+        "line port's cross-section; a metal in a design is not supported in "
+        "a port mode. Keep the design's metal away from the port line (give "
+        "the elements beside it a region of their own with a gfem.Material), "
+        "or move the port line so that its cross-section is dielectric."
     )
 
 
@@ -749,9 +825,9 @@ def check_law_frequencies(
         axes: The principal axis of each law (``None`` for an isotropic one),
             named in the messages; ``None`` for no axes.
         metals: Admit an isotropic law region with Re eps <= 0 (a 3D port
-            section does, and checks it further); a principal axis with
-            Re eps <= 0 still raises. Without it (a line port's section), any
-            law with Re eps <= 0 raises.
+            section and an Hz line section do, and check it further); a
+            principal axis with Re eps <= 0 still raises. Without it (an Ez
+            line section), any law with Re eps <= 0 raises.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of a law, or a
