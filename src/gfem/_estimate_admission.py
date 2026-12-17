@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from gfem import _mpi, _pml
-from gfem._boundaries import first_wave_port
+from gfem._boundaries import WavePort, first_wave_port
 from gfem._checks import is_staging, is_traced
 from gfem._domain import physics_of
 from gfem._dual_supply import _adjoint_ports, _excited
@@ -854,7 +854,9 @@ def _check_driven_quantity(
             ``"lumped port spanning a permeability contrast"`` (the
             tetrahedra beside a `LumpedPort`'s surface differ in mu_r,
             tensors compared whole) or ``"plasmonic permittivity"`` (a law
-            region with Re eps in `_PLASMONIC_WINDOW` at a frequency).
+            region with Re eps in `_PLASMONIC_WINDOW` at a frequency) or
+            ``"plasmonic wave port"`` (a law region beside a `WavePort`'s
+            surface with Re eps <= 0 at a frequency, at any depth).
     """
     remedy = (
         "Refine with gfem.FieldEstimator() and check the quantity by a finer solve."
@@ -888,6 +890,16 @@ def _check_driven_quantity(
             f"eps between {low:g} and {high:g}: region {region!r} has Re eps = "
             f"{eps:.3g} at {hertz(f)}. There, metal edges and lumped port edges "
             f"on the metal make the solution itself converge poorly. {remedy}",
+        )
+    metal = _plasmonic_wave_port(model, frequencies)
+    if metal is not None:
+        port, region, f, eps = metal
+        raise MeshRefinementUnsupportedError(
+            "plasmonic wave port",
+            f"{what} has no verified estimate on a driven model whose wave port "
+            f"{port!r} has a metal in its cross-section (region {region!r} has "
+            f"Re eps = {eps:.3g} at {hertz(f)}): the port mode's error at the "
+            f"metal's edges is not measured. {remedy}",
         )
 
 
@@ -1011,6 +1023,36 @@ def _plasmonic_law(
             )
             if low < eps.real < high:
                 return lr.region, f, eps.real
+    return None
+
+
+def _plasmonic_wave_port(
+    model: Model, frequencies: list[float]
+) -> tuple[str, str, float, float] | None:
+    r"""The first (port, region, frequency, Re eps) of a metal in a port section.
+
+    A law region among the regions beside a `WavePort`'s surface
+    (`gfem._sweep.port_mode._section_regions`) with
+    :math:`\mathrm{Re}\,\varepsilon \le 0` at a solve frequency, however
+    deep. Reads laws and mesh adjacency only; a traced law is skipped.
+    """
+    from gfem._engine import dispersion
+    from gfem._sweep.port_mode import _section_regions
+
+    laws = [lr for lr in dispersion.law_regions(model) if not is_traced(lr.law)]
+    for port in model.ports:
+        if not isinstance(port, WavePort):
+            continue
+        regions = _section_regions(model, port)
+        for f in frequencies:
+            for lr in laws:
+                if lr.region not in regions:
+                    continue
+                eps = complex(lr.law.eps_inf) + dispersion.susceptibility(
+                    lr.law, 2 * math.pi * f
+                )
+                if eps.real <= 0:
+                    return port.name, lr.region, f, eps.real
     return None
 
 
