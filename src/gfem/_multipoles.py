@@ -35,7 +35,7 @@ import numpy as np
 from scipy.special import sph_harm_y, spherical_jn
 
 from gfem import _curved as curved
-from gfem import _incident
+from gfem import _incident, _split
 from gfem._background import Background, lossless
 from gfem._boundaries import PMC, WavePort, surfaces_of
 from gfem._checks import check_fixed, is_traced, require_fixed_frequency
@@ -46,7 +46,6 @@ from gfem._field_kernels import engine
 from gfem._power_flow import concrete_field
 from gfem._pytree import readonly, register_fields
 from gfem._sources import INCIDENT
-from gfem._symmetry import refuse_planes
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -557,6 +556,28 @@ def _background(model: Model, entry: str = "multipoles") -> Background:
     return model.background
 
 
+def _image_origins(model: Model, origin: np.ndarray) -> np.ndarray:
+    r"""The origin as the meshed part sees it through every symmetry plane.
+
+    ``(G, 3)``: :math:`R_g(o - t_g)` over the group of the declared planes
+    (:math:`x \mapsto R_gx + t_g`, identity first). The distance of a node
+    :math:`x` to :math:`o` from the image :math:`R_gx + t_g` of the device is
+    :math:`|x - R_g(o - t_g)|`, so the full device's circumradius is the
+    largest distance of the meshed nodes to these points. Without planes the
+    group is the identity alone: ``origin[None]``.
+    """
+    from gfem._engine import far_field as ff
+
+    group = ff.reflections(ff.declared_planes(model))
+    origin = np.asarray(origin, float)
+    return np.stack([origin, *(rot @ (origin - off) for rot, off, _ in group)])
+
+
+def _farthest(nodes: np.ndarray, origins: np.ndarray) -> float:
+    """The largest distance of ``nodes`` to any of ``origins``."""
+    return float(max(np.linalg.norm(nodes - o, axis=1).max() for o in origins))
+
+
 def _scatterer_radius(model: Model, origin: np.ndarray) -> float:
     """The scatterer's circumradius about ``origin``, m.
 
@@ -586,7 +607,7 @@ def _scatterer_radius(model: Model, origin: np.ndarray) -> float:
             used[np.unique(triangles[rows])] = True
     if not used.any():
         return 0.0
-    return float(np.linalg.norm(nodes[used] - origin, axis=1).max())
+    return _farthest(nodes[used], _image_origins(model, origin))
 
 
 def _default_lmax(model: Model, origin: Any, frequency: float) -> int:
@@ -607,7 +628,7 @@ def _layer_radius(model: Model, layer: Layer, origin: np.ndarray) -> float:
     """
     nodes = np.asarray(model.mesh.imported_nodes, float)
     used = np.unique(np.asarray(model.mesh.tetrahedra)[layer.tetrahedra])
-    return float(np.linalg.norm(nodes[used] - origin, axis=1).max())
+    return _farthest(nodes[used], _image_origins(model, origin))
 
 
 def _check_walls(model: Model, entry: str = "multipoles") -> None:
@@ -648,7 +669,9 @@ def _check_walls(model: Model, entry: str = "multipoles") -> None:
                 "its physical region (a ground plane, mirror half model or slab "
                 "model), which is not computed in this gfem version: the "
                 "multipoles of the meshed part are not those of the scatterer. "
-                "Mesh the whole scatterer inside a PML or Absorbing box."
+                "Mesh the whole scatterer inside a PML or Absorbing box, or "
+                "declare the plane with gfem.SymmetryPlane in "
+                "Model(symmetry_planes=)."
             )
 
 
@@ -878,7 +901,9 @@ def multipoles(
         source: The name of an incident-field source of the result.
         model: The model the result was solved with.
         origin: The multipole origin, m, in model coordinates: three finite
-            numbers.
+            numbers. With declared symmetry planes the coefficients are the
+            full device's for any origin; the parity selection rules
+            (vanishing coefficients) hold only for an origin on every plane.
         lmax: The highest degree, at least 2; ``None`` for Wiscombe's count
             of the scatterer about ``origin`` at the highest kept frequency.
         intensity: W/m², a positive number or one per kept frequency: the
@@ -905,16 +930,10 @@ def multipoles(
             layer or a wave port.
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region.
-            A model with symmetry planes is refused.
         NonDifferentiableError: ``origin`` or ``intensity`` is traced; a design
             reaches the truncation layer; the node coordinates are traced on a
             result of a distributed solve.
     """
-    refuse_planes(
-        (result, model),
-        "gfem.multipoles",
-        "multipoles with symmetry planes",
-    )
     from gfem.measurements import _intensity
 
     _check_types(result, model, "multipoles")
@@ -925,6 +944,8 @@ def multipoles(
     i0 = _intensity(wave, intensity, frequencies, background, "multipoles")
     eta = _incident.impedance(background)
     totals = [unsplit(result.e_field(f, source)) for f in frequencies]
+    for field in totals:
+        _split.character(field, model)
     if any(field._incident is None for field in totals):  # noqa: SLF001
         raise ValueError(
             f"The kept field of {source!r} carries no incident part: solve "
@@ -1075,7 +1096,10 @@ def current_moments(
     The background must be one lossless medium, the whole scatterer meshed
     inside a perfectly matched layer or `gfem.Absorbing` faces, with at least
     one background element between it and the truncation, and not touching a
-    wave port. A PEC or PMC wall beside the physical region is refused.
+    wave port. A PEC or PMC wall beside the physical region is refused, unless
+    it is a plane declared with `gfem.SymmetryPlane`: the moments are then
+    those of the full device's induced current, for any ``origin`` (the
+    parity selection rules hold only for an origin on every plane).
 
     On a result of a distributed solve it is a collective call: every rank
     calls it with the same arguments and gets the same moments.
@@ -1108,14 +1132,8 @@ def current_moments(
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
             or PMC wall beside the physical region; a surface current or a
             permeability contrast in the scatterer.
-            A model with symmetry planes is refused.
         NonDifferentiableError: ``result``, ``model`` or ``origin`` is traced.
     """
-    refuse_planes(
-        (result, model),
-        "gfem.current_moments",
-        "current moments with symmetry planes",
-    )
     _check_types(result, model, "current_moments")
     if is_traced(result) or is_traced(model):
         raise NonDifferentiableError(
@@ -1132,6 +1150,8 @@ def current_moments(
     origin_a = _origin(origin, "current_moments")
     _, frequencies, background = _check_column(result, source, model, "current_moments")
     fields = [unsplit(result.e_field(f, source)) for f in frequencies]
+    for field in fields:
+        _split.character(field, model)
     # before the side is built: a port beside it is refused there with no region
     _check_wave_ports(model, background)
     _truncation_side(model, background, fields[0], "current_moments")
@@ -1170,7 +1190,9 @@ def _induced_moments(
         return p0, t
     for i, (field, f) in enumerate(zip(fields, frequencies, strict=True)):
         omega = 2 * math.pi * f
-        cur = engine_.current(field, model, background, rows, omega)
+        cur = engine_.unfolded(
+            engine_.current(field, model, background, rows, omega), model
+        )
         r = cur.points - origin
         j = cur.density
         w = cur.weights[:, None]
@@ -1261,6 +1283,8 @@ def _volume_coefficients(
     frequencies = [f for f, c in result.kept if c == name]
     background = _background(model)
     fields = [unsplit(result.e_field(f, name)) for f in frequencies]
+    for field in fields:
+        _split.character(field, model)
     if lmax is None:
         lmax = _default_lmax(model, origin_a, max(frequencies))
     engine_ = importlib.import_module("gfem._engine.multipoles")
@@ -1272,7 +1296,9 @@ def _volume_coefficients(
     ls, ms = _flat_lm(lmax)
     for i, (field, f) in enumerate(zip(fields, frequencies, strict=True)):
         k = _incident.wavenumber(background, f)
-        cur = engine_.current(field, model, background, rows, 2 * math.pi * f)
+        cur = engine_.unfolded(
+            engine_.current(field, model, background, rows, 2 * math.pi * f), model
+        )
         r = cur.points - origin_a
         for j, (l, m) in enumerate(zip(ls, ms, strict=True)):
             rg_m, rg_n = _regular_waves(int(l), int(m), k, r)

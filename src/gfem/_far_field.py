@@ -471,6 +471,10 @@ def far_field(
     layers: dict[int, tuple[Layer, Surface, Callable[..., Layer]]] = {}
 
     def read(part: Field, *, model: Model) -> tuple[jax.Array, jax.Array]:
+        # a plain field must have been solved on the given model's walls (a
+        # split part meets its sector model, whose walls are its own): else
+        # the image sum below reads a mirrored half with the wrong planes
+        _split.character(part, model)
         # the layer and its surface depend on the sector's model only: a part
         # of each frequency shares them
         if id(model) not in layers:

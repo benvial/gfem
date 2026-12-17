@@ -227,6 +227,16 @@ def test_purcell_factor_of_a_dipole_on_every_plane_is_the_full_boxs(boxes):
     np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=RTOL)
 
 
+@pytest.mark.parametrize("walls", [PMC_PMC, ()], ids=["other_walls", "no_planes"])
+def test_far_field_of_a_cut_result_read_with_another_model_is_refused(boxes, walls):
+    # the result was solved with a PMC x plane and a PEC y plane: the image sum
+    # of any other model's walls would give a wrong amplitude with no error
+    model, result = boxes["free", "mixed"]
+    other = model.replace(symmetry_planes=walls)
+    with pytest.raises(ValueError, match="not solved on this model"):
+        gfem.far_field(result, "gen", theta=THETA, phi=PHI, model=other)
+
+
 def test_purcell_factor_of_a_dipole_off_a_plane_names_the_plane(boxes):
     model, result = boxes["free", "pmc"]
     with pytest.raises(ValueError, match=r"off.*PMC symmetry plane x = 0"):

@@ -88,24 +88,6 @@ ROWS = [
         },
     ),
     (
-        "multipoles",
-        "gfem.multipoles",
-        "multipoles with symmetry planes",
-        {
-            "model": lambda h: gfem.multipoles(_Q, "x", model=h.model),
-            "result": lambda h: gfem.multipoles(h.result, "x", model=_Q),
-        },
-    ),
-    (
-        "current_moments",
-        "gfem.current_moments",
-        "current moments with symmetry planes",
-        {
-            "model": lambda h: gfem.current_moments(_Q, "x", model=h.model),
-            "result": lambda h: gfem.current_moments(h.result, "x", model=_Q),
-        },
-    ),
-    (
         "beam_coupling",
         "gfem.beam_coupling",
         "beam coupling on a half port section",
@@ -325,11 +307,11 @@ def test_guard_row_passes_a_plain_model(plain, call):
 
 def test_the_row_count_is_every_guarded_reader_entry_point():
     # the thermal and the carrier couplings have two entry points each (4),
-    # the field readers from multipoles to electromagnetic_heating one name
-    # each (23) and the heat flow readers two (heat_flow,
+    # the field readers (multipoles and current_moments left) one name
+    # each (21) and the heat flow readers two (heat_flow,
     # heat_flow_per_length); cad_morph is tested below
     names = {name for name, *_ in ROWS}
-    assert len(names) == len(ROWS) == 4 + 23 + 2
+    assert len(names) == len(ROWS) == 4 + 21 + 2
 
 
 # --- the helper ----------------------------------------------------------------
