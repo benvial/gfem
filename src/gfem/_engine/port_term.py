@@ -64,6 +64,7 @@ from gfem._pml import Stretch
 from gfem._port_section import port_section
 from gfem._sweep.port_mode import (
     _AMBIGUOUS,
+    _PML_SHARE,
     PortModeSweep,
     _overlaps,
     _Reduced,
@@ -381,6 +382,7 @@ class PortTerm:
                     "solves.",
                 )
             self._enrich(k, pairs, bad)
+        self._refuse_layer_pairs(k, pairs)
         value = self._value(k, pairs, d_theta)
         if len(self._cache) >= _CACHE:
             self._cache.clear()
@@ -516,6 +518,21 @@ class PortTerm:
             return np.ones(len(self.modes.free))
         return np.where(self._tangential, 1.0, abs(k))
 
+    def _refuse_layer_pairs(self, k: complex, pairs: list) -> None:
+        """Raise when a reduced pair holds most of its energy in the layer."""
+        if self.modes.section.layer is None:
+            return
+        vecs = np.stack([self._reduced.lift(y) for _, y, _ in pairs], axis=1)
+        share = self.modes.layer_share(vecs, np.array([lam for lam, _, _ in pairs]))
+        if np.any(share > _PML_SHARE):
+            raise PortTermRefusalError(
+                self.label,
+                k,
+                f"{self.label}: the port mode at the complex wavenumber "
+                f"{k:.6g} per file unit holds {share.max():.0%} of its energy in "
+                "the perfectly matched layer.",
+            )
+
     def _enrich(self, k: complex, pairs: list, bad: list[int]) -> None:
         """Exact solves at ``k`` for modes ``bad``, added to the basis."""
         a, b = self.modes.pencil.at(k)  # ty: ignore[invalid-argument-type]
@@ -527,21 +544,26 @@ class PortTerm:
             if not np.isfinite(lam):  # no reduced pair: start from the band
                 g = self.sweeps[i].gamma[j] * self.modes.section.scale
                 lam, y = g**2 * (k / self._k[j]) ** 2, self._ref(i, j)
-            _, vecs = shift_invert_eigs(a, b, lam, min(_NEV, n - 2))
+            lams, vecs = shift_invert_eigs(a, b, lam, min(_NEV, n - 2))
             ref = self._reduced.lift(y)
             weight = self._weights(k)
-            found.append(
-                vecs[
-                    :,
-                    int(
-                        np.argmax(
-                            _overlaps(
-                                self.modes.mass, ref * weight, vecs * weight[:, None]
-                            )
-                        )
-                    ),
-                ]
+            overlap = _overlaps(self.modes.mass, ref * weight, vecs * weight[:, None])
+            # A section cut by the layer has the layer's own modes beside the
+            # guided one: only a candidate with most of its energy outside the
+            # layer can continue the port mode.
+            overlap = np.where(
+                self.modes.layer_share(vecs, lams) <= _PML_SHARE, overlap, -np.inf
             )
+            best = int(np.argmax(overlap))
+            if not np.isfinite(overlap[best]):
+                raise PortTermRefusalError(
+                    self.label,
+                    k,
+                    f"{self.label}: every section mode near the port mode at the "
+                    f"complex wavenumber {k:.6g} per file unit holds more than "
+                    f"{_PML_SHARE:.0%} of its energy in the perfectly matched layer.",
+                )
+            found.append(vecs[:, best])
         self._reduced.add(np.stack(found, axis=1))
         self._columns()
         self._cache.clear()
