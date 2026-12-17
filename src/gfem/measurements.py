@@ -821,6 +821,35 @@ def characteristic_impedance(
     for :math:`Z_{PI}`; for :math:`Z_{VI}` the current is taken in the
     direction that makes :math:`\mathrm{Re}\, Z_{VI} \ge 0`.
 
+    On a 2D mesh, the mode of an Hz line port (``PortMode(...,
+    polarization="Hz")``) takes all three definitions, per metre of depth along
+    :math:`z`. Its field has :math:`H_z = u` and
+    :math:`E_t = \frac{i\gamma}{\omega\varepsilon_0\varepsilon_r} u` along the
+    line, and the mode carries :math:`P' = 1` W/m, so
+
+    .. math::
+
+        V = \frac{i\gamma}{\omega\varepsilon_0}
+        \int_a^b \frac{u}{\varepsilon_r}\,\mathrm dt, \qquad
+        I' = H_z(p), \qquad
+        P' = -\frac{i\gamma}{2\omega\varepsilon_0}
+        \int \frac{|u|^2}{\varepsilon_r}\,\mathrm dt,
+
+    and the impedance :math:`Z' = V/I'` (or :math:`|V|^2/2P'^*`,
+    :math:`2P'/|I'|^2`) is in :math:`\Omega\cdot\mathrm m`: a section of depth
+    :math:`w` along :math:`z` has :math:`Z'/w`. The paths are 2-vectors (m)
+    on the port's line: ``voltage_path`` two or more points, a part of the line
+    allowed (one dielectric layer of a gap, say), and ``current_path`` one
+    point, since the current through the line times :math:`z` is :math:`H_z`
+    there (on a conductor at the end of the line, :math:`H_z` is its surface
+    current per metre). For a parallel-plate TEM mode between two PEC lines a
+    gap :math:`d` apart the three agree, :math:`Z' = \eta_0 d /
+    \sqrt{\varepsilon_r}`. In `jax.grad` the 2D impedance differentiates by the
+    permittivity, loss tangent, conductivity, laws and material fields of the
+    solve (not by node coordinates), and by the :math:`\mu_r` beside the line
+    through the solve. An Ez line mode has no impedance: its voltage runs along
+    :math:`z`, which no 2D path names.
+
     Example:
         The power-current impedance of a coplanar waveguide's mode, around
         its centre conductor (a rectangle in the port plane ``z = 0``)::
@@ -844,7 +873,11 @@ def characteristic_impedance(
             is given.
         TypeError: ``mode`` is a port mode solved inside `jax.jit`: call this
             outside it.
-        ValueError: A path is malformed, leaves the port plane or passes
+        NotImplementedError: ``mode`` is the mode of an Ez line port, or of an
+            Hz line port cut by symmetry planes or bent.
+        ValueError: A path is malformed, leaves the port plane (on a line
+            port: has 3-vectors, or points off the line or outside its segment,
+            or a ``current_path`` that is not one point) or passes
             through a perfectly matched layer, or ``mode`` carries no
             field (a driven result computed inside `jax.jit`, `jax.grad` or
             `jax.vmap`).
@@ -865,14 +898,19 @@ def characteristic_impedance(
             f"{type(mode).__name__}."
         )
     field = mode.e_field if mode.e_field is not None else mode.h_field
-    if field is not None and len(field.normal) == 2:
-        # a 2-component normal (or an Hz field): the mode of a line port
+    line = field is not None and len(field.normal) == 2
+    if line and mode.e_field is not None:
+        # the mode of an Ez line port: its voltage runs along z
         raise entry_refusal("characteristic_impedance")
     if voltage_path is None and current_path is None:
         raise TypeError(
             "characteristic_impedance needs a voltage_path, a current_path or "
             "both (Z_PV, Z_PI or Z_VI)."
         )
+    if line:
+        from gfem._line_impedance import line_impedance
+
+        return line_impedance(mode, field, voltage_path, current_path)
     paths = {
         what: _impedance_path(value, what)
         for what, value in (

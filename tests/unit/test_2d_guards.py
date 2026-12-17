@@ -312,7 +312,7 @@ ENTRIES = {
         lambda _model: gfem.characteristic_impedance(
             line_port_mode(), voltage_path=((0, 0, 0), (1, 0, 0))
         ),
-        r"characteristic_impedance.*1 W/m.*no reference impedance",
+        r"characteristic_impedance.*Ez.*Hz",
     ),
     "refine_mesh": (
         lambda model: gfem.refine_mesh(model, gfem.Driven(F)),

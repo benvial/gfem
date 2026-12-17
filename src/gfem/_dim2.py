@@ -277,10 +277,11 @@ _ENTRIES = {
     "optomechanical_coupling": f"The optomechanical coupling runs on the slab: {SLAB}.",
     "brillouin_gain": f"The Brillouin gain runs on the slab: {SLAB}.",
     "interface_participation": f"For the participations, {SLAB}.",
-    "characteristic_impedance": "A line port's mode carries 1 W/m and has no "
-    "characteristic impedance: its S-parameters need no reference impedance. "
-    "For a line's impedance, solve gfem.PortMode on its cross-section as the "
-    "port face of a 3D mesh and read gfem.characteristic_impedance.",
+    "characteristic_impedance": "The mode of an Ez line port has no "
+    "characteristic impedance: its voltage runs along z, between the plates of "
+    "the slab it stands for, and no 2D path names it. Solve "
+    'gfem.PortMode(..., polarization="Hz") for the voltage across the line, or '
+    "solve gfem.PortMode on the cross-section as the port face of a 3D mesh.",
     "refine_mesh": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "error_estimate": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "helmholtz_filter": "Filter the pixels of a LayerGrid instead: "

@@ -451,12 +451,42 @@ def _line_permittivity(
 ) -> jax.Array:
     r"""The complex :math:`\varepsilon_r` the line mode read, ``(n_f, n_el, n_q)``.
 
+    `_line_permittivity_at` on the points of ``columns``.
+    """
+    assert columns.line_points is not None  # noqa: S101 - a line's columns
+    n_el, n_q = columns.measure.shape
+    out = _line_permittivity_at(
+        model,
+        section,
+        frequency,
+        element=np.repeat(np.arange(n_el), n_q),
+        points=columns.line_points.reshape(-1, 2),
+        owner=owner,
+    )
+    return out.reshape(len(out), n_el, n_q)
+
+
+def _line_permittivity_at(
+    model: Model,
+    section: Any,
+    frequency: np.ndarray,
+    *,
+    element: np.ndarray,
+    points: np.ndarray,
+    owner: str,
+) -> jax.Array:
+    r"""The complex :math:`\varepsilon_r` the line mode read at points, ``(n_f, n_p)``.
+
+    ``element (n_p,)`` is the segment of ``section`` that holds each point and
+    ``points (n_p, 2)`` the points in metres, in the global frame (where a layer
+    grid is sampled).
+
     Read from ``model`` in JAX at each of ``frequency`` (Hz), so a traced
     material leaf differentiates through :math:`1/\varepsilon_r`: a
     `gfem.Material`'s or `gfem.MaterialField`'s value with its loss tangent
     :math:`\varepsilon_r(1 - i\tan\delta)`, a law at the frequency, the
     conductivity as :math:`-i\sigma/(\omega\varepsilon_0)` (the line mode's
-    :math:`e^{+i\omega t}`), and a layer grid at the points of ``columns``.
+    :math:`e^{+i\omega t}`), and a layer grid at ``points``.
 
     Raises:
         NotImplementedError: An anisotropic region, a per-element law blend or
@@ -468,14 +498,15 @@ def _line_permittivity(
 
     refuse_anisotropic(model)
     mesh = model.mesh
+    element = np.asarray(element)
     cells, tags = _elements(model, section)
     names = mesh._region_names()  # noqa: SLF001
     f = np.asarray(frequency, float)
-    out = jnp.zeros((len(f), len(cells), columns.measure.shape[1]), complex)
-    for tag in np.unique(tags):
+    out = jnp.zeros((len(f), len(element)), complex)
+    for tag in np.unique(tags[element]):
         region = names[int(tag)]
         material = model.materials[region]
-        rows = np.flatnonzero(tags == tag)
+        rows = np.flatnonzero(tags[element] == tag)
         grid = _layer_grid(material)
         if grid is not None:
             ends = grid[0]
@@ -486,10 +517,8 @@ def _line_permittivity(
                     "depends on the frequency point by point, which an Hz line "
                     "port does not take. Give the region a gfem.Material."
                 )
-            assert columns.line_points is not None  # noqa: S101 - a line's columns
-            at = columns.line_points[rows]
-            rho = _grid_density(grid, at.reshape(-1, 2))
-            eps = _blend_permittivity(ends, rho, f).reshape(len(f), *at.shape[:2])
+            rho = _grid_density(grid, np.asarray(points)[rows])
+            eps = _blend_permittivity(ends, rho, f)
         else:
             if (
                 isinstance(material, MaterialField)
@@ -503,12 +532,49 @@ def _line_permittivity(
                     "which an Hz line port does not take. Give the region a "
                     "gfem.Material."
                 )
-            pos = np.searchsorted(mesh.elements(region), cells[rows])
+            pos = np.searchsorted(mesh.elements(region), cells[element[rows]])
             per = jnp.stack([_complex_principal(material, pos, float(x)) for x in f])
             if per.ndim == 3:  # equal principal values of an isotropic region
                 per = per[..., 0]
-            eps = jnp.broadcast_to(per[..., None], (*per.shape, out.shape[2]))
+            eps = per
         out = out.at[:, rows].set(eps)
+    return out
+
+
+def _section_permittivity(
+    section: Any, frequency: np.ndarray, element: np.ndarray, points: np.ndarray
+) -> np.ndarray:
+    r"""The complex :math:`\varepsilon_r` a line section's solve read, ``(n_f, n_p)``.
+
+    The host counterpart of `_line_permittivity_at`, from the section's own
+    values: ``eps_at`` (a law at the frequency) minus
+    :math:`i\sigma/(\omega\varepsilon_0)` per segment ``element (n_p,)``, and a
+    layer grid's blend at the density its pixels give at ``points (n_p, 2)``, m.
+    """
+    from gfem._materials import _blend_permittivity
+
+    element = np.asarray(element)
+    f = np.atleast_1d(np.asarray(frequency, float))
+    out = np.empty((len(f), len(element)), complex)
+    grid_index = (
+        np.full(len(section.eps), -1)
+        if section.grid_index is None
+        else np.asarray(section.grid_index)
+    )
+    for i, x in enumerate(f):
+        omega = 2 * math.pi * x
+        per = section.eps_at(float(x)) - 1j * section.sigma / (
+            omega * scipy.constants.epsilon_0
+        )
+        out[i] = per[element]
+    for g, (_, field) in enumerate(section.grids):
+        rows = np.flatnonzero(grid_index[element] == g)
+        if not rows.size:
+            continue
+        grid = _layer_grid(field)
+        assert grid is not None  # noqa: S101 - the section's grids are layer grids
+        rho = _grid_density(grid, np.asarray(points)[rows])
+        out[:, rows] = np.asarray(_blend_permittivity(grid[0], rho, f))
     return out
 
 

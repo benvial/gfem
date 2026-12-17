@@ -873,6 +873,7 @@ class PortModeRule:
                 bend=bend,
                 real=self._real_space,
                 motion=self._node_motion,
+                permittivity=self._line_permittivity,
             )
         hz = polarization == "Hz"
         return PortModeResult(
@@ -923,6 +924,26 @@ class PortModeRule:
                 raise TypeError(_AT_BATCHED if point_read else _LOCATE_STAGED) from None
             model = model.replace(mesh=model.mesh.with_nodes(values))
         return self._geometry(model)
+
+    def _line_permittivity(
+        self, frequency: np.ndarray, element: np.ndarray, points: np.ndarray
+    ) -> jax.Array:
+        r"""The complex :math:`\varepsilon_r` of the model at a line's points, in JAX.
+
+        ``(n_freq, n_points)`` at the segments ``element`` of the port's line
+        and the points ``(n_points, 2)``, m: what the Hz mode's electric field
+        and power read, so a traced material differentiates through them.
+        """
+        from gfem._mode_overlap import _line_permittivity_at
+
+        return _line_permittivity_at(
+            self._model,
+            self._locate().section,
+            frequency,
+            element=element,
+            points=points,
+            owner="characteristic_impedance",
+        )
 
     def _real_space(self) -> PortModeSpace | LineModeSpace:
         """The solve's own space at the model's values, for a traced field.
