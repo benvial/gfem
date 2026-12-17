@@ -491,12 +491,17 @@ def _kerr_permittivity(
     port: str,
     region: str,
     owner: str,
+    guard: bool = True,
 ) -> jax.Array:
-    r""":math:`\mathrm{Re}\,\varepsilon_r` of a region that is read for its index."""
+    r""":math:`\mathrm{Re}\,\varepsilon_r` of a region that is read for its index.
+
+    ``guard`` refuses a metal region; off for a region whose index the
+    caller's overlap does not read.
+    """
     eps = _region_permittivity(
         material, pos, frequency, port=port, region=region, owner=owner
     )
-    _refuse_metal(owner, port, region, material, eps, frequency=frequency)
+    _refuse_metal(owner, port, region, material, eps, frequency=frequency, guard=guard)
     return eps
 
 
@@ -624,8 +629,14 @@ def _refuse_metal(
     eps: Any,
     *,
     frequency: Any,
+    guard: bool = True,
 ) -> None:
-    """Refuse a region read for its index that has no real index (a metal)."""
+    """Refuse a region read for its index that has no real index (a metal).
+
+    ``guard`` off: the caller's overlap does not read this region's index.
+    """
+    if not guard:
+        return
     carries = (
         "a Kerr property"
         if any(getattr(material, name) is not None for name in _PROPERTIES)
@@ -651,11 +662,14 @@ def _kerr_materials(
     *,
     columns: _Columns,
     also: Sequence[str] = (),
+    indexed: Sequence[str] | None = None,
 ) -> _Kerr:
     """Read the Kerr properties of the elements of ``section`` by owner element.
 
     The permittivity of the regions named in ``also`` is read whether they
     carry a Kerr property or not (the free carriers' overlap needs it). A
+    region whose index the overlap reads (every region read, or those named in
+    ``indexed``) is refused when it is a metal. A
     layer-grid design that is read (it blends a Kerr property, or is named in
     ``also``) is sampled at the points of ``columns``: the values are then per
     quadrature point.
@@ -718,7 +732,15 @@ def _kerr_materials(
                 jnp.broadcast_to(v, (len(pos), 3)) if v.ndim == 1 else v[pos]
                 for v in read
             )
-            _refuse_metal(owner, port, region, material, real, frequency=None)
+            _refuse_metal(
+                owner,
+                port,
+                region,
+                material,
+                real,
+                frequency=None,
+                guard=indexed is None or region in indexed,
+            )
             birefringent[rows] = True
             crystals.append(region)
             principal = principal.at[rows].set(values)
@@ -728,7 +750,13 @@ def _kerr_materials(
         eps = eps.at[:, rows].set(
             spread(
                 _kerr_permittivity(
-                    material, pos, frequency, port=port, region=region, owner=owner
+                    material,
+                    pos,
+                    frequency,
+                    port=port,
+                    region=region,
+                    owner=owner,
+                    guard=indexed is None or region in indexed,
                 )
             )
         )
@@ -1197,8 +1225,16 @@ def free_carriers(
     ) -> _Kerr:
         names, member = _carrier_regions(model, section, regions, owner, port)
         chosen.append(names)
+        # only the carrier regions' index enters the overlap
         kerr = _kerr_materials(
-            model, section, frequency, port, owner, columns=columns, also=names
+            model,
+            section,
+            frequency,
+            port,
+            owner,
+            columns=columns,
+            also=names,
+            indexed=names,
         )
         if not is_traced(kerr.beta) and not np.any(np.asarray(kerr.beta)[member]):
             raise ValueError(
