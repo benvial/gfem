@@ -309,15 +309,16 @@ def test_a_field_sample_refuses_the_mesh_keywords(mesh):
         ("component", "x"),
         ("regions", "left"),
         ("subdivisions", 2),
+        ("z", 1e-6),
     ):
         with pytest.raises(ValueError, match="already chose its component and points"):
             gfem.plot.field(sample, ax=ax, **{keyword: value})
 
 
-def test_3d_field_is_refused_naming_sample_and_field3d():
+def test_3d_field_without_a_plane_is_refused_naming_the_choices():
     fake = gfem.Field.__new__(gfem.Field)
     object.__setattr__(fake, "mesh", type("M", (), {"dim": 3})())
-    with pytest.raises(TypeError, match=r"gfem\.sample.*field3d"):
+    with pytest.raises(ValueError, match=r"exactly one of x=, y= or z="):
         gfem.plot.field(fake, ax=plt.figure().subplots())
 
 
@@ -447,11 +448,10 @@ def test_scalar_with_component_z_says_drop_component(mesh):
         gfem.plot.field(_field(mesh), ax=plt.figure().subplots(), component="z")
 
 
-def test_3d_recovered_field_is_not_pointed_to_field3d():
+def test_3d_recovered_field_without_a_plane_is_refused():
     fake = gfem.RecoveredField.__new__(gfem.RecoveredField)
     inner = gfem.Field.__new__(gfem.Field)
     object.__setattr__(inner, "mesh", type("M", (), {"dim": 3})())
     object.__setattr__(fake, "field", inner)
-    with pytest.raises(TypeError, match=r"gfem\.sample") as caught:
+    with pytest.raises(ValueError, match=r"exactly one of x=, y= or z="):
         gfem.plot.field(fake, ax=plt.figure().subplots())
-    assert "field3d" not in str(caught.value)

@@ -1,0 +1,318 @@
+r"""Plane cuts of the fields of a 3D mesh, sampled in the engine's sample format.
+
+A plane :math:`x_a = c` cuts each tetrahedron in a triangle or a quadrilateral.
+The vertices of the section are the points where the plane crosses an edge, known
+by their barycentric coordinates in the tetrahedron, so the field is read there
+exactly (a basis evaluation at a known point, never an interpolation). Each
+section triangle is cut into :math:`n^2` sub-triangles on the lattice
+:math:`(i, j)/n`. Every element has its own points, so a jump between two elements
+stays sharp.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from gfem import _curved, _probe, _symmetry
+from gfem._engine.fields import _triangle_lattice
+from gfem._field import SplitField
+
+if TYPE_CHECKING:
+    from gfem.mesh import Mesh
+
+_AXES = ("x", "y", "z")
+#: The six edges of a tetrahedron, as pairs of its vertices.
+_EDGES = np.array([(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)])
+#: Round-off allowed on a section triangle's area, in units of the squared size of
+#: its tetrahedron: below, the plane only grazes the tetrahedron.
+_DEGENERATE = 16 * np.finfo(float).eps
+#: Relative tolerance of the coordinate of a point on the drawn plane, times the
+#: largest size involved (mirror images are computed as :math:`2 s - x`).
+_ON_PLANE = 1e-12
+
+
+@dataclasses.dataclass(frozen=True)
+class Cut:
+    """The cut triangles of a plane, with their sub-triangle lattice.
+
+    Attributes:
+        points: ``(N, 3)`` lattice points in m, each element's own.
+        cells: ``(M, 3)`` sub-triangles as point indices.
+        located: the point of each row of ``points`` as (gfem tetrahedron,
+            barycentric coordinates).
+        tetrahedra: ``(M,)`` gfem tetrahedron of each sub-triangle.
+    """
+
+    points: np.ndarray
+    cells: np.ndarray
+    located: Any
+    tetrahedra: np.ndarray
+
+
+def _fan(
+    bary: np.ndarray,
+    corners: np.ndarray,
+    count: np.ndarray,
+    owners: np.ndarray,
+    size: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The sections as triangles: one, and a second for a quadrilateral.
+
+    Returns the corner barycentrics ``(T, 3, 4)`` and the tetrahedron of each
+    triangle, those of an area below round-off dropped.
+    """
+    fan = (((0, 1, 2), np.ones(len(owners), bool)), ((0, 2, 3), count == 4))
+    parts = [(np.array(f), np.flatnonzero(used)) for f, used in fan]
+    tri_bary = np.concatenate([bary[u][:, f] for f, u in parts])
+    tri_corner = np.concatenate([corners[u][:, f] for f, u in parts])
+    tri_owner = np.concatenate([owners[u] for _, u in parts])
+    tri_size = np.concatenate([size[u] for _, u in parts])
+    d1, d2 = tri_corner[:, 1] - tri_corner[:, 0], tri_corner[:, 2] - tri_corner[:, 0]
+    area = 0.5 * np.linalg.norm(np.cross(d1, d2), axis=1)
+    alive = area > _DEGENERATE * tri_size**2
+    return tri_bary[alive], tri_owner[alive]
+
+
+def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
+    r"""The cut of the tetrahedra ``mask`` by the plane ``axis = c``.
+
+    With :math:`s_i` the signed distances of a tetrahedron's vertices to the
+    plane, it is cut when :math:`\min s < 0 \le \max s`: a plane through a face
+    takes it from the one tetrahedron below it, never twice. A section of area
+    below round-off is dropped.
+
+    Args:
+        mesh: A 3D mesh.
+        mask: ``(n_tetrahedra,)`` which tetrahedra to cut.
+        axis: ``"x"``, ``"y"`` or ``"z"``.
+        c: The position of the plane in m.
+        n: The number of cuts of each section edge.
+    """
+    k = _AXES.index(axis)
+    ref, sub = _triangle_lattice(n)
+    nodes = np.asarray(mesh.nodes, float)
+    owners = np.flatnonzero(mask)
+    xyz = nodes[np.asarray(mesh.tetrahedra)[owners, :4]]  # (T, 4, 3)
+    s = xyz[:, :, k] - c
+    negative = s < 0
+    cut = negative.any(axis=1) & ~negative.all(axis=1)
+    owners, xyz, s, negative = owners[cut], xyz[cut], s[cut], negative[cut]
+
+    i, j = _EDGES[:, 0], _EDGES[:, 1]
+    crossing = negative[:, i] != negative[:, j]  # (K, 6): 3 or 4 per tetrahedron
+    slot = np.cumsum(crossing, axis=1) - 1
+    rows, edges = np.nonzero(crossing)
+    column = np.full((len(owners), 4), -1)
+    column[rows, slot[rows, edges]] = edges
+    valid = column >= 0
+
+    # barycentric of each crossing point: (1 - t) e_i + t e_j with
+    # t = s_i / (s_i - s_j), the denominator nonzero (one end is below the plane)
+    bary = np.zeros((len(owners), 4, 4))
+    for p in range(4):
+        have = np.flatnonzero(valid[:, p])
+        e = column[have, p]
+        a, b = i[e], j[e]
+        t = s[have, a] / (s[have, a] - s[have, b])
+        bary[have, p, a] = 1 - t
+        bary[have, p, b] = t
+    corners = np.einsum("kpv,kvd->kpd", bary, xyz)  # (K, 4, 3)
+
+    # order the points of a section around its centroid, in the plane
+    keep = [d for d in range(3) if d != k]
+    count = valid.sum(axis=1)
+    centre = (corners * valid[:, :, None]).sum(axis=1) / count[:, None]
+    offset = corners[:, :, keep] - centre[:, None, keep]
+    angle = np.where(valid, np.arctan2(offset[:, :, 1], offset[:, :, 0]), np.inf)
+    order = np.argsort(angle, axis=1)
+    bary = np.take_along_axis(bary, order[:, :, None], axis=1)
+    corners = np.take_along_axis(corners, order[:, :, None], axis=1)
+
+    size = np.ptp(xyz, axis=1).max(axis=1)  # of each tetrahedron
+    tri_bary, tri_owner = _fan(bary, corners, count, owners, size)
+
+    weights = np.stack([1 - ref.sum(axis=1), ref[:, 0], ref[:, 1]], axis=1)
+    lattice = np.einsum("pw,twv->tpv", weights, tri_bary)  # (T, P, 4)
+    count_points = len(ref)
+    where = nodes[np.asarray(mesh.tetrahedra)[tri_owner, :4]]
+    points = np.einsum("tpv,tvd->tpd", lattice, where).reshape(-1, 3)
+    cells = (
+        sub[None] + count_points * np.arange(len(tri_owner))[:, None, None]
+    ).reshape(-1, 3)
+    located = _probe.engine().Located(
+        np.repeat(tri_owner, count_points), lattice.reshape(-1, 4)
+    )
+    return Cut(points, cells, located, np.repeat(tri_owner, len(sub)))
+
+
+def _leaves(obj: Any) -> list[Any]:
+    """The fields whose sum is ``obj``: each has one set of symmetry planes."""
+    if isinstance(obj, SplitField):
+        return list(obj.parts)
+    if getattr(obj, "_parts", ()):
+        return list(obj._parts)  # noqa: SLF001
+    return [obj]
+
+
+def _solved(leaf: Any) -> Any:
+    """The `Field` a leaf reads its support, mesh and symmetry planes from."""
+    return leaf.field if hasattr(leaf, "_components") else leaf
+
+
+def _read(leaf: Any, located: Any) -> np.ndarray:
+    """The values of ``leaf`` at ``located``: ``(N,)`` or ``(N, 3)``, SI."""
+    solved = _solved(leaf)
+    mesh = solved.mesh
+    if hasattr(leaf, "_components"):
+        columns = [
+            np.asarray(
+                _probe.evaluate(c.coefficients[None], mesh, _probe.layout(c), located)[
+                    0, :, 0
+                ]
+            )
+            for c in leaf._components  # noqa: SLF001
+        ]
+        if leaf._vector:  # noqa: SLF001
+            columns += [np.zeros_like(columns[0])] * (3 - len(columns))
+            return np.stack(columns, axis=-1)
+        return columns[0]
+    values = np.asarray(
+        _probe.evaluate(
+            solved.coefficients[None], mesh, _probe.layout(solved), located
+        )[0]
+    )
+    return values if _probe.COMPONENTS[solved.space] == 3 else values[:, 0]
+
+
+def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
+    """One leaf's cut of the plane, unfolded across its symmetry planes."""
+    solved = _solved(leaf)
+    mesh = solved.mesh
+    size = float(np.ptp(np.asarray(mesh.nodes, float), axis=0).max())
+    topology = mesh._topology  # noqa: SLF001
+    planes = _symmetry.sorted_planes(tuple(p for p, _ in solved._symmetry_planes))  # noqa: SLF001
+    supported = _probe.engine().in_support(mesh, _probe.layout(solved))
+    mask = supported & np.isin(topology.volume_tags, tags)
+    parallel = [p.position for p in planes if p.axis == axis]
+    # a drawn plane on the far side of a parallel plane is the mirror image of
+    # the meshed cut at 2 s - c; one at s itself is its own image
+    centres = [c] + [2.0 * s - c for s in parallel if s != c]
+    pieces = []
+    for centre in centres:
+        found = geometry(mesh, mask, axis, centre, n)
+        if len(found.cells) == 0:
+            continue
+        _curved.refuse_tets(
+            mesh,
+            "point_read",
+            np.unique(found.located.tetrahedra),
+            f"A plane cut at {axis}={centre:g} m",
+        )
+        values = _read(leaf, found.located)
+        if np.iscomplexobj(values):
+            data = {
+                f"{solved.quantity}_real": values.real,
+                f"{solved.quantity}_imag": values.imag,
+            }
+        else:
+            data = {solved.quantity: values}
+        cell_data = {
+            "region": topology.volume_tags[found.tetrahedra],
+            "entity": topology.volume_entities[found.tetrahedra],
+        }
+        sample = _symmetry.unfold_sample(
+            (found.points, found.cells, data, cell_data), planes, solved.quantity
+        )
+        on = np.abs(sample[0][:, _AXES.index(axis)] - c) <= _ON_PLANE * (
+            size + abs(c) + max((abs(s) for s in parallel), default=0.0)
+        )
+        kept = on[sample[1]].all(axis=1)
+        pieces.append((sample, kept))
+    if not pieces:
+        return None
+    points = np.concatenate([p[0][0] for p in pieces])
+    shifts = np.cumsum([0] + [len(p[0][0]) for p in pieces[:-1]])
+    cells = np.concatenate(
+        [p[0][1][p[1]] + shift for p, shift in zip(pieces, shifts, strict=True)]
+    )
+    data = {
+        key: np.concatenate([p[0][2][key] for p in pieces]) for key in pieces[0][0][2]
+    }
+    cell_data = {
+        key: np.concatenate([p[0][3][key][p[1]] for p in pieces])
+        for key in pieces[0][0][3]
+    }
+    # the images off the drawn plane leave points no cell uses
+    used, inverse = np.unique(cells, return_inverse=True)
+    data = {key: values[used] for key, values in data.items()}
+    return points[used], inverse.reshape(cells.shape), data, cell_data
+
+
+def _span(obj: Any, axis: str, tags: list[int]) -> tuple[float, float]:
+    """The extent along ``axis`` of the drawn support, symmetry images included."""
+    solved = _solved(_leaves(obj)[0])
+    mesh = solved.mesh
+    topology = mesh._topology  # noqa: SLF001
+    supported = _probe.engine().in_support(mesh, _probe.layout(solved))
+    mask = supported & np.isin(topology.volume_tags, tags)
+    k = _AXES.index(axis)
+    nodes = np.asarray(mesh.nodes, float)[np.asarray(mesh.tetrahedra)[mask, :4], k]
+    lo, hi = float(nodes.min()), float(nodes.max())
+    for plane, _ in solved._symmetry_planes:  # noqa: SLF001
+        if plane.axis == axis:
+            lo, hi = min(lo, 2 * plane.position - hi), max(hi, 2 * plane.position - lo)
+    return lo, hi
+
+
+def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
+    r"""The field's cut by the plane ``axis = c``, as the engine's sample.
+
+    Args:
+        obj: A `gfem.Field`, `gfem.SplitField` or `gfem.RecoveredField` of a 3D
+            mesh, concrete and on one process.
+        axis: ``"x"``, ``"y"`` or ``"z"``.
+        c: The position of the plane in m.
+        n: The number of cuts :math:`n` of each section edge.
+        tags: The region tags to cut.
+
+    Returns:
+        ``(points (N, 3), cells (M, 3), point_data, cell_data)`` of the full
+        device: the cut at :math:`c` and, for a symmetry plane parallel to the
+        cut, the mirror image of the cut at :math:`2 s - c`, each unfolded across
+        the model's planes; only the cells on the drawn plane are kept. A split or
+        recovered split field is the sum of its parts', each unfolded with its own
+        signs.
+
+    Raises:
+        ValueError: The plane misses the drawn support.
+        gfem.CurvedMeshUnsupportedError: The plane cuts a curved tetrahedron.
+    """
+    samples = [_leaf_sample(leaf, axis, c, n, tags) for leaf in _leaves(obj)]
+    head = samples[0]
+    if head is None or len(head[1]) == 0:
+        lo, hi = _span(obj, axis, tags)
+        note = (
+            "; a plane on a face is drawn from the side below it"
+            if lo <= c <= hi
+            else ""
+        )
+        msg = (
+            f"nothing to draw: the plane {axis}={c:g} m misses the drawn support, "
+            f"which spans [{lo:g}, {hi:g}] m along {axis}{note}"
+        )
+        raise ValueError(msg)
+    points, cells, data, cell_data = head
+    data = dict(data)
+    for other in samples[1:]:
+        if other is None or other[0].shape != points.shape:
+            msg = (
+                "the parts of a field were cut at different points; this is a "
+                "bug in gfem, please report it"
+            )
+            raise RuntimeError(msg)
+        for key, values in other[2].items():
+            data[key] = data[key] + values
+    return points, cells, data, cell_data

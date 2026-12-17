@@ -1,4 +1,4 @@
-"""A `gfem.Field` or `gfem.RecoveredField` of a 2D mesh drawn on its mesh."""
+"""A field of a 2D mesh drawn on its mesh, or of a 3D mesh on a plane cut."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 import gfem
-from gfem import _probe
+from gfem import _cut, _probe
 from gfem._checks import is_traced
 from gfem._field import Field
 from gfem.plot._colormaps import ramp_name
@@ -68,7 +68,35 @@ def _pick(values: np.ndarray, component: str | None) -> np.ndarray:
     return values[:, AXES.index(component)]
 
 
-def _check_component(source: Field, component: str | None) -> None:
+def _plane(source: Field, x: Any, y: Any, z: Any) -> tuple[str, float] | None:
+    """The cut plane ``(axis, position)`` of a 3D mesh's field, ``None`` on a 2D one."""
+    given = {name: v for name, v in (("x", x), ("y", y), ("z", z)) if v is not None}
+    if source.mesh.dim == 2:
+        if given:
+            msg = (
+                "x=, y= and z= cut a field of a 3D mesh; a field of a 2D mesh is "
+                "drawn on its mesh: drop them"
+            )
+            raise ValueError(msg)
+        return None
+    if len(given) != 1:
+        msg = (
+            "gfem.plot.field draws a field of a 3D mesh on a plane cut: pass "
+            f"exactly one of x=, y= or z= (metres), got {len(given)}"
+        )
+        raise ValueError(msg)
+    ((axis, position),) = given.items()
+    try:
+        value = float(position)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if isinstance(position, (bool, np.bool_)) or not np.isfinite(value):
+        msg = f"{axis}= must be a finite position in metres, got {position!r}"
+        raise ValueError(msg)
+    return axis, value
+
+
+def _check_component(source: Field, component: str | None, *, cut: bool) -> None:
     vector = _probe.COMPONENTS[source.space] == 3
     if component is not None and component not in (*AXES, "magnitude"):
         msg = f"component must be 'x', 'y', 'z', 'magnitude' or None, got {component!r}"
@@ -76,7 +104,7 @@ def _check_component(source: Field, component: str | None) -> None:
     if component is not None and not vector:
         msg = f"{source.quantity} is a scalar field; drop component="
         raise ValueError(msg)
-    if component == "z":
+    if component == "z" and not cut:
         msg = (
             "a 2D mesh's vector field has no z component (it is zero); "
             "pick 'x', 'y' or 'magnitude'"
@@ -99,26 +127,17 @@ def _check(
     component: str | None,
     regions: Any,
     subdivisions: Any,
+    x: Any,
+    y: Any,
+    z: Any,
     kwargs: dict[str, Any],
-) -> tuple[list[str], int, str, str, bool]:
+) -> tuple[list[str], int, str, str, bool, tuple[str, float] | None]:
     """Every check that needs no data, in the documented order.
 
-    Returns the region names, the cuts, the drawn quantity, the kind and whether
-    the drawn scalar is complex.
+    Returns the region names, the cuts, the drawn quantity, the kind, whether
+    the drawn scalar is complex and the cut plane (``None`` on a 2D mesh).
     """
-    if source.mesh.dim != 2:
-        if source is obj:
-            msg = (
-                "gfem.plot.field draws a field of a 2D mesh on its mesh; for a 3D "
-                "mesh sample a plane with gfem.sample and draw that, or use "
-                "gfem.plot.field3d"
-            )
-        else:
-            msg = (
-                "gfem.plot.field draws a recovered field of a 2D mesh on its "
-                "mesh; for a 3D mesh sample a plane with gfem.sample and draw that"
-            )
-        raise TypeError(msg)
+    plane = _plane(source, x, y, z)
     source._refuse_export()  # noqa: SLF001
     if is_traced(source):
         msg = (
@@ -127,7 +146,7 @@ def _check(
             "transformed function."
         )
         raise TypeError(msg)
-    _check_component(source, component)
+    _check_component(source, component, cut=plane is not None)
     names = _regions(source, regions)
     n = _subdivisions(subdivisions, obj.order)
     if "shading" in kwargs:
@@ -145,7 +164,7 @@ def _check(
     drawn = _check_kind(
         kind, _infer_kind(is_complex, quantity, source.unit), is_complex, phase
     )
-    return names, n, quantity, drawn, is_complex
+    return names, n, quantity, drawn, is_complex, plane
 
 
 def mesh_field(
@@ -159,11 +178,14 @@ def mesh_field(
     component: str | None,
     regions: Any,
     subdivisions: Any,
+    x: Any = None,
+    y: Any = None,
+    z: Any = None,
     kwargs: dict[str, Any],
 ) -> TriMesh:
     """Draw ``obj`` (see `gfem.plot.field`)."""
     source = obj.field if isinstance(obj, gfem.RecoveredField) else obj
-    names, n, quantity, drawn_kind, is_complex = _check(
+    names, n, quantity, drawn_kind, is_complex, plane = _check(
         obj,
         source,
         kind=kind,
@@ -171,9 +193,19 @@ def mesh_field(
         component=component,
         regions=regions,
         subdivisions=subdivisions,
+        x=x,
+        y=y,
+        z=z,
         kwargs=kwargs,
     )
-    points, cells, data, cell_data = obj._sampled(True, n)  # noqa: SLF001
+    if plane is None:
+        points, cells, data, cell_data = obj._sampled(True, n)  # noqa: SLF001
+        columns = (0, 1)
+    else:
+        tags = [source.mesh.region(name).tag for name in names]
+        points, cells, data, cell_data = _cut.sample(obj, *plane, n, tags)
+        # right-handed drawn axes: z=c draws (x, y), x=c (y, z), y=c (x, z)
+        columns = tuple(k for k in range(3) if AXES[k] != plane[0])
     values = _pick(_values(source, data), component)
     tags = [source.mesh.region(name).tag for name in names]
     cells = cells[np.isin(cell_data["region"], tags)]
@@ -199,7 +231,7 @@ def mesh_field(
         shown = np.ma.filled(shown.astype(float), np.nan)
     if found["norm"] == "log":
         shown = np.maximum(shown, found["vmin"])  # below the span: the floor colour
-    triangulation = Triangulation(points[:, 0], points[:, 1], cells)
+    triangulation = Triangulation(points[:, columns[0]], points[:, columns[1]], cells)
     options: dict[str, Any] = {
         "cmap": ramp_name(drawn_kind),
         **_scale_options(found, kwargs),
@@ -208,9 +240,9 @@ def mesh_field(
     artist = ax.tripcolor(triangulation, shown, shading="gouraud", **options)
     ax.set_aspect("equal")
     ax.grid(visible=False)  # a grid over a map hides the data
-    peak = float(np.max(np.abs(points[:, :2])))
-    _scaled_axis(ax.xaxis, "x", peak, LENGTH_SCALES)
-    _scaled_axis(ax.yaxis, "y", peak, LENGTH_SCALES)
+    peak = float(np.max(np.abs(points[:, columns])))
+    _scaled_axis(ax.xaxis, AXES[columns[0]], peak, LENGTH_SCALES)
+    _scaled_axis(ax.yaxis, AXES[columns[1]], peak, LENGTH_SCALES)
     if colorbar:
         bar = ax.figure.colorbar(artist, ax=ax, label=label)
         if drawn_kind == "phase":
