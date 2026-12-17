@@ -42,6 +42,7 @@ TABLE = {
     "gfem.purcell_factor": SUPPORTED,
     "gfem.sample": SUPPORTED,
     "gfem.plot.field": SUPPORTED,
+    "gfem.plot.arrows": SUPPORTED,
     "gfem.plot.field3d": SUPPORTED,
     "gfem.plot.arrows3d": SUPPORTED,
     "gfem.optical_force": SUPPORTED,

@@ -574,3 +574,43 @@ def test_assert_keeps_cells_names_a_step_across_a_face(cap):
     assert_keeps_cells(field, lambda q: q[None], point, d, 1e-9)
     with pytest.raises(AssertionError, match="step crosses a field-mesh face"):
         assert_keeps_cells(field, lambda q: q[None], point, d, 1e-6)
+
+
+def test_evaluate_of_a_2d_vector_field_pads_a_zero_z(tmp_path):
+    # the engine reads the in-plane components of a 2D vector field: `evaluate`
+    # declares them and pads the zero z, as `Field.at` does
+    edges = (np.linspace(0, 4, 5), np.linspace(0, 3, 4), np.linspace(0, 1, 2))
+
+    def outer(c):
+        on = c[0] < 1e-9 or c[0] > 4 - 1e-9 or c[1] < 1e-9 or c[1] > 3 - 1e-9
+        return "outer" if on else ""
+
+    face = sm.z0_face(sm.structured(edges, lambda _c: "left", outer))
+    mesh = gfem.Mesh.from_gmsh(sm.write_msh22(tmp_path / "f.msh", face), "um")
+    _, fes, _ = engine_fields.fe_space(mesh, ("left",), (), "hcurl", 1)
+    field = gfem.Field(
+        coefficients=np.random.default_rng(1).normal(size=fes.ndof),
+        mesh=mesh,
+        quantity="E",
+        unit="V/m",
+        space="hcurl",
+        order=1,
+        support=("left",),
+    )
+    count = 5
+    third = np.full((count, 3), 1 / 3)
+    located = Located(np.arange(count), third)
+    values = evaluate(field.coefficients[None], mesh, layout(field), located)
+    assert values.shape == (1, count, 3)
+    np.testing.assert_array_equal(np.asarray(values)[0, :, 2], 0.0)
+    triangles = np.asarray(mesh.volume_elements)[:count, :3]
+    centroids = np.asarray(mesh.nodes, float)[triangles][..., :2].mean(axis=1)
+    # the same element read twice (a located barycentric and a located point):
+    # a few hundred machine epsilons of max|F|
+    expected = np.asarray(field.at(centroids))
+    np.testing.assert_allclose(
+        np.asarray(values)[0],
+        expected,
+        rtol=0,
+        atol=500 * np.finfo(float).eps * np.abs(expected).max(),
+    )

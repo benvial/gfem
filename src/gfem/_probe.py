@@ -371,14 +371,20 @@ def evaluate(
 ) -> jax.Array:
     """``(m, n_points, components)`` values of ``(m, ndof)`` coefficients.
 
-    The points are fixed (gfem tetrahedra and barycentric coordinates); a
+    The points are fixed (gfem volume elements and barycentric coordinates); a
     JAX function of the coefficients and the node coordinates. Under ``comm`` it is
     collective, and the coefficients are a rank's piece.
     """
     c = jnp.asarray(field_coefficients)
-    shape = (c.shape[0], len(located.tetrahedra), COMPONENTS[layout.space])
+    n_comp = COMPONENTS[layout.space]
+    # the engine reads the in-plane components of a 2D vector field
+    read = n_comp if mesh.dim == 3 or n_comp == 1 else mesh.dim
+    shape = (c.shape[0], len(located.tetrahedra), read)
     kernel = _PointKernel(mesh._topology, layout, shape, c.dtype, located, comm=comm)  # noqa: SLF001
-    return measure(kernel, {"coefficients": c, "nodes": mesh.nodes})["values"]
+    values = measure(kernel, {"coefficients": c, "nodes": mesh.nodes})["values"]
+    if read < n_comp:  # pad the zero z
+        values = jnp.pad(values, ((0, 0), (0, 0), (0, n_comp - read)))
+    return values
 
 
 def field_at(field: Field, points: Any) -> jax.Array:
@@ -426,7 +432,7 @@ def field_at(field: Field, points: Any) -> jax.Array:
     kernel = _PointKernel(
         mesh._topology,  # noqa: SLF001
         where,
-        (p.shape[0], n_comp),
+        (p.shape[0], n_comp if dim == 3 or n_comp == 1 else dim),
         c.dtype,
         located,
         comm=comm,
@@ -439,6 +445,8 @@ def field_at(field: Field, points: Any) -> jax.Array:
     values = measure(kernel, inputs)["values"]
     if n_comp == 1:
         values = values[:, 0]
+    elif dim == 2:  # the engine reads the in-plane components: pad the zero z
+        values = jnp.pad(values, ((0, 0), (0, 1)))
     if signs is not None:
         values = values * signs
     return values[0] if single else values
