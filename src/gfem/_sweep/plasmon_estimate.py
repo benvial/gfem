@@ -12,7 +12,9 @@ anti-parallel within 45 degrees, $\hat n_i\cdot\hat n_j < -0.7$.
   $s$, whose normal points into the section: the wall is the mirror plane of
   the gap's even mode, a gap $d = 2s$.
 - The metal ray stops at an interface edge at distance $t$, a metal film $t$
-  thick; conducting edges are not film ends.
+  thick; conducting edges are not film ends. An edge of the section on a PMC
+  symmetry plane, at $s$ from the interface, is the mirror plane of the
+  film's odd mode: a film $t = 2s$.
 
 The estimate is the largest $\operatorname{Re} n^2$ among, for each distinct
 metal permittivity $\varepsilon_m$ at an interface and with $\varepsilon_d$
@@ -35,8 +37,9 @@ triangles and the nodes between a metal and a non-metal segment the
 interface edges, with $\hat n = \pm\hat t$ into the dielectric. Every ray
 runs along the line, so the next interface along it faces it and the
 distances are exact: the gap and the film are lengths of dielectric and
-metal between two interfaces, and a PEC end at $s$ past the last interface
-is a gap $d = 2s$.
+metal between two interfaces, a PEC end at $s$ past the last interface
+is a gap $d = 2s$, and a PMC end inside a metal, at $s$ from its interface,
+is a film $t = 2s$ (the mirror plane of the odd mode, $H_z = 0$).
 """
 
 from __future__ import annotations
@@ -174,13 +177,19 @@ def _line_geometry(
     behind = np.insert(np.diff(at), 0, np.inf)
     gaps = np.where(normal > 0, ahead, behind)
     films = np.where(normal > 0, behind, ahead)
-    # a PEC end mirrors the gap's even mode: past the last interface, d = 2 s
+    # a PEC end mirrors the gap's even mode: past the last interface, $d = 2s$
     kinds = section.end_kinds
     first, last = 0, len(at) - 1
     if normal[first] < 0 and kinds[0] == "pec":
         gaps[first] = 2 * (at[first] - lo[0])
     if normal[last] > 0 and kinds[1] == "pec":
         gaps[last] = 2 * (hi[-1] - at[last])
+    # a PMC end inside a metal mirrors the film's short-range mode: $H_z = 0$ there
+    # keeps the Hz-odd mode: the metal's end at $s$ is a film $t = 2s$
+    if normal[first] > 0 and kinds[0] == "pmc":
+        films[first] = 2 * (at[first] - lo[0])
+    if normal[last] < 0 and kinds[1] == "pmc":
+        films[last] = 2 * (hi[-1] - at[last])
     ed = float(eps[dielectric_side].real.max())
     return _narrowest(gaps), _narrowest(films), ed, eps[metal_side]
 
@@ -217,9 +226,12 @@ def _search_geometry(section: PortSection, metal: np.ndarray):
     interfaces = (a, b, normal)
     to_metal = _ray(mid, normal, 1.0, interfaces)
     to_wall = _ray(mid, normal, 1.0, _pec_targets(section, points, triangles))
-    # the nearer target ends the ray: a wall at s mirrors a gap 2 s
+    # the nearer target ends the ray: a wall at $s$ mirrors a gap $2s$
     gaps = np.where(to_metal <= to_wall, to_metal, 2 * to_wall)
-    films = _ray(mid, normal, -1.0, interfaces)
+    to_film = _ray(mid, normal, -1.0, interfaces)
+    # a PMC symmetry plane inside the metal mirrors the film's odd mode: 2 s
+    to_mirror = _ray(mid, normal, -1.0, _pmc_targets(section, points, triangles))
+    films = np.where(to_film <= to_mirror, to_film, 2 * to_mirror)
     return metal_side, dielectric_side, _narrowest(gaps), _narrowest(films)
 
 
@@ -275,6 +287,37 @@ def _pec_targets(section: PortSection, points: np.ndarray, triangles: np.ndarray
     b = points[triangles[owner, (k + 1) % 3]]
     normal = _normals(a, b, _centroids(points, triangles[owner]) - (a + b) / 2)
     return a, b, normal
+
+
+def _pmc_targets(section: PortSection, points: np.ndarray, triangles: np.ndarray):
+    """The section's edges on a PMC symmetry plane, with a normal out of the section.
+
+    The normal points away from the metal behind it, as the normal of the
+    interface that ends a film on its other side.
+
+    Boundary edges (one triangle) whose two nodes lie on a plane of the model
+    with the wall PMC: the symmetry planes are not conducting edges, so the
+    metal rays would not see them. Planes with the wall ``"both"`` are not
+    targets (the section is solved per sector).
+    """
+    planes = [p for p, _ in section.symmetry_planes if p.wall == "PMC"]
+    if not planes:
+        return np.empty((0, 2)), np.empty((0, 2)), np.empty((0, 2))
+    _, keys = _edge_keys(triangles, len(points))
+    once = np.unique(keys, return_counts=True)
+    boundary = np.flatnonzero(np.isin(keys, once[0][once[1] == 1]))
+    owner, k = boundary // 3, boundary % 3
+    a = points[triangles[owner, k]]
+    b = points[triangles[owner, (k + 1) % 3]]
+    axes = {"x": 0, "y": 1, "z": 2}
+    ends = section.to_global(np.concatenate([a, b]))
+    on = np.zeros(len(a), bool)
+    for plane in planes:
+        d = np.abs(ends[:, axes[plane.axis]] - plane.position).reshape(2, -1)
+        # a node's position is exact to round-off of its coordinate (m)
+        on |= (d <= 1e-9 * section.scale * np.ptp(points)).all(axis=0)
+    normal = -_normals(a, b, _centroids(points, triangles[owner]) - (a + b) / 2)
+    return a[on], b[on], normal[on]
 
 
 def _ray(start: np.ndarray, normal: np.ndarray, sign: float, targets) -> np.ndarray:

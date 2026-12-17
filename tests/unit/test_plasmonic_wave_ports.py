@@ -18,12 +18,15 @@ them.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import plasmonic_cases as pc
 import pytest
 
 import gfem
+from gfem._port_section import port_section
+from gfem._sweep.plasmon_estimate import plasmon_estimate
 
 OPTIONS = gfem.SolverOptions(order=3, linear_solver="direct")
 FREQUENCIES = (250e12, 350e12, 450e12)
@@ -156,6 +159,25 @@ def test_portmode_gamma_at_one_frequency():
     assert abs(n - n_cf) <= 1e-6 * abs(n_cf)
     gamma = np.asarray(result.gamma).ravel()[0]
     assert abs(gamma - _gamma(n_cf, f)) <= 1e-6 * abs(_gamma(n_cf, f))
+
+
+def test_a_pmc_plane_in_a_film_keeps_its_short_range_mode():
+    # the PMC plane through the gold midplane mirrors the film's odd mode: the
+    # estimate reads a film of twice the half thickness, so the mode is not
+    # slower than its bound (no SlowPortModeWarning)
+    f = 350e12
+    n_cf = _closed_form("FILM_20", f)
+    model = pc.layered_slab(pc.FILM_20, cut_layer="gold", cut_wall="PMC")
+    section = port_section(model, model.ports[0])
+    estimate = plasmon_estimate(section, f)
+    assert estimate is not None
+    assert estimate.film == pytest.approx(0.02, abs=1e-12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.SlowPortModeWarning)
+        half = gfem.solve(model, gfem.PortMode("p1", f), options=OPTIONS)
+    (n,) = np.asarray(half.n_eff).ravel()
+    # the discretization error of n at order 3: 1.1e-8 measured, bound 10 times that
+    assert abs(n - n_cf) <= 1e-7 * abs(n_cf)
 
 
 def test_a_half_gap_matches_the_full_gap():

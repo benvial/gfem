@@ -30,6 +30,7 @@ refine-1 worst, rounded up, which a drop of the rate to $h^4$ would fail.
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import plasmonic_cases as pc
@@ -225,7 +226,8 @@ def test_a_metal_only_line_raises(exact_solves):
 
 
 def test_an_unbound_plasmon_raises(exact_solves):
-    # bound only where Re eps_gold < -Re eps_glass: 1.3 PHz is past that
+    # bound only where $\mathrm{Re}\,\varepsilon_m < -\varepsilon_\mathrm{glass}$:
+    # 1.3 PHz is past that
     f = 1.3e15
     em = _re_eps(f)
     assert -pc.GLASS < em < 0
@@ -242,7 +244,7 @@ def test_an_unbound_plasmon_raises(exact_solves):
 
 
 def test_a_bound_plasmon_just_inside_the_condition_is_admitted():
-    f = 1.2e15  # Re eps_gold about -2.3 < -2.1025
+    f = 1.2e15  # $\mathrm{Re}\,\varepsilon_\mathrm{gold} \approx -2.3 < -2.1025$
     assert _re_eps(f) < -pc.GLASS
     model = pc.layered_line(INTERFACE)
     line_section(model, model.ports[0]).check_frequencies([f], "Hz")
@@ -289,3 +291,20 @@ def test_a_magnetic_neighbour_raises(exact_solves):
     ):
         _hz_modes(model, 350e12)
     assert exact_solves[0] == 0
+
+
+def test_a_pmc_end_inside_a_film_is_the_short_range_mode():
+    # half of FILM_20 (gold 10 nm) with the mirror plane as a PMC end: $H_z = 0$
+    # there keeps the odd mode, a film $t = 2s = 20$ nm for the estimate
+    half = (pc.Layer("gold", pc.GOLD, 0.01, 2), pc.Layer("glass", pc.GLASS, 0.3, 5))
+    model = pc.layered_line(half, mirror=True)
+    section = line_section(model, model.ports[0])
+    assert section.end_kinds[0] == "pmc"
+    est = plasmon_estimate(section, 350e12)
+    assert est is not None
+    assert est.film == pytest.approx(0.02, abs=1e-12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.SlowPortModeWarning)
+        result = _hz_modes(model, 350e12)
+    ref = _closed_form("FILM_20", 350e12)
+    assert abs(np.asarray(result.n_eff).item() - ref) <= REL * abs(ref)

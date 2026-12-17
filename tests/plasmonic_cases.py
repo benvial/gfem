@@ -253,6 +253,7 @@ def layered_slab(
     absorbing: str | None = None,
     voltage_layer: str | None = None,
     cut_layer: str | None = None,
+    cut_wall: str = "PEC",
     path: str | Path | None = None,
 ) -> gfem.Model:
     """A `gfem.Model` of the stack, wave ports ``p1`` ($z = 0$), ``p2`` ($z = L$).
@@ -269,7 +270,9 @@ def layered_slab(
             it at $y = 0$ (the first layer of that name).
         cut_layer: Name of a layer: the mesh starts at its mid-plane, keeps its
             upper half and the layers after it, and the model has a
-            `gfem.SymmetryPlane` ``("x", "PEC")`` there (its cells must be even).
+            `gfem.SymmetryPlane` ``("x", cut_wall)`` there (its cells must be
+            even).
+        cut_wall: The wall of that plane, ``"PEC"`` or ``"PMC"``.
         path: Mesh file; a temporary one by default (nothing is written under
             the repo).
     """
@@ -333,7 +336,7 @@ def layered_slab(
             gfem.WavePort("p2", "port2", voltage_path=paths[1]),
         ],
         symmetry_planes=(
-            gfem.SymmetryPlane("x", "PEC") if cut_layer is not None else ()
+            gfem.SymmetryPlane("x", cut_wall) if cut_layer is not None else ()
         ),
     )
 
@@ -419,6 +422,7 @@ def layered_line(
     *,
     refine: int = 1,
     absorbing: str | None = None,
+    mirror: bool = False,
     path: str | Path | None = None,
 ) -> gfem.Model:
     r"""The stack of `layered_slab` as a 2D model: line ports ``p1``, ``p2``.
@@ -435,6 +439,8 @@ def layered_line(
         refine: Each cell (of the layers and along $y$) split into this many.
         absorbing: ``"min"`` or ``"max"``: that $x$ line is a first-order
             `gfem.Absorbing` line instead of PEC.
+        mirror: The first $x$ line is left untagged by a boundary (a natural
+            PMC end for $H_z$), the mirror plane of a symmetric stack.
         path: Mesh file; a temporary one by default.
     """
     layers = list(layers)
@@ -462,7 +468,7 @@ def layered_line(
             a, b, c, d = nid(i, j), nid(i + 1, j), nid(i + 1, j + 1), nid(i, j + 1)
             tris += [(a, b, c), (a, c, d)]
             names += [name, name]
-    lo = "abc" if absorbing == "min" else "pec"
+    lo = "abc" if absorbing == "min" else "sym" if mirror else "pec"
     hi = "abc" if absorbing == "max" else "pec"
     segs, seg_names = [], []
     for i in range(nx - 1):
@@ -474,10 +480,9 @@ def layered_line(
     for j in range(len(y) - 1):
         segs += [(nid(0, j + 1), nid(0, j)), (nid(nx - 1, j), nid(nx - 1, j + 1))]
         seg_names += [lo, hi]
-    if path is None:
-        path = Path(tempfile.mkdtemp(prefix="plasmonic_line_")) / "line.msh"
-    sm.write_msh22(path, (nodes, np.array(tris), names, np.array(segs), seg_names))
-    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    mesh = _read_mesh(
+        path, "line", (nodes, np.array(tris), names, np.array(segs), seg_names)
+    )
     materials = {lay.name: gfem.Material(eps_r=lay.material) for lay in layers}
     boundaries = [gfem.PEC("pec")] if "pec" in (lo, hi) else []
     if absorbing is not None:
