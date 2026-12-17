@@ -26,7 +26,7 @@ import numpy as np
 import scipy.constants
 
 from gfem._materials import Material, PermittivityLaw
-from gfem._mode_overlap import _elements, _waves, refuse_bend
+from gfem._mode_overlap import _elements, _waves, refuse_bend, refuse_metal_region
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
 from gfem._symmetry import refuse_planes
@@ -133,12 +133,13 @@ def _permittivity(material: Material, frequency: np.ndarray) -> jax.Array:
 def _raman_materials(
     model: Model, section: Any, frequency: np.ndarray, port: str, owner: str
 ) -> _Raman:
-    """Read the Raman spectra of the elements of ``section`` by owner element.
+    r"""Read the Raman spectra of the elements of ``section`` by owner element.
 
     Raises:
         ValueError: No element outside a perfectly matched layer carries a
             spectrum.
-        NotImplementedError: A region carrying one is anisotropic.
+        NotImplementedError: A region carrying one is anisotropic, or has
+            :math:`\mathrm{Re}\,\varepsilon \le 0` (a metal).
     """
     mesh = model.mesh
     cells, tags = _elements(model, section)
@@ -172,7 +173,17 @@ def _raman_materials(
         index[rows] = len(cubic) - 1
         if material.axes is not None:
             axes[rows] = np.asarray(material.axes, dtype=float)
-        eps = eps.at[:, rows].set(_permittivity(material, frequency)[:, None])
+        real = _permittivity(material, frequency)
+        refuse_metal_region(
+            owner,
+            port,
+            region,
+            real,
+            frequency,
+            carries="a Raman spectrum",
+            remedy="Leave the Raman spectrum off the metal region.",
+        )
+        eps = eps.at[:, rows].set(real[:, None])
     layer = layer_tetrahedra(mesh, model.pml) if len(section.normal) == 3 else None
     keep = np.ones(n_el, bool) if layer is None else ~layer[cells]
     if not ((index > 0) & keep).any():
@@ -258,7 +269,8 @@ def raman_gain(
         ValueError: The results are of different ports, element orders or
             section geometries; no element outside a perfectly matched layer
             carries a ``raman_spectrum``.
-        NotImplementedError: A region carrying a spectrum is anisotropic; a
+        NotImplementedError: A region carrying a spectrum is anisotropic or
+            has :math:`\mathrm{Re}\,\varepsilon \le 0` (a metal); a
             bent mode (`gfem.Bend`).
             A model with symmetry planes is refused.
         TypeError: An entry is not a `gfem.PortModeResult`, or has no electric

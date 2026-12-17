@@ -2,7 +2,8 @@ r"""Beam coupling: its kernel's node derivative, its warnings and its refusals.
 
 The kernel (N7): the coupling of fixed field reference values into a
 beam over a few tetrahedra, as a function of their corners, against
-fourth-order central differences to :math:`10^{-8}`, for the two test
+fourth-order central differences to :math:`10^{-8}`, with the identity
+image alone and with one plane's image beam added, for the two test
 fields: a `gfem.GaussianBeam` read in closed form at the moving
 quadrature points (its position-gradient term), and a frozen interpolant
 carried with the nodes. The 1 W normalization is in the same function, so
@@ -61,18 +62,31 @@ def _corners(rng):
     return points[np.array(tets)] * UM
 
 
-def _layer():
+#: Image sets of the kernel test: the identity alone, and one PEC plane
+#: ``x = 0.45 um`` through the beam's side (the reflection and its sign).
+IMAGES = {
+    "no-planes": ((np.eye(3), np.zeros(3), 1),),
+    "x-plane": (
+        (np.eye(3), np.zeros(3), 1),
+        (np.diag([-1.0, 1.0, 1.0]), np.array([0.9 * UM, 0.0, 0.0]), -1),
+    ),
+}
+
+
+def _layer(images=IMAGES["no-planes"]):
     return bc.CouplingLayer(
         chi=np.zeros(1),
         tetrahedra=np.zeros(0, int),
         eps_r=1.0,
         mu_r=1.0,
         material=gfem.Material(),
+        images=images,
     )
 
 
+@pytest.mark.parametrize("images", IMAGES, ids=list(IMAGES))
 @pytest.mark.parametrize("frozen", [False, True], ids=["gaussian", "frozen"])
-def test_n7_the_kernel_follows_its_layer_nodes(frozen):
+def test_n7_the_kernel_follows_its_layer_nodes(frozen, images):
     rng = np.random.default_rng(4)
     corners = _corners(rng)
     bary, weights = ff.rule(2)
@@ -85,10 +99,16 @@ def test_n7_the_kernel_follows_its_layer_nodes(frozen):
     # the side's indicator: vertex 0 of every tetrahedron inside, the rest out
     chi = np.tile([1.0, 0.0, 0.0, 0.0], (len(corners), 1))
     omega = 2 * math.pi * fsc.F0
+    # one reference array per image beam: the image axis leads
+    shape_g = (len(IMAGES[images]), *shape)
+
+    def images_of(scale):
+        return scale * (rng.normal(size=shape_g) + 1j * rng.normal(size=shape_g))
+
     if frozen:
-        test = bc.frozen_test(field(1e3), field(1e10))
+        test = bc.frozen_test(images_of(1e3), images_of(1e10))
     else:
-        test = bc.gaussian_test(BEAM, _layer(), fsc.F0)
+        test = bc.gaussian_test(BEAM, _layer(IMAGES[images]), fsc.F0)
 
     def coupling(x):
         r, flux = bc.reaction(

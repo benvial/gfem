@@ -230,9 +230,11 @@ def _check_field(
 @overload
 def field(sample: gfem.FieldSample, **kwargs: Any) -> AxesImage | Line2D: ...
 @overload
-def field(sample: Field | gfem.RecoveredField, **kwargs: Any) -> TriMesh: ...
 def field(
-    sample: gfem.FieldSample | Field | gfem.RecoveredField,
+    sample: Field | gfem.SplitField | gfem.RecoveredField, **kwargs: Any
+) -> TriMesh: ...
+def field(
+    sample: gfem.FieldSample | Field | gfem.SplitField | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     kind: Literal["signed", "magnitude", "phase", "temperature", "sensitivity"]
@@ -240,21 +242,42 @@ def field(
     log: bool = False,
     phase: float = 0.0,
     colorbar: bool = True,
-    component: Literal["x", "y", "magnitude"] | None = None,
+    component: Literal["x", "y", "z", "magnitude"] | None = None,
     regions: str | Sequence[str] | None = None,
     subdivisions: int | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    edges: bool = False,
     **kwargs: Any,
 ) -> AxesImage | Line2D | TriMesh:
-    r"""Draw a scalar map: a `gfem.FieldSample` or a field of a 2D mesh on its mesh.
+    r"""Draw a scalar map: a `gfem.FieldSample`, a field of a 2D mesh or a plane cut.
 
-    A sample is drawn as an image on a plane, a curve on a line. A `gfem.Field` or
-    `gfem.RecoveredField` of a 2D mesh is drawn on its mesh: each triangle is cut
-    into :math:`n^2` sub-triangles on the lattice :math:`(i, j)/n`, the field is
-    evaluated exactly at the lattice points of each element, and the colours are
-    interpolated linearly inside each sub-triangle (Gouraud shading). Elements
-    share no vertex, so a jump between two elements (the normal field at a
-    material interface) is drawn sharp, and a recovered field is smooth inside a
-    region and jumps between regions. The axes get an equal aspect.
+    A sample is drawn as an image on a plane, a curve on a line. A `gfem.Field`,
+    `gfem.SplitField` or `gfem.RecoveredField` of a 2D mesh is drawn on its mesh:
+    each triangle is cut into :math:`n^2` sub-triangles on the lattice
+    :math:`(i, j)/n`, the field is evaluated exactly at the lattice points of each
+    element, and the colours are interpolated linearly inside each sub-triangle
+    (Gouraud shading). Elements share no vertex, so a jump between two elements
+    (the normal field at a material interface) is drawn sharp, and a recovered
+    field is smooth inside a region and jumps between regions. The axes get an
+    equal aspect.
+
+    A field of a 3D mesh is drawn the same way on the cut of its elements by the
+    plane :math:`x = c`, :math:`y = c` or :math:`z = c` (one keyword). A
+    tetrahedron is cut when the signed distances :math:`s_i` of its vertices to
+    the plane satisfy :math:`\min s_i < 0 \le \max s_i`, so a plane through a
+    face takes it from the one tetrahedron below it (on the far side of a parallel
+    symmetry plane the cut is the mirror image of the meshed one, so the face is
+    taken from the tetrahedron above the plane there). The section, a triangle or a
+    quadrilateral, is cut into :math:`n^2` sub-triangles per triangle of its fan,
+    and the field of order :math:`p` is read at their vertices exactly, in the
+    element it belongs to: the values are those of the solved field, not
+    interpolated from a sample. The model's symmetry planes are unfolded: a
+    plane parallel to the cut gives its far side as the mirror image of the cut
+    at :math:`2s - c`. The drawn axes keep right-handed order: :math:`z = c`
+    draws :math:`(x, y)`, :math:`x = c` draws :math:`(y, z)` and :math:`y = c`
+    draws :math:`(x, z)`.
 
     The quantity kind is inferred from the data unless ``kind`` is given:
 
@@ -272,14 +295,14 @@ def field(
     their ``_dark`` siblings when the text colour of the active style is light:
     draw inside the style context that made the figure. Coordinates stay in
     metres; only the tick labels are scaled (nm, µm, mm, m), and an empty axis
-    label is filled in. A field of a 3D mesh is not drawn here: sample a plane
-    with `gfem.sample`, or draw its surface or a cut with `gfem.plot.field3d`.
-    Only ``ax``'s artist, colour bar, empty labels, tick formatters, aspect and
-    grid are touched; ``rcParams`` never.
+    label is filled in (the name of the drawn coordinate). A curved tetrahedron
+    cannot be cut. Only ``ax``'s artist, colour bar, empty labels, tick formatters,
+    aspect and grid are touched; ``rcParams`` never.
 
     Args:
         sample: A scalar sample (one component, or a scalar field), or a
-            `gfem.Field` or `gfem.RecoveredField` of a 2D mesh.
+            `gfem.Field`, `gfem.SplitField` or `gfem.RecoveredField` of a 2D
+            mesh, or of a 3D mesh with one of ``x``, ``y``, ``z``.
         ax: The axes; ``None`` is ``matplotlib.pyplot.gca()``.
         kind: The quantity kind, ``None`` to infer it.
         log: A logarithmic scale for a magnitude or sensitivity, from three
@@ -288,10 +311,10 @@ def field(
             :math:`e^{+i\omega t}`) of a signed complex field.
         colorbar: Draw a colour bar on a plane or a mesh (no effect on a line,
             whose y label carries the quantity).
-        component: For a vector field on its mesh: ``"x"``, ``"y"`` or
-            ``"magnitude"`` (the in-plane :math:`z` component is zero). Required
-            for a vector field, refused for a scalar one and for a sample (which
-            has already chosen its component).
+        component: For a vector field on its mesh or a cut: ``"x"``, ``"y"``,
+            ``"z"`` (a 2D mesh's :math:`z` component is zero and is refused) or
+            ``"magnitude"``. Required for a vector field, refused for a scalar
+            one and for a sample (which has already chosen its component).
         regions: For a field on its mesh: the region name or names to draw, among
             the field's support; ``None`` is the whole support. Refused for a
             sample.
@@ -299,6 +322,17 @@ def field(
             each element edge, an int :math:`\ge 1`; ``None`` is
             :math:`2\max(p, 1)` for a field of order :math:`p` (at least 2 on a
             curved mesh). Refused for a sample.
+        x: For a field of a 3D mesh: the position :math:`c` (m) of the plane
+            :math:`x = c`. Exactly one of ``x``, ``y``, ``z`` is given for a field
+            of a 3D mesh; none is given for a field of a 2D mesh or a sample.
+        y: The plane :math:`y = c`, as ``x``.
+        z: The plane :math:`z = c`, as ``x``.
+        edges: For a field on its mesh or a plane cut: outline the elements
+            (the triangles, or the triangles and quadrilaterals of the cut, not
+            the sub-triangles nor the diagonal of a quadrilateral) with thin
+            lines in the text colour of the active style at 35 % opacity, one
+            line per edge shared by two elements, symmetry images included. The
+            lines are the last collection of ``ax``. Refused for a sample.
         **kwargs: Passed to ``imshow`` (plane), ``plot`` (line) or ``tripcolor``
             (mesh), overriding gfem's defaults (``cmap``, ``vmin``, ``vmax``,
             ``norm``, ``interpolation``, ``color``...); ``shading`` is refused on
@@ -311,20 +345,23 @@ def field(
     Returns:
         The `matplotlib.image.AxesImage` of a plane (its colour bar is
         ``image.colorbar``), the `matplotlib.lines.Line2D` of a line, the
-        `matplotlib.collections.TriMesh` of a field on its mesh.
+        `matplotlib.collections.TriMesh` of a field on its mesh or a cut.
 
     Raises:
         TypeError: ``sample`` is neither a `gfem.FieldSample` nor a field, or a
-            field of a 3D mesh or traced by JAX.
+            field traced by JAX.
         gfem.DistributedUnsupportedError: A field that is one rank's piece.
         gfem.RegionNotFoundError: A name in ``regions`` is not a region of the mesh.
-        ValueError: A vector sample, a vector field without ``component`` (or a
-            scalar one with it, or ``"z"``), ``component``, ``regions`` or
-            ``subdivisions`` with a sample, a region outside the support,
-            ``subdivisions`` not an int :math:`\ge 1`, ``shading=`` on a mesh,
-            an unknown or unsuitable ``kind``, a ``phase`` the data or kind
-            cannot take, nothing to draw, or a ``log`` scale the data do not
-            span.
+        gfem.CurvedMeshUnsupportedError: The plane cuts a curved tetrahedron.
+        ValueError: A field of a 3D mesh without exactly one of ``x``, ``y``,
+            ``z`` (or with a non-finite position), a plane with a field of a 2D
+            mesh or a sample, a plane that misses the drawn support (nothing to
+            draw), a vector sample, a vector field without ``component`` (or a
+            scalar one with it, or ``"z"`` on a 2D mesh), ``component``,
+            ``regions``, ``subdivisions`` or ``edges`` with a sample, a region
+            outside the support, ``subdivisions`` not an int :math:`\ge 1`,
+            ``shading=`` on a mesh, an unknown or unsuitable ``kind``, a ``phase``
+            the data or kind cannot take, or a ``log`` scale the data do not span.
     """
     if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
         from gfem.plot._mesh import mesh_field
@@ -339,12 +376,17 @@ def field(
             component=component,
             regions=regions,
             subdivisions=subdivisions,
+            x=x,
+            y=y,
+            z=z,
+            edges=edges,
             kwargs=kwargs,
         )
-    if any(v is not None for v in (component, regions, subdivisions)):
+    if edges or any(v is not None for v in (component, regions, subdivisions, x, y, z)):
         _need_sample(sample, "field")
         msg = (
-            "component, regions and subdivisions are for a field on its mesh; a "
+            "component, regions, subdivisions, edges and x, y, z are for a field "
+            "on its mesh; a "
             "FieldSample already chose its component and points"
         )
         raise ValueError(msg)
@@ -457,28 +499,60 @@ def _curve(
     return line
 
 
+@overload
+def arrows(sample: gfem.FieldSample, **kwargs: Any) -> Quiver: ...
+@overload
 def arrows(
-    sample: gfem.FieldSample,
+    sample: Field | gfem.SplitField | gfem.RecoveredField, **kwargs: Any
+) -> Quiver: ...
+def arrows(
+    sample: gfem.FieldSample | Field | gfem.SplitField | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     phase: float = 0.0,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    regions: str | Sequence[str] | None = None,
     **kwargs: Any,
 ) -> Quiver:
-    r"""Draw the in-plane vectors of a vector `gfem.FieldSample` on a plane.
+    r"""Draw the in-plane vectors of a vector `gfem.FieldSample`, field or plane cut.
 
-    The two in-plane components of :math:`\mathrm{Re}(\mathbf{F} e^{i\phi})`
-    (the real vector for a real sample), one arrow every
-    :math:`\lceil \max(n_u, n_v) / 24 \rceil` samples. The out-of-plane
-    component is not shown. The scale is fixed over a period: the longest
-    possible arrow, :math:`\max\sqrt{|F_u|^2 + |F_v|^2}` (NaN ignored), spans
-    1.6 strides (the smaller of the two grid pitches), so no frame of a loop
-    overshoots. Arrows are drawn in the text colour of the active style.
+    A plane `gfem.FieldSample` gets the two in-plane components of
+    :math:`\mathrm{Re}(\mathbf{F} e^{i\phi})` (the real vector for a real
+    sample), one arrow every :math:`\lceil \max(n_u, n_v) / 24 \rceil` samples.
+
+    A vector `gfem.Field`, `gfem.SplitField` or `gfem.RecoveredField` of a 2D
+    mesh, or of a 3D mesh with one of ``x``, ``y``, ``z`` (the plane cut of
+    `gfem.plot.field`, with the same drawn axes), gets one arrow per drawn
+    element at its centroid: a triangle of a 2D mesh, a triangle or a
+    quadrilateral of the cut, symmetry images included. The vector is read
+    exactly at the centroid, with :math:`(1/3, 1/3, 1/3)` the barycentric
+    coordinates of a triangle of a 2D mesh and the mean of the barycentric
+    coordinates of the corners of a section of the cut, in its tetrahedron (no
+    interpolation of a map). When more than 600 elements are drawn, every
+    :math:`\lceil N / 600 \rceil`-th one, in element order, is kept.
+
+    The out-of-plane component is not shown. The scale is fixed over a period:
+    the longest possible arrow, :math:`\max\sqrt{|F_u|^2 + |F_v|^2}` (NaN
+    ignored), spans 1.6 strides (the smaller of the two grid pitches) for a
+    sample, and 1.6 times the median size :math:`\sqrt{2A}` of the elements
+    (:math:`A` their area) for a field, so no frame of a loop overshoots. Arrows
+    are drawn in the text colour of the active style.
 
     Args:
         sample: A plane sample with vector values, from `gfem.sample` with two
-            coordinate arrays and no ``component``.
+            coordinate arrays and no ``component``; or a vector field.
         ax: The axes; ``None`` is ``matplotlib.pyplot.gca()``.
-        phase: The instant :math:`\phi = \omega t` (rad) of a complex sample.
+        phase: The instant :math:`\phi = \omega t` (rad) of a complex sample or
+            field.
+        x: For a field of a 3D mesh: the position (m) of the plane :math:`x = c`.
+            Exactly one of ``x``, ``y``, ``z`` is given for a field of a 3D mesh;
+            none for a field of a 2D mesh or a sample.
+        y: The plane :math:`y = c`, as ``x``.
+        z: The plane :math:`z = c`, as ``x``.
+        regions: For a field: the region name or names to draw, among the
+            field's support; ``None`` is the whole support. Refused for a sample.
         **kwargs: Passed to ``quiver``, overriding gfem's defaults (``color``,
             ``width``, ``pivot``...).
 
@@ -486,10 +560,30 @@ def arrows(
         The `matplotlib.quiver.Quiver`.
 
     Raises:
-        TypeError: ``sample`` is not a `gfem.FieldSample`.
-        ValueError: Not a vector on a plane, ``phase`` on a real sample,
+        TypeError: ``sample`` is neither a `gfem.FieldSample` nor a field, or a
+            field traced by JAX.
+        gfem.DistributedUnsupportedError: A field that is one rank's piece.
+        gfem.RegionNotFoundError: A name in ``regions`` is not a region of the mesh.
+        gfem.CurvedMeshUnsupportedError: The plane cuts a curved tetrahedron.
+        ValueError: Not a vector on a plane (a scalar field included), a field of
+            a 3D mesh without exactly one of ``x``, ``y``, ``z``, a plane with a
+            field of a 2D mesh or a sample, ``regions`` with a sample, a plane
+            that misses the drawn support, ``phase`` on a real sample or field,
             nothing to draw.
     """
+    if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
+        from gfem.plot._mesh import mesh_arrows
+
+        return mesh_arrows(
+            sample, ax=ax, phase=phase, regions=regions, x=x, y=y, z=z, kwargs=kwargs
+        )
+    if any(v is not None for v in (regions, x, y, z)):
+        _need_sample(sample, "arrows")
+        msg = (
+            "regions and x, y, z are for a field on its mesh; a FieldSample "
+            "already chose its points"
+        )
+        raise ValueError(msg)
     _need_sample(sample, "arrows")
     values = sample.values
     if len(sample.dims) != 2 or values.ndim != 3:

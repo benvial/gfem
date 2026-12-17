@@ -1250,6 +1250,7 @@ class PortModeField:
         self._vector: jax.Array | None = None
         self._locate: Callable[..., ModeSpace] | None = None
         self._real: Callable[[], ModeSpace] | None = None
+        self._permittivity: Callable[..., jax.Array] | None = None
         self._motion: Callable[[Any], jax.Array | None] | None = None
         self._port = space.section.port.name
         # whether the solve's node coordinates were traced (a concrete field's
@@ -1272,8 +1273,9 @@ class PortModeField:
         bend: Bend | None = None,
         real: Callable[[], ModeSpace] | None = None,
         motion: Callable[[Any], jax.Array | None] | None = None,
+        permittivity: Callable[..., jax.Array] | None = None,
     ) -> PortModeField:
-        """Internal: the field as a JAX array of its full DOF vector, per frequency.
+        r"""Internal: the field as a JAX array of its full DOF vector, per frequency.
 
         A port mode solve traced by JAX returns this vector (``(n_freq,
         n_dof)``, linear in the mode's normalized coordinates). ``locate()``
@@ -1288,7 +1290,10 @@ class PortModeField:
         mode's power reads. ``motion(section)`` gives the traced motion of the
         section's nodes in its local plane (zero in value, identity as
         derivative), or ``None`` when they are not traced: a point read adds
-        its Lie term.
+        its Lie term. ``permittivity(frequency, element, points)`` is a line
+        port's: the complex :math:`\varepsilon_r` of the model the mode was solved
+        on, in JAX, ``(n_freq, n_points)`` at the segments ``element`` and the
+        points ``(n_points, 2)`` (m): what the impedance of an Hz mode reads.
         """
         field = object.__new__(cls)
         field._parts = None
@@ -1296,6 +1301,7 @@ class PortModeField:
         field._vector = vector
         field._locate = locate
         field._real = real
+        field._permittivity = permittivity
         field._motion = motion
         field._bend = bend
         field._port = port
@@ -1326,6 +1332,7 @@ class PortModeField:
         field._vector = None
         field._locate = None
         field._real = None
+        field._permittivity = None
         field._motion = None
         field._port = port
         field._traced_nodes = False

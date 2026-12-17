@@ -2212,7 +2212,7 @@ class _FieldGroup:
         bound, over the bound.
         """
         from gfem._engine.field_duals import mean_mask
-        from gfem._engine.fields import LENGTH_POWER
+        from gfem._engine.fields import length_power
 
         recovery = self.recovery
         mask = mean_mask(self.model, self.field.support, regions)
@@ -2224,7 +2224,7 @@ class _FieldGroup:
             ),
             np.zeros(len(mask)),
         )
-        q = q * self.built.scale ** (2 * LENGTH_POWER["hcurl"]) / volume
+        q = q * self.built.scale ** (2 * length_power("hcurl", 3)) / volume
         bound = float(np.sqrt(q.sum()))
         return bound, q / max(bound, 1e-300)
 

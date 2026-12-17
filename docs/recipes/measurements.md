@@ -27,7 +27,8 @@ ma.participation  # (n_modes,)
   and `"MS"` the substrate face; for a film with the same medium on both faces
   they add one layer each.
 - At a zero-thickness film's edge the participation grows with refinement:
-  compare meshes with the same edge cell size ({doc}`loss-budget`).
+  compare meshes with one edge cell size ({doc}`loss-budget`).
+- On a 2D model the layer stands on a line ({doc}`2d-models`).
 
 ## Probes
 
@@ -56,18 +57,18 @@ v_gap = gfem.region_mean(static.potential["t1"], ["gap", "gap_top"])  # (), V
 
 - It returns shape `(3,)` for an electric field and `()` for a potential, and
   is differentiable. Prefer it to `Field.at` in an objective you refine for:
-  it is the same quantity on every mesh {doc}`mesh-refinement` produces.
+  it is the same quantity on every refined mesh ({doc}`mesh-refinement`).
 
 ## Characteristic impedance
 
-`gfem.characteristic_impedance` gives the complex impedance of a
-`gfem.PortMode` result, by the definition the paths you give select:
+`gfem.characteristic_impedance` gives a `gfem.PortMode` result's complex
+impedance; the paths select the definition:
 
 - `voltage_path` only: power-voltage, $Z_{PV} = |V|^2 / (2 P^*)$.
 - `current_path` only: power-current, $Z_{PI} = 2 P / |I|^2$.
 - both: voltage-current, $Z_{VI} = V / I$.
 
-A current path encircles a conductor (repeat its first point to close it). The
+A current path encircles a conductor (repeat its first point to close). The
 three agree for a TEM mode.
 
 ```python
@@ -89,7 +90,7 @@ A wave port with a `voltage_path` holds $Z_{PV}$ as `mode.Z_PV`, and
 `result.port_modes["p1"]` stands for `mode`.
 `characteristic_impedance` differentiates, except by node coordinates, the
 $\mu_r$ beside the port, a bend or a PML (use `mode.Z_PV`), and refuses
-`jax.jit`.
+`jax.jit`. 2D Hz line ports: {doc}`2d-models`.
 
 ## Power through a surface
 
@@ -113,10 +114,9 @@ p_box = gfem.power_flow(e, "design", model=model)
   minus what its elements, sheets and absorbing faces absorb, so two surfaces
   differ by exactly what is absorbed between them; under an incident field
   ({doc}`incident-fields`), minus it is what `side` absorbs.
-- **Inputs.** Keep the surface one element off the ports, and pass the model
-  the field was solved with.
-- **Several ports fed at once.** Kept fields add up: for waves `a1`, `a2` (in
-  sqrt(W)) at one frequency,
+- **Inputs.** Keep the surface one element off the ports; pass the solved model.
+- **Several ports fed at once.** Kept fields add up: for waves `a1`, `a2` (sqrt(W))
+  at one frequency,
 
   ```python
   e1, e2 = r.e_field(f, excite="p1"), r.e_field(f, excite="p2")
@@ -208,7 +208,7 @@ grad = jax.grad(field_at_probe)(eps)
 ```
 
 - Node coordinates and probe points are fixed; use `jax.lax.stop_gradient`.
-  Mode fields differentiate with respect to materials and lumped values
+  Mode fields differentiate by materials and lumped values
   ({doc}`eigenmode-gradient`).
 
 ## Check your results

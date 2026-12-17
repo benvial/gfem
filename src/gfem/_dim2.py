@@ -270,17 +270,18 @@ _HARMONICS = (
 _ENTRIES = {
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
-    "and give incident_power_per_length=.",
+    "and give incident_power_per_length=. For the power a 2D model absorbs per "
+    "region, use gfem.dissipated_power.",
     "electro_optic_shift": f"The electro-optic shift runs on the slab: {SLAB}.",
     "acousto_optic_shift": f"The acousto-optic shift runs on the slab: {SLAB}.",
     "optomechanical_overlap": f"The optomechanical overlap runs on the slab: {SLAB}.",
     "optomechanical_coupling": f"The optomechanical coupling runs on the slab: {SLAB}.",
     "brillouin_gain": f"The Brillouin gain runs on the slab: {SLAB}.",
-    "interface_participation": f"For the participations, {SLAB}.",
-    "characteristic_impedance": "A line port's mode carries 1 W/m and has no "
-    "characteristic impedance: its S-parameters need no reference impedance. "
-    "For a line's impedance, solve gfem.PortMode on its cross-section as the "
-    "port face of a 3D mesh and read gfem.characteristic_impedance.",
+    "characteristic_impedance": "The mode of an Ez line port has no "
+    "characteristic impedance: its voltage runs along z, between the plates of "
+    "the slab it stands for, and no 2D path names it. Solve "
+    'gfem.PortMode(..., polarization="Hz") for the voltage across the line, or '
+    "solve gfem.PortMode on the cross-section as the port face of a 3D mesh.",
     "refine_mesh": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "error_estimate": f"Refine the mesh in gmsh and read it again. {_GEOMETRY}",
     "helmholtz_filter": "Filter the pixels of a LayerGrid instead: "

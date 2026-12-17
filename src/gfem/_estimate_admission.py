@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from gfem import _mpi, _pml
-from gfem._boundaries import first_wave_port
+from gfem._boundaries import WavePort, first_wave_port
 from gfem._checks import is_staging, is_traced
 from gfem._domain import physics_of
 from gfem._dual_supply import _adjoint_ports, _excited
@@ -798,7 +798,7 @@ def _lossy_anisotropic_region(model: Model) -> str | None:
     return None
 
 
-#: The plasmonic window of a law region's Re eps, open at both ends.
+#: The plasmonic window of a law region's $\mathrm{Re}\,\varepsilon$, open at both ends.
 _PLASMONIC_WINDOW = (-20.0, 0.0)
 
 
@@ -825,7 +825,7 @@ def _check_driven_estimable(
 def _check_driven_quantity(
     model: Model, frequencies: list[float], what: str, order: int
 ) -> None:
-    """Raise where a driven quantity estimate was measured underestimating.
+    r"""Raise where a driven quantity estimate was measured underestimating.
 
     One check for the S estimate, objectives of S and driven field
     objectives, before any solve. It runs after
@@ -854,7 +854,11 @@ def _check_driven_quantity(
             ``"lumped port spanning a permeability contrast"`` (the
             tetrahedra beside a `LumpedPort`'s surface differ in mu_r,
             tensors compared whole) or ``"plasmonic permittivity"`` (a law
-            region with Re eps in `_PLASMONIC_WINDOW` at a frequency).
+            region with :math:`\mathrm{Re}\,\varepsilon` in `_PLASMONIC_WINDOW`
+            at a frequency) or ``"plasmonic wave port"`` (a law region beside
+            a `WavePort`'s surface with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` at a frequency, at any
+            depth).
     """
     remedy = (
         "Refine with gfem.FieldEstimator() and check the quantity by a finer solve."
@@ -877,6 +881,16 @@ def _check_driven_quantity(
             f"{port!r} borders materials of different mu_r: the estimate "
             "misses the error at the edge where the permeability interface "
             f"meets the port's face. {remedy}",
+        )
+    metal = _plasmonic_wave_port(model, frequencies)
+    if metal is not None:
+        port, region, f, eps = metal
+        raise MeshRefinementUnsupportedError(
+            "plasmonic wave port",
+            f"{what} has no verified estimate on a driven model whose wave port "
+            f"{port!r} has a metal in its cross-section (region {region!r} has "
+            f"Re eps = {eps:.3g} at {hertz(f)}): the port mode's error at the "
+            f"metal's edges is not measured. {remedy}",
         )
     plasmonic = _plasmonic_law(model, frequencies)
     if plasmonic is not None:
@@ -995,10 +1009,11 @@ def _lumped_port_on_mu_contrast(model: Model) -> str | None:
 def _plasmonic_law(
     model: Model, frequencies: list[float]
 ) -> tuple[str, float, float] | None:
-    """The first (region, frequency, Re eps) of a law in `_PLASMONIC_WINDOW`.
+    r"""The first (region, frequency, :math:`\mathrm{Re}\,\varepsilon`) in the window.
 
-    Re eps is the kernel's (`dispersion.eps_at`): eps_inf plus the law's
-    susceptibility; a conductivity adds to Im eps only.
+    :math:`\mathrm{Re}\,\varepsilon` is the kernel's (`dispersion.eps_at`):
+    :math:`\varepsilon_\infty` plus the law's susceptibility; a conductivity
+    adds to :math:`\mathrm{Im}\,\varepsilon` only.
     """
     from gfem._engine import dispersion
 
@@ -1011,6 +1026,35 @@ def _plasmonic_law(
             )
             if low < eps.real < high:
                 return lr.region, f, eps.real
+    return None
+
+
+def _plasmonic_wave_port(
+    model: Model, frequencies: list[float]
+) -> tuple[str, str, float, float] | None:
+    r"""The first (port, region, frequency, Re eps) of a metal in a port section.
+
+    A law region among the regions beside a `WavePort`'s surface
+    (`gfem._sweep.port_mode._section_regions`) with
+    :math:`\mathrm{Re}\,\varepsilon \le 0` at a solve frequency, however
+    deep. Reads laws and mesh adjacency only; a traced law is skipped.
+    """
+    from gfem._engine import dispersion
+    from gfem._sweep.port_mode import _section_regions
+
+    laws = [
+        (lr.region, lr.law)
+        for lr in dispersion.law_regions(model)
+        if not is_traced(lr.law)
+    ]
+    for port in model.ports:
+        if not isinstance(port, WavePort):
+            continue
+        regions = _section_regions(model, port)
+        beside = [(r, law) for r, law in laws if r in regions]
+        for f in frequencies:
+            if hit := dispersion.metal_laws(beside, f):
+                return port.name, hit[0][0], f, hit[0][1]
     return None
 
 

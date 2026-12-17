@@ -301,7 +301,13 @@ BLOCK_EPS = 4.0
 
 
 def source_box_mesh(
-    path, *, half_x: bool = False, half_y: bool = False, block: bool = False
+    path,
+    *,
+    half_x: bool = False,
+    half_y: bool = False,
+    block: bool = False,
+    shift_x: float = 0.0,
+    lid: bool = False,
 ) -> gfem.Mesh:
     """Air in a perfectly matched layer, full or cut at ``x = 0`` and ``y = 0``.
 
@@ -313,6 +319,10 @@ def source_box_mesh(
 
     With ``block`` the cells of a lossless block (region ``block``), straddling
     ``x = 0`` and ``y = 0`` inside the air, are tagged ``block``.
+
+    ``shift_x`` (um) moves the whole grid and the block along ``x``, so that the
+    mirror plane is ``x = shift_x``. With ``lid`` (and ``block``) the block's top
+    face is the named surface ``lid``, which a boundary morph can move.
     """
     half = BOX_AIR + BOX_PML
     # a block's stress shell (one cell around it) must stay off the layer's
@@ -320,15 +330,17 @@ def source_box_mesh(
     air_z = BOX_Z + (BOX_H if block else 0.0)
     height = air_z + 2 * BOX_PML
     n = round(2 * half / BOX_H)
-    x = np.linspace(-half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1)
+    x = shift_x + np.linspace(
+        -half, 0.0 if half_x else half, n // 2 + 1 if half_x else n + 1
+    )
     y = np.linspace(-half, 0.0 if half_y else half, n // 2 + 1 if half_y else n + 1)
     z = np.linspace(0.0, height, round(height / BOX_H) + 1)
 
     def volume(c):
-        inside = abs(c[0]) < BOX_AIR and abs(c[1]) < BOX_AIR
+        inside = abs(c[0] - shift_x) < BOX_AIR and abs(c[1]) < BOX_AIR
         if (
             block
-            and abs(c[0]) < BLOCK_HALF
+            and abs(c[0] - shift_x) < BLOCK_HALF
             and abs(c[1]) < BLOCK_HALF
             and BLOCK_Z[0] < c[2] < BLOCK_Z[1]
         ):
@@ -337,11 +349,20 @@ def source_box_mesh(
 
     def surface(c):
         on = (
-            abs(abs(c[0]) - half) < 1e-9,
+            abs(abs(c[0] - shift_x) - half) < 1e-9,
             abs(abs(c[1]) - half) < 1e-9,
             abs(c[2]) < 1e-9,
             abs(c[2] - height) < 1e-9,
         )
+        on_lid = (
+            lid
+            and block
+            and abs(c[2] - BLOCK_Z[1]) < 1e-9
+            and abs(c[0] - shift_x) < BLOCK_HALF
+            and abs(c[1]) < BLOCK_HALF
+        )
+        if on_lid:
+            return "lid"
         return "outer" if any(on) else ""
 
     mesh = sm.structured(

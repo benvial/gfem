@@ -4,6 +4,15 @@
 
 - **Eigenmode wave ports across a perfectly matched layer.** An `Eigenmode` solve now accepts a `gfem.WavePort` whose face crosses the `gfem.PML`; the layer's own section modes are skipped ({doc}`../modes-and-ports`).
 - **Eigenmode gradients through wave port faces.** The materials and permittivity or permeability laws of regions on a wave port face now differentiate in an `Eigenmode`'s frequencies and Q, and the materials in its mode-field ratios but `q_port` ({doc}`../recipes/eigenmode-gradient`).
+- **Plane cuts of 3D fields.** `gfem.plot.field(e, z=...)` (or `x=`, `y=`) draws a `Field`, `SplitField` or `RecoveredField` of a 3D mesh on the plane's cut through its elements: exact values, sharp interfaces, symmetry planes unfolded ({doc}`../recipes/plot-results`).
+- **Recovered fields to ParaView.** `RecoveredField.to_meshio` and `to_vtu` write a recovered field as `Field`'s do, with the same sampling, symmetry unfolding and file format.
+- **2D H(div) fields in SI.** A 2D H(div) field reads in SI units on a mesh whose length unit is not the metre, and `Field.at` reads the vector fields of a 2D mesh with a zero z component.
+- **Element outlines on field plots.** `gfem.plot.field(..., edges=True)` draws the edges of the triangles of a 2D mesh, or of the cut polygons of a plane cut, as thin lines over the map ({doc}`../recipes/plot-results`).
+- **Gradients through recovered fields.** `Field.recovered` and `SplitField.recovered` work under `jax.grad`, `jax.jit` and `jax.vmap`, with gradients in the coefficients; `error_indicator` is NaN under tracing.
+- **Arrows on meshes and cuts.** `gfem.plot.arrows` draws the in-plane vectors of a vector field of a 2D mesh or of a plane cut, one arrow per element, with a phase loop ({doc}`../recipes/plot-results`).
+- **Participations and impedance in 2D.** `gfem.interface_participation` reads 2D eigenmode results (Ez, where MA and MS are 0, and Hz), and `gfem.characteristic_impedance` takes the mode of an Hz line port, in Ω·m ({doc}`../recipes/2d-models`).
+- **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D Hz line ports give modes and S; Ez raise ({doc}`../recipes/dispersive-materials`).
+- **Readers on symmetry planes.** `gfem.multipoles`, `gfem.current_moments` and `gfem.beam_coupling` read the full device from a model cut by `gfem.SymmetryPlane`s, and `gfem.far_field` does over a layered background ({doc}`../recipes/cross-sections`).
 
 ## 0.5.0 (2026-12-17)
 

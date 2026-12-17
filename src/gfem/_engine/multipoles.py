@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from gfem._field import Field
     from gfem.model import Model
 
-__all__ = ["Current", "current", "elements"]
+__all__ = ["Current", "current", "elements", "unfolded"]
 
 
 class Current:
@@ -127,4 +127,28 @@ def current(
         points.reshape(-1, 3),
         w.reshape(-1),
         (1j * omega * const.epsilon_0 * d).reshape(-1, 3),
+    )
+
+
+def unfolded(cur: Current, model: Model) -> Current:
+    r"""The induced current of the full device from that of the meshed part.
+
+    The part's quadrature points :math:`x`, weights :math:`w` and densities
+    :math:`J` over every element :math:`g` of the declared planes' group
+    :math:`x\mapsto R_gx + t_g` (identity first): points :math:`R_gx + t_g`,
+    densities :math:`\sigma_gR_gJ` (an electric current is a polar vector, so
+    :math:`R_g` acts on it as on a position; :math:`\sigma_g` is the product of
+    the walls' signs, :math:`-1` for a PEC) and the weights repeated. A model
+    without planes returns ``cur`` itself.
+    """
+    group = ff.reflections(ff.declared_planes(model))
+    if not group:
+        return cur
+    points, weights, density = [cur.points], [cur.weights], [cur.density]
+    for rot, shift, sign in group:
+        points.append(cur.points @ rot.T + shift)
+        weights.append(cur.weights)
+        density.append(sign * (cur.density @ rot.T))
+    return Current(
+        np.concatenate(points), np.concatenate(weights), np.concatenate(density)
     )

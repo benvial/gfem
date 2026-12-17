@@ -33,6 +33,10 @@ field is then summed over the :math:`2^n` reflections :math:`g` of the planes
 (and the ground plane, which joins them) with the sign :math:`\sigma_g` of
 the product of their walls (:math:`-1` PEC, :math:`+1` PMC), and the integral
 over the meshed layer is the full device's amplitude in every direction.
+Over a layered background the planes enter as images of the directions
+instead (`orbit`): the stack's own test field at the reflected direction,
+with the reflected polarization and the phase of the plane's offset, and no
+image of the stack's ground plane.
 
 On straight-sided elements a field of fixed coefficients moves with the
 nodes covariantly (:math:`E = J^{-T}\hat E`, :math:`\nabla\times E =
@@ -147,8 +151,10 @@ class Layer:
             serves to refuse directions below it: the stack's own field
             already meets the wall.
         planes: The model's declared symmetry planes (`declared_planes`),
-            each a `Ground` whose images complete the test field; empty for
-            a model without planes.
+            each a `Ground`; empty for a model without planes. On a
+            homogeneous background their images complete the test field; over
+            a stack they reflect the direction (`orbit`), and the stack's
+            ground plane is not one of them.
         stack: The layered background, or ``None`` on a homogeneous one
             (one layer, with or without a ground plane): then the plane
             wave test field is the one of that medium.
@@ -356,6 +362,74 @@ def reflections(walls: tuple[Ground, ...]) -> list[tuple[np.ndarray, np.ndarray,
     return group[1:]
 
 
+def orbit(
+    rhat: np.ndarray,
+    planes: tuple[Ground, ...],
+    k_s: np.ndarray,
+    phi: np.ndarray | None = None,
+    theta: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    r"""The directions the planes' images read, and the weights that combine them.
+
+    ``rhat`` is ``(m, 3)`` and ``k_s`` ``(m,)``, the wavenumber of the
+    half-space each direction points into. With the identity first, the group
+    of ``planes`` has :math:`G = 2^n` elements :math:`g: x \mapsto R_g x + t_g`
+    of sign :math:`\sigma_g`. A stack that each :math:`g` maps onto itself
+    has the partial-wave field :math:`w_{\hat r,q}` of the plane wave arriving
+    from :math:`\hat r` with the polarization :math:`q`, and by uniqueness
+
+    .. math::
+        \sigma_g R_g w_{\hat r,q}(R_g x + t_g) =
+        \sigma_g e^{-ik_s (R_g\hat r)\cdot t_g}\,
+        w_{R_g\hat r,\,R_g q}(x).
+
+    The weights ``(G, m, 2)`` are :math:`\sigma_g e^{-ik_s (R_g\hat r)\cdot
+    t_g}[c_\theta, c_\phi]`, with :math:`c_\theta = \hat\theta(R_g\hat r)
+    \cdot R_g\hat\theta(\hat r)` and :math:`c_\phi = \hat\phi(R_g\hat r)
+    \cdot R_g\hat\phi(\hat r)` read off the two bases (:math:`(1, \det R)`
+    for a vertical plane, :math:`(-1, +1)` for a horizontal one). The angles
+    ``theta`` and ``phi`` of the :math:`R_g\hat r` are ``(G * m,)``, image by
+    image, ready for one build of the partial waves. A stack's own ground
+    never joins the group: its field already meets the wall.
+
+    On the polar axis :math:`\phi` is not a function of :math:`\hat r`: pass
+    the directions' own ``phi`` (``(m,)``) so that they are read in their
+    basis; without, it is :math:`\operatorname{arctan2}` of the direction.
+    The image's :math:`\phi` is the one of the reflected horizontal unit
+    vector :math:`R(\cos\phi, \sin\phi, 0)`, which equals
+    :math:`\operatorname{arctan2}` of the image off the axis and keeps
+    :math:`c_\theta, c_\phi = \pm1` on it. Likewise ``theta`` (``(m,)``) is
+    the directions' own polar angle: a vertical plane keeps it and a
+    horizontal one maps it to :math:`\pi - \theta`, so that the identity image
+    is the direction as given; without, it is :math:`\arccos\hat r_z`.
+    """
+    group = [(np.eye(3), np.zeros(3), 1), *reflections(planes)]
+    theta_in = np.arccos(np.clip(rhat[:, 2], -1, 1)) if theta is None else theta
+    phi_in = np.arctan2(rhat[:, 1], rhat[:, 0]) if phi is None else phi
+    _, theta0, phi0 = directions(theta_in, phi_in)
+    angles, weights = [], []
+    around = np.stack([np.cos(phi_in), np.sin(phi_in), np.zeros(len(phi_in))], -1)
+    for rot, shift, sigma in group:
+        image = rhat @ rot
+        # the walls are axis-aligned: R_zz is +1 for the vertical planes
+        # and -1 once a horizontal one is in the product
+        theta = theta_in if rot[2, 2] > 0 else np.pi - theta_in
+        turned = around @ rot
+        phi = np.arctan2(turned[:, 1], turned[:, 0])
+        _, theta1, phi1 = directions(theta, phi)
+        polarization = np.stack(
+            [np.sum(theta1 * (theta0 @ rot), 1), np.sum(phi1 * (phi0 @ rot), 1)], -1
+        )
+        phase = np.exp(-1j * k_s * (image @ shift))
+        angles.append((theta, phi))
+        weights.append(sigma * phase[:, None] * polarization)
+    return (
+        np.concatenate([a[0] for a in angles]),
+        np.concatenate([a[1] for a in angles]),
+        np.stack(weights),
+    )
+
+
 def stack_amplitudes(
     corners: Any,
     e_ref: Any,
@@ -525,7 +599,6 @@ def exterior_layer(
             "side=None for the layer touching the truncation."
         )
     stacked = len(background.layers) > 1
-    _check_stack_planes(model, stacked=stacked)
     if stacked:
         eps_r, mu_r, layer_of = _stack_medium(model, background, regions, varies)
     else:
@@ -548,17 +621,6 @@ def exterior_layer(
         layer_of=layer_of,
         planes=planes,
     )
-
-
-def _check_stack_planes(model: Model, *, stacked: bool) -> None:
-    """Raise for symmetry planes over a layered background (no image sum there)."""
-    if stacked and model.symmetry_planes:
-        raise NotImplementedError(
-            "far_field over a layered background does not support symmetry "
-            "planes in this gfem version (the stack's test field has no image "
-            "sum): mesh the whole device and solve without planes "
-            "(model.replace(symmetry_planes=()))."
-        )
 
 
 def _check_ground_group(ground: Ground | None, planes: tuple[Ground, ...]) -> None:
