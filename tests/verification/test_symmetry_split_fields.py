@@ -650,6 +650,41 @@ def test_plot_field_on_a_3d_split_field_draws_a_plane_cut(split_3d):
         plt.close(fig)
 
 
+def test_plot_arrows_on_a_3d_split_field_cut_are_the_split_field_at_the_arrows(
+    split_3d,
+):
+    import matplotlib.pyplot as plt
+
+    c = -0.173 * W
+    fig, ax = plt.subplots()
+    try:
+        quiver = gfem.plot.arrows(split_3d, ax=ax, x=c)
+        # an x cut draws (y, z): the arrows sit at (c, u, v) and show the real
+        # y and z components there, read part by part and unfolded by `at`
+        uv = np.asarray(quiver.get_offsets())
+        points = np.column_stack([np.full(len(uv), c), uv])
+        want = np.real(np.asarray(split_3d.at(points)))[:, 1:]
+        got = np.column_stack([quiver.U, quiver.V])
+        assert len(got) > 0
+        # Tolerance. The arrows read each part at the barycentric coordinates the
+        # cut computed; `at` finds the same points by inverting each element's
+        # map. The two coordinate sets differ by about kappa * eps, with kappa
+        # (the element map's condition number, below 1e2 on these meshes) and
+        # eps = 2.2e-16. An order-p polynomial changes by at most p^2 * max|F|
+        # per unit barycentric step (Markov), so with p <= 3 the values differ
+        # by about 9 * 1e2 * 2.2e-16 * max|F| = 2e-13 * max|F|. Here 1e-10 * max|F|
+        # leaves a 500x margin.
+        np.testing.assert_allclose(
+            got,
+            want,
+            rtol=0.0,
+            atol=1e-10 * np.max(np.abs(want)),
+            err_msg="plot.arrows on a split cut",
+        )
+    finally:
+        plt.close(fig)
+
+
 def test_plot_3d_scenes_draw_a_split_field(split_3d):
     pv = pytest.importorskip("pyvista")
     plotter = pv.Plotter(off_screen=True, window_size=(64, 64))
