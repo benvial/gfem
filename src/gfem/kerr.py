@@ -54,6 +54,7 @@ from gfem._mode_overlap import (
     _Waves,  # noqa: F401  (the tests build one)
     _waves,
     refuse_bend,
+    refuse_metal_region,
 )
 from gfem._pml import layer_tetrahedra
 from gfem._pytree import register_fields
@@ -482,6 +483,23 @@ def _region_permittivity(
     return jnp.broadcast_to(_per_element(eps, pos), (len(frequency), len(pos)))
 
 
+def _kerr_permittivity(
+    material: Material | MaterialField,
+    pos: np.ndarray,
+    frequency: np.ndarray,
+    *,
+    port: str,
+    region: str,
+    owner: str,
+) -> jax.Array:
+    r""":math:`\mathrm{Re}\,\varepsilon_r` of a region that is read for its index."""
+    eps = _region_permittivity(
+        material, pos, frequency, port=port, region=region, owner=owner
+    )
+    _refuse_metal(owner, port, region, material, eps, frequency=frequency)
+    return eps
+
+
 def _assemble(
     kerr: _Kerr,
     rho: np.ndarray | None,
@@ -598,6 +616,32 @@ def _grid_arrays(
     return [names[t] for t, _, _ in read], eps, n2, beta, carries
 
 
+def _refuse_metal(
+    owner: str,
+    port: str,
+    region: str,
+    material: Material | MaterialField,
+    eps: Any,
+    *,
+    frequency: Any,
+) -> None:
+    """Refuse a region read for its index that has no real index (a metal)."""
+    carries = (
+        "a Kerr property"
+        if any(getattr(material, name) is not None for name in _PROPERTIES)
+        else "free carriers"
+    )
+    refuse_metal_region(
+        owner,
+        port,
+        region,
+        eps,
+        frequency,
+        carries=carries,
+        remedy="Leave the Kerr properties off the metal region.",
+    )
+
+
 def _kerr_materials(
     model: Model,
     section: Any,
@@ -667,12 +711,14 @@ def _kerr_materials(
             beta = beta.at[rows].set(
                 spread(_per_element(given["two_photon_absorption"], pos))
             )
+
         read = _principal_indices(material)
         if read is not None:
             values, real = (
                 jnp.broadcast_to(v, (len(pos), 3)) if v.ndim == 1 else v[pos]
                 for v in read
             )
+            _refuse_metal(owner, port, region, material, real, frequency=None)
             birefringent[rows] = True
             crystals.append(region)
             principal = principal.at[rows].set(values)
@@ -681,7 +727,7 @@ def _kerr_materials(
             continue
         eps = eps.at[:, rows].set(
             spread(
-                _region_permittivity(
+                _kerr_permittivity(
                     material, pos, frequency, port=port, region=region, owner=owner
                 )
             )
@@ -930,7 +976,9 @@ def kerr_nonlinearity(model: Model, mode: PortModeResult) -> KerrNonlinearity:
         NotImplementedError: A region carrying one is an anisotropic
             `gfem.MaterialField` with unequal principal values of a concrete
             ``mu_r``, ``tan_delta`` or ``conductivity``, or a `gfem.Material`
-            with a tensor property other than ``eps_r``; a bent
+            with a tensor property other than ``eps_r``; a region with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` (a metal) that carries a
+            Kerr property; a bent
             mode (`gfem.Bend`) in a birefringent or anisotropic Kerr material;
             a birefringent region beside a layer-grid design on a line port.
             A model with symmetry planes is refused.
@@ -1111,7 +1159,9 @@ def free_carriers(
         NotImplementedError: A region is an anisotropic `gfem.MaterialField`
             with unequal principal values of a concrete ``mu_r``,
             ``tan_delta`` or ``conductivity``, or a `gfem.Material` with a tensor
-            property other than ``eps_r``; a bent mode
+            property other than ``eps_r``; a region with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` (a metal) that is read for
+            its carriers; a bent mode
             (`gfem.Bend`); a birefringent region beside a layer-grid design on
             a line port.
             A model with symmetry planes is refused.

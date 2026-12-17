@@ -23,6 +23,7 @@ import scipy.constants
 from jax.interpreters import partial_eval
 
 from gfem._checks import host_values, is_traced
+from gfem._text import hertz
 from gfem.errors import NonDifferentiableError
 from gfem.results import PortModeResult
 
@@ -215,6 +216,51 @@ def _same_section(a: Any, b: Any) -> bool:
         return False
     names = ("points", "triangles") if len(a.normal) == 3 else ("points", "segments")
     return all(np.array_equal(getattr(a, n), getattr(b, n)) for n in names)
+
+
+def refuse_metal_region(
+    owner: str,
+    port: str,
+    region: str,
+    eps: Any,
+    frequency: Any,
+    *,
+    carries: str,
+    remedy: str,
+) -> None:
+    r"""Raise `NotImplementedError` for a region with a metal's permittivity.
+
+    A metal has :math:`\mathrm{Re}\,\varepsilon \le 0`.
+
+    The overlaps that read :math:`n = \sqrt{\mathrm{Re}\,\varepsilon}` of a
+    region give NaN on a metal.
+
+    Args:
+        owner: The function's name, for the message.
+        port: The wave port's name.
+        region: The region's name.
+        eps: :math:`\mathrm{Re}\,\varepsilon` of the region, ``(n_freq, ...)``;
+            traced values are not checked.
+        frequency: ``(n_freq,)`` Hz, or ``None`` for a value of every
+            frequency.
+        carries: What the region carries, as "a Kerr property".
+        remedy: The sentence that names the fix.
+    """
+    if is_traced(eps):
+        return
+    values = np.asarray(eps, dtype=float)
+    if values.size == 0 or values.min() > 0:
+        return
+    where = ""
+    if frequency is not None:
+        row = int(np.argmin(values.reshape(len(frequency), -1).min(axis=1)))
+        where = f" at {hertz(float(np.asarray(frequency)[row]))}"
+    raise NotImplementedError(
+        f"{owner}: region {region!r} of wave port {port!r}'s section has "
+        f"Re eps = {values.min():.4g}{where} "
+        f"and carries {carries}; the overlap reads sqrt(Re eps), which a metal "
+        f"does not have, in this version of gfem. {remedy}"
+    )
 
 
 def refuse_bend(owner: str, *modes: Any) -> None:

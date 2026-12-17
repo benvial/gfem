@@ -2471,7 +2471,8 @@ class _Greedy:
 
         Raises:
             PortModeError: A mode's field at its polarity point is too small
-                at some frequency to fix its sign.
+                at some frequency to fix its sign; a mode on a section with a
+                metal carries its power against its phase direction.
 
         Returns:
             ``basis (ndof, M)``, ``coords (n_modes, n_f, M)``, ``gamma
@@ -2508,6 +2509,14 @@ class _Greedy:
                 fields, mass, y, gamma[k], omega, volts=volts, polarity=polar
             )
             coords[k], voltage[k], phase[k] = rows.z, rows.voltage, rows.phase
+            for i in range(n):
+                _check_forward_power(
+                    self._who(k),
+                    self.modes[k],
+                    float(self.f[i]),
+                    complex(rows.phase[i]),
+                    metal=self.plasmon[i] is not None,
+                )
         return basis, coords, gamma / space.section.scale, voltage, phase
 
     def _check_polarity(
@@ -3137,6 +3146,36 @@ def _wavenumbers(
     largest wavenumber is $k_{max} = 2\sqrt{n^2_{top}}\,k_0$.
     """
     return _search(section, frequency)[:3]
+
+
+def _check_forward_power(
+    who: str, mode: int, frequency: float, power: complex, *, metal: bool
+) -> None:
+    r"""A mode on a section with a metal carries its power along its phase.
+
+    Above its resonance a plasmon has :math:`\mathrm{Re}\,P < 0` with the
+    branch of :math:`\gamma` the sweep picks; the pseudo-wave impedance
+    :math:`\sqrt{\mathrm{Re}\,z/|z|}` then falls back to NaN silently.
+
+    Args:
+        who: The wave port, as `_Greedy._who`.
+        mode: The mode number, 1 for the most propagating.
+        frequency: Hz.
+        power: The mode's complex power, or its phase :math:`P/|P|`.
+        metal: Whether the section holds a metal at ``frequency``; a
+            dielectric section is not read.
+
+    Raises:
+        PortModeError: ``metal`` and :math:`\mathrm{Re}\,P \le 0`.
+    """
+    if metal and power.real <= 0:
+        raise PortModeError(
+            f"{who}: mode {mode} at {hertz(frequency)} carries its power against "
+            "its phase direction (Re P < 0), as a plasmon above its resonance "
+            "does; such a port mode is not supported in this version of gfem. "
+            "Leave out the frequencies near the surface plasmon resonance, or "
+            "use a LumpedPort."
+        )
 
 
 def _metal_estimate(
