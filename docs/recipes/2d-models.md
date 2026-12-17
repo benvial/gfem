@@ -254,8 +254,9 @@ A 2D model raises `NotImplementedError` for these, naming the alternative
 - oblique incidence (`wave_vector=`) beyond Floquet cells ({doc}`floquet-ports`),
   conical incidence, layered backgrounds, two pairs;
 - lumped ports, conductor and impedance surfaces, sheet designs;
-- line wave ports in eigenmode solves, a line port with a metal in its
-  cross-section (solve a 3D model with a `WavePort`), and Hz mode-field gradients with a permittivity law or conductivity in the model;
+- line wave ports in eigenmode solves, an Ez line port with a metal in its
+  cross-section (an Hz one admits it), and Hz mode-field gradients with a
+  permittivity law or conductivity in the model;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D line ports with a metal still raise ({doc}`../recipes/dispersive-materials`).
+- **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D Hz line ports give modes and S; Ez raise ({doc}`../recipes/dispersive-materials`).
 
 ## 0.5.0 (2026-12-17)
 
