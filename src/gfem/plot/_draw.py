@@ -246,6 +246,7 @@ def field(
     x: float | None = None,
     y: float | None = None,
     z: float | None = None,
+    edges: bool = False,
     **kwargs: Any,
 ) -> AxesImage | Line2D | TriMesh:
     r"""Draw a scalar map: a `gfem.FieldSample`, a field of a 2D mesh or a plane cut.
@@ -322,6 +323,12 @@ def field(
             of a 3D mesh; none is given for a field of a 2D mesh or a sample.
         y: The plane :math:`y = c`, as ``x``.
         z: The plane :math:`z = c`, as ``x``.
+        edges: For a field on its mesh or a plane cut: outline the elements
+            (the triangles, or the triangles and quadrilaterals of the cut, not
+            the sub-triangles nor the diagonal of a quadrilateral) with thin
+            lines in the text colour of the active style at 35 % opacity, one
+            line per edge shared by two elements, symmetry images included. The
+            lines are the last collection of ``ax``. Refused for a sample.
         **kwargs: Passed to ``imshow`` (plane), ``plot`` (line) or ``tripcolor``
             (mesh), overriding gfem's defaults (``cmap``, ``vmin``, ``vmax``,
             ``norm``, ``interpolation``, ``color``...); ``shading`` is refused on
@@ -347,10 +354,10 @@ def field(
             mesh or a sample, a plane that misses the drawn support (nothing to
             draw), a vector sample, a vector field without ``component`` (or a
             scalar one with it, or ``"z"`` on a 2D mesh), ``component``,
-            ``regions`` or ``subdivisions`` with a sample, a region outside the
-            support, ``subdivisions`` not an int :math:`\ge 1`, ``shading=`` on
-            a mesh, an unknown or unsuitable ``kind``, a ``phase`` the data or
-            kind cannot take, or a ``log`` scale the data do not span.
+            ``regions``, ``subdivisions`` or ``edges`` with a sample, a region
+            outside the support, ``subdivisions`` not an int :math:`\ge 1`,
+            ``shading=`` on a mesh, an unknown or unsuitable ``kind``, a ``phase``
+            the data or kind cannot take, or a ``log`` scale the data do not span.
     """
     if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
         from gfem.plot._mesh import mesh_field
@@ -368,13 +375,14 @@ def field(
             x=x,
             y=y,
             z=z,
+            edges=edges,
             kwargs=kwargs,
         )
-    if any(v is not None for v in (component, regions, subdivisions, x, y, z)):
+    if edges or any(v is not None for v in (component, regions, subdivisions, x, y, z)):
         _need_sample(sample, "field")
         msg = (
-            "component, regions, subdivisions and x, y, z are for a field on its "
-            "mesh; a "
+            "component, regions, subdivisions, edges and x, y, z are for a field "
+            "on its mesh; a "
             "FieldSample already chose its component and points"
         )
         raise ValueError(msg)

@@ -44,12 +44,22 @@ class Cut:
         located: the point of each row of ``points`` as (gfem tetrahedron,
             barycentric coordinates).
         tetrahedra: ``(M,)`` gfem tetrahedron of each sub-triangle.
+        segments: ``(S, 2, 3)`` end points in m of the edges of the sections (the
+            outline of each triangle or quadrilateral, never the diagonal that
+            cuts a quadrilateral in two).
+        segment_tetrahedra: ``(S,)`` gfem tetrahedron of each segment.
     """
 
     points: np.ndarray
     cells: np.ndarray
     located: Any
     tetrahedra: np.ndarray
+    segments: np.ndarray
+    segment_tetrahedra: np.ndarray
+
+
+#: The edges of a fan triangle, as pairs of its corners.
+_FAN_EDGES = np.array([(0, 1), (1, 2), (2, 0)])
 
 
 def _fan(
@@ -58,11 +68,15 @@ def _fan(
     count: np.ndarray,
     owners: np.ndarray,
     size: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The sections as triangles: one, and a second for a quadrilateral.
 
-    Returns the corner barycentrics ``(T, 3, 4)`` and the tetrahedron of each
-    triangle, those of an area below round-off dropped.
+    Returns the corner barycentrics ``(T, 3, 4)``, the tetrahedron of each
+    triangle, its corners ``(T, 3, 3)`` and which of its three edges
+    ``(0, 1)``, ``(1, 2)``, ``(2, 0)`` are edges of the section (not the
+    diagonal between the two triangles of a quadrilateral), those triangles of
+    an area below round-off dropped. A diagonal whose partner is dropped is an
+    edge of the section.
     """
     fan = (((0, 1, 2), np.ones(len(owners), bool)), ((0, 2, 3), count == 4))
     parts = [(np.array(f), np.flatnonzero(used)) for f, used in fan]
@@ -73,7 +87,19 @@ def _fan(
     d1, d2 = tri_corner[:, 1] - tri_corner[:, 0], tri_corner[:, 2] - tri_corner[:, 0]
     area = 0.5 * np.linalg.norm(np.cross(d1, d2), axis=1)
     alive = area > _DEGENERATE * tri_size**2
-    return tri_bary[alive], tri_owner[alive]
+    first, second = alive[: len(owners)], alive[len(owners) :]
+    quads = parts[1][1]
+    diagonal_first = np.ones(len(owners), bool)
+    diagonal_first[quads] = ~second
+    diagonal_second = ~first[quads]
+    yes = np.ones
+    outline = np.concatenate(
+        [
+            np.stack([yes(len(owners), bool)] * 2 + [diagonal_first], axis=1),
+            np.stack([diagonal_second, *[yes(len(quads), bool)] * 2], axis=1),
+        ]
+    )
+    return tri_bary[alive], tri_owner[alive], tri_corner[alive], outline[alive]
 
 
 def _from_above(
@@ -171,7 +197,7 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     corners = np.take_along_axis(corners, order[:, :, None], axis=1)
 
     size = np.ptp(xyz, axis=1).max(axis=1)  # of each tetrahedron
-    tri_bary, tri_owner = _fan(bary, corners, count, owners, size)
+    tri_bary, tri_owner, tri_corner, outline = _fan(bary, corners, count, owners, size)
 
     weights = np.stack([1 - ref.sum(axis=1), ref[:, 0], ref[:, 1]], axis=1)
     lattice = np.einsum("pw,twv->tpv", weights, tri_bary)  # (T, P, 4)
@@ -184,7 +210,14 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     located = _probe.engine().Located(
         np.repeat(tri_owner, count_points), lattice.reshape(-1, 4)
     )
-    return Cut(points, cells, located, np.repeat(tri_owner, len(sub)))
+    return Cut(
+        points,
+        cells,
+        located,
+        np.repeat(tri_owner, len(sub)),
+        tri_corner[:, _FAN_EDGES][outline],  # (T, 3, 2, 3) -> (S, 2, 3)
+        np.broadcast_to(tri_owner[:, None], outline.shape)[outline],
+    )
 
 
 def _leaves(obj: Any) -> list[Any]:
@@ -224,6 +257,26 @@ def _read(leaf: Any, located: Any) -> np.ndarray:
         )[0]
     )
     return values if _probe.COMPONENTS[solved.space] == 3 else values[:, 0]
+
+
+def _unfold_segments(
+    segments: np.ndarray, planes: tuple[Any, ...]
+) -> tuple[np.ndarray, np.ndarray]:
+    """The segments and their images across ``planes``, as `_symmetry.unfold_sample`.
+
+    Returns ``(S * 2**n, 2, 3)`` end points and the index of the source segment
+    of each.
+    """
+    axes = [_AXES.index(p.axis) for p in planes]
+    where = [p.position for p in planes]
+    out = []
+    for mask in range(2 ** len(planes)):
+        mirrored = segments.copy()
+        for i, (k, s) in enumerate(zip(axes, where, strict=True)):
+            if (mask >> i) & 1:
+                mirrored[..., k] = 2.0 * s - mirrored[..., k]
+        out.append(mirrored)
+    return np.concatenate(out), np.tile(np.arange(len(segments)), 2 ** len(planes))
 
 
 def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
@@ -269,7 +322,19 @@ def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any
             size + abs(c) + max((abs(s) for s in parallel), default=0.0)
         )
         kept = on[sample[1]].all(axis=1)
-        pieces.append((sample, kept))
+        segments, source = _unfold_segments(found.segments, planes)
+        segment_on = np.abs(segments[..., _AXES.index(axis)] - c) <= _ON_PLANE * (
+            size + abs(c) + max((abs(s) for s in parallel), default=0.0)
+        )
+        regions = topology.volume_tags[found.segment_tetrahedra][source]
+        pieces.append(
+            (
+                sample,
+                kept,
+                segments[segment_on.all(axis=1)],
+                regions[segment_on.all(axis=1)],
+            )
+        )
     if not pieces:
         return None
     points = np.concatenate([p[0][0] for p in pieces])
@@ -287,7 +352,16 @@ def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any
     # the images off the drawn plane leave points no cell uses
     used, inverse = np.unique(cells, return_inverse=True)
     data = {key: values[used] for key, values in data.items()}
-    return points[used], inverse.reshape(cells.shape), data, cell_data
+    segments = np.concatenate([p[2] for p in pieces])
+    segment_regions = np.concatenate([p[3] for p in pieces])
+    return (
+        points[used],
+        inverse.reshape(cells.shape),
+        data,
+        cell_data,
+        segments,
+        segment_regions,
+    )
 
 
 def _span(obj: Any, axis: str, tags: list[int]) -> tuple[float, float]:
@@ -306,7 +380,9 @@ def _span(obj: Any, axis: str, tags: list[int]) -> tuple[float, float]:
     return lo, hi
 
 
-def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
+def sample(
+    obj: Any, axis: str, c: float, n: int, tags: list[int], *, outline: bool = False
+) -> Any:
     r"""The field's cut by the plane ``axis = c``, as the engine's sample.
 
     Args:
@@ -316,6 +392,7 @@ def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
         c: The position of the plane in m.
         n: The number of cuts :math:`n` of each section edge.
         tags: The region tags to cut.
+        outline: Also return the outline of the sections.
 
     Returns:
         ``(points (N, 3), cells (M, 3), point_data, cell_data)`` of the full
@@ -323,7 +400,11 @@ def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
         cut, the mirror image of the cut at :math:`2 s - c`, each unfolded across
         the model's planes; only the cells on the drawn plane are kept. A split or
         recovered split field is the sum of its parts', each unfolded with its own
-        signs.
+        signs. With ``outline``, ``(points, cells, point_data, cell_data, segments
+        (S, 2, 3), segment_regions (S,))``: the end points in m and the region
+        tag of the edges of each section (a triangle or a quadrilateral, never
+        the diagonal of a quadrilateral), unfolded as the cells; an edge shared
+        by two sections or images is listed once per section.
 
     Raises:
         ValueError: The plane misses the drawn support.
@@ -338,7 +419,7 @@ def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
             f"which spans [{lo:g}, {hi:g}] m along {axis}"
         )
         raise ValueError(msg)
-    points, cells, data, cell_data = head
+    points, cells, data, cell_data = head[:4]
     data = dict(data)
     for other in samples[1:]:
         if other is None or other[0].shape != points.shape:
@@ -349,4 +430,6 @@ def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
             raise RuntimeError(msg)
         for key, values in other[2].items():
             data[key] = data[key] + values
+    if outline:
+        return points, cells, data, cell_data, head[4], head[5]
     return points, cells, data, cell_data

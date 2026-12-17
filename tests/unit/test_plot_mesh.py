@@ -455,3 +455,95 @@ def test_3d_recovered_field_without_a_plane_is_refused():
     object.__setattr__(fake, "field", inner)
     with pytest.raises(ValueError, match=r"exactly one of x=, y= or z="):
         gfem.plot.field(fake, ax=plt.figure().subplots())
+
+
+# 11. element edge overlay
+
+
+def _mesh_edges(mesh, names):
+    """The node pairs of the edges of the triangles of ``names``, each once."""
+    tags = [mesh.region(name).tag for name in names]
+    tri = np.asarray(mesh.volume_elements)[:, :3]
+    tri = tri[np.isin(mesh._topology.volume_tags, tags)]
+    pairs = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    return np.unique(np.sort(pairs, axis=1), axis=0)
+
+
+def _lines(ax):
+    from matplotlib.collections import LineCollection
+
+    last = ax.collections[-1]
+    assert isinstance(last, LineCollection)
+    return last
+
+
+def test_default_adds_no_collection_and_edges_adds_one_line_collection(mesh):
+    field = _field(mesh)
+    ax = plt.figure().subplots()
+    gfem.plot.field(field, ax=ax)
+    assert len(ax.collections) == 1
+    ax = plt.figure().subplots()
+    artist = gfem.plot.field(field, ax=ax, edges=True)
+    # the returned artist is still the map, the lines come after it
+    assert isinstance(artist, mpl.collections.TriMesh)
+    assert ax.collections[0] is artist
+    assert len(ax.collections) == 2
+    lines = _lines(ax)
+    assert lines.get_zorder() > artist.get_zorder()
+    np.testing.assert_array_equal(lines.get_linewidth(), [0.3])
+
+
+def test_segments_are_the_unique_element_edges(mesh):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True)
+    segments = np.asarray(_lines(ax).get_segments())
+    expected = _mesh_edges(mesh, ("left", "right"))
+    assert len(segments) == len(expected) == 43  # 16 + 15 + 12 on the 4 x 3 grid
+    nodes = np.asarray(mesh.nodes)[:, :2]
+    # the same edges, compared by their midpoints in nm (a lattice multiple of
+    # 0.5 um, so the rounding is far from a tie); the drawn corners come through
+    # a reference map, off the nodes by a few round-off errors of 4 um
+    got = np.round(segments.mean(axis=1) / UM * 1e3).astype(int)
+    want = np.round(nodes[expected].mean(axis=1) / UM * 1e3).astype(int)
+    order = lambda a: a[np.lexsort(a.T)]  # noqa: E731
+    np.testing.assert_array_equal(order(got), order(want))
+
+
+@pytest.mark.parametrize("subdivisions", [1, 3])
+def test_segments_do_not_depend_on_the_lattice(mesh, subdivisions):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True, subdivisions=subdivisions)
+    assert len(_lines(ax).get_segments()) == 43
+
+
+def test_segments_of_a_region_are_the_edges_of_its_triangles(mesh):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True, regions="left")
+    expected = _mesh_edges(mesh, ("left",))
+    assert len(_lines(ax).get_segments()) == len(expected) < 43
+
+
+def test_symmetry_images_are_outlined_and_the_plane_edges_drawn_once(mesh):
+    plane = gfem.SymmetryPlane("x", "PMC", position=0.0)
+    field = _field(mesh, _symmetry_planes=((plane, 1),))
+    ax = plt.figure().subplots()
+    gfem.plot.field(field, ax=ax, edges=True)
+    nodes = np.asarray(mesh.nodes)[:, :2]
+    expected = _mesh_edges(mesh, ("left", "right"))
+    # an edge with both nodes on x = 0 is its own image; "on" is exact: the
+    # structured fixture puts those nodes at 0.0
+    shared = int(np.sum(np.all(nodes[expected, 0] == 0.0, axis=1)))
+    assert shared == 3
+    assert len(_lines(ax).get_segments()) == 2 * len(expected) - shared
+
+
+def test_colour_is_the_text_colour_at_low_alpha(mesh):
+    with plt.rc_context({"text.color": "#ff0000"}):
+        ax = plt.figure().subplots()
+        gfem.plot.field(_field(mesh), ax=ax, edges=True)
+    np.testing.assert_array_equal(_lines(ax).get_colors(), [[1.0, 0.0, 0.0, 0.35]])
+
+
+def test_a_field_sample_refuses_edges(mesh):
+    with pytest.raises(ValueError, match="edges"):
+        gfem.plot.field(_sample(_field(mesh)), ax=plt.figure().subplots(), edges=True)

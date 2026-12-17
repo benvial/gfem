@@ -533,3 +533,91 @@ def test_a_cut_through_a_curved_element_is_refused():
     )
     with pytest.raises(gfem.CurvedMeshUnsupportedError, match="plane cut"):
         _cut.sample(field, "z", z, 2, [cell.region("ball").tag])
+
+
+# 7. element edge overlay
+
+
+def _section_edges(mesh, axis, c, names=SUPPORT):
+    """The edges of the sections of the plane, by the tet-edge node pairs.
+
+    A face of a cut tetrahedron meets the plane in a segment when two of its
+    three edges cross it; the segment is keyed by those two node pairs, which
+    two tetrahedra sharing the face agree on. A face is read on its own, so no
+    diagonal of a quadrilateral section ever appears. Returns ``{key: face
+    nodes}``.
+    """
+    k = "xyz".index(axis)
+    nodes = np.asarray(mesh.nodes, float)
+    tets = np.asarray(mesh.tetrahedra)[:, :4]
+    tets = tets[np.isin(mesh._topology.volume_tags, _tags(mesh, names))]
+    found = {}
+    for tet in tets:
+        for drop in range(4):
+            face = np.delete(tet, drop)
+            below = nodes[face, k] < c
+            crossing = [
+                tuple(sorted((face[a], face[b])))
+                for a, b in ((0, 1), (1, 2), (2, 0))
+                if below[a] != below[b]
+            ]
+            if len(crossing) == 2:
+                found[frozenset(crossing)] = face
+    return found
+
+
+def _drawn_edges(field, axis, c, **kwargs):
+    ax = plt.figure().subplots()
+    gfem.plot.field(field, ax=ax, edges=True, **{axis: c}, **kwargs)
+    from matplotlib.collections import LineCollection
+
+    assert isinstance(ax.collections[-1], LineCollection)
+    return ax, np.asarray(ax.collections[-1].get_segments())
+
+
+@pytest.mark.parametrize(("axis", "c"), [("z", 0.3), ("x", 1.1), ("y", 1.3)])
+def test_edges_count_the_polygon_edges_not_the_fan_diagonals(mesh, axis, c):
+    _, segments = _drawn_edges(_h1(mesh), axis, c * UM)
+    expected = _section_edges(mesh, axis, c * UM)
+    assert len(segments) == len(expected)
+
+
+def test_edges_default_off_and_the_map_is_returned(mesh):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_h1(mesh), ax=ax, z=0.3 * UM)
+    assert len(ax.collections) == 1
+    ax = plt.figure().subplots()
+    artist = gfem.plot.field(_h1(mesh), ax=ax, z=0.3 * UM, edges=True)
+    assert ax.collections[0] is artist
+    assert len(ax.collections) == 2
+
+
+def test_edges_of_one_region(mesh):
+    _, segments = _drawn_edges(_h1(mesh), "z", 0.3 * UM, regions="oxide")
+    assert len(segments) == len(_section_edges(mesh, "z", 0.3 * UM, ("oxide",)))
+
+
+def test_edges_of_a_perpendicular_symmetry_plane_are_drawn_once(mesh):
+    plane = gfem.SymmetryPlane("x", "PMC", position=0.0)
+    expected = _section_edges(mesh, "z", 0.3 * UM)
+    on_plane = sum(
+        np.all(np.asarray(mesh.nodes)[face, 0] == 0.0) for face in expected.values()
+    )
+    assert on_plane > 0
+    _, segments = _drawn_edges(_h1(mesh, ((plane, 1),)), "z", 0.3 * UM)
+    assert len(segments) == 2 * len(expected) - on_plane
+
+
+def test_edges_of_the_mirror_cut_on_the_far_side(mesh):
+    plane = gfem.SymmetryPlane("z", "PMC", position=0.0)
+    _, segments = _drawn_edges(_h1(mesh, ((plane, 1),)), "z", -0.3 * UM)
+    assert len(segments) == len(_section_edges(mesh, "z", 0.3 * UM))
+
+
+def test_edges_of_a_plane_through_nodes_are_drawn(mesh):
+    # z = 0.5 um is the interface: sections with coincident corners must not
+    # leave zero-length segments
+    _, segments = _drawn_edges(_h1(mesh), "z", 0.5 * UM)
+    lengths = np.linalg.norm(segments[:, 1] - segments[:, 0], axis=1)
+    assert len(segments) > 0
+    assert lengths.min() > 1e-3 * UM

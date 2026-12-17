@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import KDTree
 
 import gfem
 from gfem import _cut, _probe
@@ -35,6 +38,8 @@ if TYPE_CHECKING:
     from matplotlib.collections import TriMesh
 
 AXES = ("x", "y", "z")
+#: The edges of a triangle, as pairs of its corners.
+_TRIANGLE_EDGES = np.array([(0, 1), (1, 2), (2, 0)])
 
 
 def _subdivisions(subdivisions: Any, order: int) -> int:
@@ -167,6 +172,78 @@ def _check(
     return names, n, quantity, drawn, is_complex, plane
 
 
+def _triangle_edges(
+    points: np.ndarray, cells: np.ndarray, region: np.ndarray, tags: list[int], n: int
+) -> np.ndarray:
+    """The ``(S, 2, 3)`` end points of the edges of the drawn triangles.
+
+    The sample lists each element's lattice contiguously, ``(n + 1)(n + 2) / 2``
+    points per element, whose corners are the lattice points ``(0, 0)``,
+    ``(n, 0)`` and ``(0, n)``: the first, the ``n + 1``-th and the last.
+    """
+    size = (n + 1) * (n + 2) // 2
+    elements = np.unique(cells[np.isin(region, tags), 0] // size)
+    corner = points[elements[:, None] * size + np.array([0, n, size - 1])]
+    return corner[:, _TRIANGLE_EDGES]
+
+
+def _draw_edges(ax: Axes, segments: np.ndarray, zorder: float) -> None:
+    """Add the distinct ``(S, 2, 2)`` segments, shared ones once, to ``ax``."""
+    import matplotlib as mpl
+    from matplotlib.collections import LineCollection
+    from matplotlib.colors import to_rgba
+
+    ends = segments.reshape(-1, segments.shape[-1])
+    # corners of one node differ by round-off of the reference map (about
+    # 1e-15 of the extent, one to four ulps), while an element is never a
+    # millionth of the drawing across: that gap separates "same node" from
+    # "two nodes"
+    scale = float(np.ptp(ends, axis=0).max())
+    tree = KDTree(ends)
+    pairs = tree.query_pairs(1e-6 * scale, output_type="ndarray")
+    graph = coo_matrix(
+        (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(ends),) * 2
+    )
+    _, node = connected_components(graph, directed=False)
+    keys = np.sort(node.reshape(-1, 2), axis=1)
+    keys = np.unique(keys[keys[:, 0] != keys[:, 1]], axis=0)
+    first = np.full(node.max() + 1, -1)
+    first[node[::-1]] = np.arange(len(node))[::-1]  # one representative per node
+    collection = LineCollection(
+        ends[first[keys]],
+        linewidths=0.3,
+        colors=[to_rgba(mpl.rcParams["text.color"], 0.35)],
+        zorder=zorder,
+    )
+    ax.add_collection(collection)
+
+
+def _sampled(
+    obj: Any, plane: tuple[str, float] | None, n: int, tags: list[int], *, edges: bool
+) -> tuple[Any, ...]:
+    """The sample of the mesh or the cut, the outline segments and the drawn axes."""
+    if plane is None:
+        points, cells, data, cell_data = obj._sampled(True, n)  # noqa: SLF001
+        segments = (
+            _triangle_edges(points, cells, cell_data["region"], tags, n)
+            if edges
+            else None
+        )
+        return points, cells, data, cell_data, segments, (0, 1)
+    points, cells, data, cell_data, segments, _ = _cut.sample(
+        obj, *plane, n, tags, outline=True
+    )
+    # right-handed drawn axes: z=c draws (x, y), x=c (y, z), y=c (x, z)
+    return (
+        points,
+        cells,
+        data,
+        cell_data,
+        segments,
+        tuple(k for k in range(3) if AXES[k] != plane[0]),
+    )
+
+
 def mesh_field(
     obj: Any,
     *,
@@ -181,6 +258,7 @@ def mesh_field(
     x: Any = None,
     y: Any = None,
     z: Any = None,
+    edges: bool = False,
     kwargs: dict[str, Any],
 ) -> TriMesh:
     """Draw ``obj`` (see `gfem.plot.field`)."""
@@ -198,16 +276,11 @@ def mesh_field(
         z=z,
         kwargs=kwargs,
     )
-    if plane is None:
-        points, cells, data, cell_data = obj._sampled(True, n)  # noqa: SLF001
-        columns = (0, 1)
-    else:
-        tags = [source.mesh.region(name).tag for name in names]
-        points, cells, data, cell_data = _cut.sample(obj, *plane, n, tags)
-        # right-handed drawn axes: z=c draws (x, y), x=c (y, z), y=c (x, z)
-        columns = tuple(k for k in range(3) if AXES[k] != plane[0])
-    values = _pick(_values(source, data), component)
     tags = [source.mesh.region(name).tag for name in names]
+    points, cells, data, cell_data, segments, columns = _sampled(
+        obj, plane, n, tags, edges=edges
+    )
+    values = _pick(_values(source, data), component)
     cells = cells[np.isin(cell_data["region"], tags)]
     used, inverse = np.unique(cells, return_inverse=True)
     cells = inverse.reshape(cells.shape)
@@ -238,6 +311,8 @@ def mesh_field(
         **kwargs,
     }
     artist = ax.tripcolor(triangulation, shown, shading="gouraud", **options)
+    if edges:
+        _draw_edges(ax, segments[..., columns], artist.get_zorder() + 1)
     ax.set_aspect("equal")
     ax.grid(visible=False)  # a grid over a map hides the data
     peak = float(np.max(np.abs(points[:, columns])))
