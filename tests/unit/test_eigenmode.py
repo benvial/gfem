@@ -1043,6 +1043,8 @@ def test_an_eigenmode_carries_a_port_face_material_and_refuses_the_rest(
     eigen = eigen_rule.EigenmodeRule(
         model, gfem.Eigenmode(target=8e9), gfem.SolverOptions()
     )
+    # the half-space map the skipped support check would have set
+    monkeypatch.setattr(eigen, "_half_spaces", {})
     driven = DrivenRule(model, gfem.Driven(frequency=[8e9]), gfem.SolverOptions())
     # the materials and laws of a port face region differentiate (the port
     # pass at the complex eigenvalue)

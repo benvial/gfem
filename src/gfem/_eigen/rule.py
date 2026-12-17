@@ -1980,7 +1980,7 @@ class EigenmodeRule:
         op: DrivenOperator,
         domain,
         *,
-        columns: list[tuple[complex, np.ndarray, np.ndarray]],
+        columns: list[tuple[complex, np.ndarray, np.ndarray]] | None = None,
     ) -> list[FieldPair]:
         """The mode-field outputs' pairs (and, in ``columns``, their columns).
 
@@ -2006,6 +2006,7 @@ class EigenmodeRule:
         shift sits on one of the entry's modes (`_shift_on_a_mode`) is
         reshifted there first.
         """
+        columns = [] if columns is None else columns
         names = ("q_port", "participation", "bulk", "principal", "sheet")
         cts = {
             n: np.real(np.asarray(cotangents[n]))
