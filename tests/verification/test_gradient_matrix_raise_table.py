@@ -3994,7 +3994,9 @@ def _out_eigenmode_field_port_nodes_moved(request):
 
 
 def _out_eigenmode_material_on_a_wave_port_face(request):
-    # the wave port's mode reads the air region: a constant of the solve
+    # the eigenfrequency differentiates by the port-face region (the port pass
+    # at the complex eigenvalue), but the coupling Q reads the port mode, whose
+    # derivative by that region is not carried
     model = request.getfixturevalue("eigen_wave_model")
     n = len(model.mesh.elements("air"))
     problem = gfem.Eigenmode(target=EIGEN_WAVE_TARGET)
@@ -4002,12 +4004,14 @@ def _out_eigenmode_material_on_a_wave_port_face(request):
     def objective(eps):
         m = model.with_material("air", gfem.MaterialField(eps_r=eps))
         m = m.replace(mesh=jax.lax.stop_gradient(m.mesh))
-        return jnp.real(gfem.solve(m, problem).omega[0]) * 1e-9
+        return 1 / gfem.solve(m, problem).q_port["p1"][0]
 
     jax.make_jaxpr(jax.grad(objective))(jnp.full(n, 1.0))
 
 
 def _out_eigenmode_law_on_a_wave_port_face(request):
+    # a law's parameter has no mode-field gradient anywhere, a port face
+    # included: the general dispersive-law refusal fires before the port-face one
     model = request.getfixturevalue("eigen_wave_model")
     problem = gfem.Eigenmode(target=EIGEN_WAVE_TARGET)
 
@@ -5443,21 +5447,18 @@ OUT_OF_SCOPE = [
         r"'residual'.*diagnostic.*stop_gradient",
     ),
     (
-        "eigenmode x material on a wave port face",
+        "eigenmode x q_port by a material on a wave port face",
         _out_eigenmode_material_on_a_wave_port_face,
-        gfem.PortGeometryError,
-        (
-            r"WavePort 'p1'.*region 'air' has elements on the port face.*"
-            r"A gfem\.Driven solve differentiates"
-        ),
+        gfem.NonDifferentiableError,
+        r"'q_port'.*model\.materials\['air'\]\.eps_r.*wave port face.*stop_gradient",
     ),
     (
-        "eigenmode x law parameter of a region on a wave port face",
+        "eigenmode x q_port by the law parameter of a region on a wave port face",
         _out_eigenmode_law_on_a_wave_port_face,
-        gfem.PortGeometryError,
+        gfem.NonDifferentiableError,
         (
-            r"has elements on the port face.*permittivity law.*"
-            r"A gfem\.Driven solve differentiates"
+            r"the mode fields and the ratios of a dispersive model have no "
+            r"verified gradient by its permittivity law"
         ),
     ),
     (

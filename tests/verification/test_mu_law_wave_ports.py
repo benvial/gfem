@@ -337,16 +337,27 @@ def _eigen_objective(mesh, what):
 
 
 @pytest.mark.parametrize("what", ["mu_inf", "delta_eps"])
-def test_an_eigen_gradient_by_the_law_at_a_mu_law_port_face_refuses(eigen_mesh, what):
+def test_an_eigen_gradient_by_the_law_at_a_mu_law_port_face_matches_finite_differences(
+    eigen_mesh, what
+):
+    # the eigenfrequency differentiates by the law of the regions at both
+    # port faces (the port pass at the complex eigenvalue). A fourth-order
+    # central difference at h: round-off 1.5 delta |f| / (h |f'|), delta 1.6e-13
+    # (one direct factorization per sample, eigenpair to 1e-12) and |f| / |f'|
+    # = 10 (mu_inf), 9 (delta_eps), is 4.8e-10 at h = 5e-3 (the bound; below
+    # the truncation there). The error shrinks as h^4 down from 1e-1: 7.7e-7,
+    # 2.0e-8, 1.2e-9, 7.8e-11 and 3.5e-12 for mu_inf at h = 5e-2, 2e-2, 1e-2,
+    # 5e-3 and 2e-3; 2.1e-6, 5.5e-8, 3.4e-9, 2.1e-10 and 8.3e-12 for delta_eps.
+    # h = 5e-3 measures 7.8e-11 and 2.1e-10, so 1e-8 leaves 50 times over
+    # both with the platforms' round-off
     x0 = E_LAW.mu_inf if what == "mu_inf" else 0.5
+    objective = _eigen_objective(eigen_mesh, what)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", gfem.errors.UnrequestedPortModeWarning)
-        with pytest.raises(
-            gfem.PortGeometryError,
-            match=r"differentiate with respect to the permeability law of "
-            r"model\.materials\['a'\]",
-        ):
-            jax.grad(_eigen_objective(eigen_mesh, what))(x0)
+        grad = float(jax.grad(objective)(x0))
+        fd = float(derivative(objective, x0, 1.0, 5e-3))
+    assert grad != 0.0
+    np.testing.assert_allclose(grad, fd, rtol=1e-8)
 
 
 def test_an_eigen_q_port_with_a_mu_law_port_face_differentiates_off_the_face(
