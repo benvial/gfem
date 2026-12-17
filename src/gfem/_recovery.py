@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +14,9 @@ from gfem import _symmetry
 from gfem._checks import is_traced
 from gfem._field import Field, SplitField
 from gfem._probe import COMPONENTS
+
+if TYPE_CHECKING:
+    import meshio
 
 __all__ = ["RecoveredField"]
 
@@ -59,9 +63,48 @@ class RecoveredField:
     def _vector(self) -> bool:
         return COMPONENTS[self.field.space] == 3
 
-    def _sampled(self, unfold: bool, subdivisions: int) -> Any:
+    def _sampled(self, unfold: bool, subdivisions: int | None = None) -> Any:
         """The engine's sample of the recovered field (see `Field._sampled`)."""
         return _sampled(self, unfold, subdivisions)
+
+    def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
+        r"""The recovered field sampled for visualization, as a `meshio.Mesh`.
+
+        The sampling, the point and cell data and the unfolding are those of
+        `Field.to_meshio`, with the recovered field's values: continuous across
+        the element faces of a region, jumping between regions. The parts of a
+        `gfem.SplitField` are summed.
+
+        Args:
+            unfold: As for `Field.to_meshio`: append the images across the
+                model's symmetry planes, each with its own signs; ``False``
+                keeps the solved part alone.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+        """
+        from gfem._field import _meshio_mesh
+
+        self.field._refuse_export()  # noqa: SLF001
+        self.field._check_concrete("to_meshio")  # noqa: SLF001
+        return _meshio_mesh(self._sampled(unfold))
+
+    def to_vtu(self, path: str | Path, *, unfold: bool = True) -> None:
+        """Write the recovered field to a VTU file for ParaView (see `to_meshio`).
+
+        Args:
+            path: The file to write.
+            unfold: As for `to_meshio`.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+            OSError: The file cannot be written.
+        """
+        self.to_meshio(unfold=unfold).write(Path(path), file_format="vtu")
 
     def at(self, points: Any) -> jax.Array:
         r"""The recovered field's values at points, in SI units.
@@ -122,7 +165,7 @@ class RecoveredField:
         return values[0] if single else values
 
 
-def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
+def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int | None) -> Any:
     """What `Field._sampled` gives for the solved field, for a recovered one.
 
     Each component field is sampled with the same cuts (same support, so the same

@@ -386,3 +386,111 @@ def test_recovering_an_h1_field_on_a_curved_mesh_returns_it():
     # matrix stays below ~1e4, times eps = 2.2e-16 gives ~2e-12 relative; 1e-10
     # leaves a factor 50. A copy not exact on curved elements measured 5e-7 here.
     assert recovered.error_indicator < 1e-10
+
+
+# 8. export to ParaView -------------------------------------------------------------
+
+
+def _off_interface(points):
+    """Mask of sampled points off the plate stack's interface z = 0.5 um.
+
+    A sample on the interface carries the value of its own element's region, and
+    `at` there picks one side, so those points are left out.
+    """
+    return np.abs(points[:, 2] - 0.5 * UM) > 1e-9 * UM
+
+
+def test_recovered_to_meshio_point_data_equals_at_in_2d(mesh2d):
+    recovered = _scalar2d(mesh2d).recovered()
+    out = recovered.to_meshio()
+    points = out.points
+    assert out.cells[0].type == "triangle"
+    # off the interface x = 2 um between the two areas, where `at` picks a side
+    keep = np.abs(points[:, 0] - 2 * UM) > 1e-9 * UM
+    expected = np.asarray(recovered.at(points[keep, :2]))
+    # Both read the same recovered coefficients at the same points through the same
+    # basis; the points differ by the round-off of barycentric weights (a few ulp
+    # of coordinates of 1e-6 m, i.e. ~1e-22 m) and the values, of order 10, by
+    # a few ulp: 1e-12 absolute is ~100 ulp of slack.
+    np.testing.assert_allclose(
+        out.point_data["Ez_real"][keep], expected.real, rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        out.point_data["Ez_imag"][keep], expected.imag, rtol=0, atol=1e-12
+    )
+    assert set(out.cell_data) >= {"region", "entity"}
+
+
+def test_recovered_to_meshio_vector_3d_equals_at(stack):
+    recovered = _smooth_hcurl(stack).recovered()
+    out = recovered.to_meshio()
+    assert out.cells[0].type == "tetra"
+    keep = _off_interface(out.points)
+    expected = np.asarray(recovered.at(out.points[keep]))
+    # The field has unit amplitude (V/m); same reasoning as in 2D: 1e-11 absolute
+    # is ~1e5 ulp of slack for order-1 values read through different point sets.
+    np.testing.assert_allclose(out.point_data["E"][keep], expected, rtol=0, atol=1e-11)
+    assert out.point_data["E"].shape[1] == 3
+
+
+def test_recovered_to_meshio_unfold_appends_signed_images(stack):
+    field = _smooth_hcurl(stack)
+    plane = gfem.SymmetryPlane("x", "PEC", position=0.0)
+    recovered = dataclasses.replace(field, _symmetry_planes=((plane, 1),)).recovered()
+    folded = recovered.to_meshio(unfold=False)
+    full = recovered.to_meshio()
+    assert len(full.points) == 2 * len(folded.points)
+    assert "image" not in folded.cell_data
+    assert set(np.unique(full.cell_data["image"][0])) == {0, 1}
+    # nodes on the plane are duplicated, each copy carrying its own side's value, so
+    # they are left out as well as the interface
+    keep = _off_interface(full.points) & (np.abs(full.points[:, 0]) > 1e-9 * UM)
+    assert (full.points[keep, 0] < 0).any()
+    expected = np.asarray(recovered.at(full.points[keep]))
+    np.testing.assert_allclose(full.point_data["E"][keep], expected, rtol=0, atol=1e-11)
+
+
+def test_recovered_split_field_exports_the_sum_of_its_parts(stack):
+    field = _smooth_hcurl(stack)
+    plane = gfem.SymmetryPlane("x", "PEC", position=0.0)
+    carried = dataclasses.replace(field, _symmetry_planes=((plane, 1),))
+    recovered = gfem.SplitField((carried, carried)).recovered()
+    out = recovered.to_meshio()
+    single = carried.recovered().to_meshio()
+    # the two parts are recovered by separate solves of the same local systems, each
+    # accurate to ~1e-15 on values of order 1 (observed 1.3e-15): 1e-12 absolute
+    np.testing.assert_allclose(
+        out.point_data["E"], 2 * single.point_data["E"], rtol=0, atol=1e-12
+    )
+
+
+def test_recovered_to_vtu_round_trips(stack, tmp_path):
+    import meshio
+
+    recovered = _smooth_hcurl(stack).recovered()
+    path = tmp_path / "recovered.vtu"
+    recovered.to_vtu(path)
+    back = meshio.read(path)
+    expected = recovered.to_meshio()
+    # the writer keeps float64 with 17 significant digits (or raw bytes): the
+    # round trip is exact to 1 ulp, 2.2e-16 relative; allow 1e-15
+    np.testing.assert_allclose(back.points, expected.points, rtol=1e-15, atol=0)
+    np.testing.assert_allclose(
+        back.point_data["E"], expected.point_data["E"], rtol=1e-15, atol=1e-300
+    )
+    np.testing.assert_array_equal(back.cells[0].data, expected.cells[0].data)
+
+
+def test_recovered_export_refuses_a_piece_across_ranks(stack, tmp_path):
+    from gfem import _mpi
+
+    recovered = _smooth_hcurl(stack).recovered()
+    piece = dataclasses.replace(
+        recovered,
+        field=dataclasses.replace(recovered.field, _comm=_mpi.StaticComm(1, object())),
+    )
+    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
+        piece.to_meshio()
+    assert caught.value.feature == "field_export"
+    with pytest.raises(gfem.DistributedUnsupportedError):
+        piece.to_vtu(tmp_path / "x.vtu")
