@@ -324,3 +324,77 @@ def layered_slab(
             gfem.SymmetryPlane("x", "PEC") if cut_layer is not None else ()
         ),
     )
+
+
+# --- a 2D section: a slot in a metal film ---------------------------------------
+
+
+def _graded(a: float, b: float, h0: float, ratio: float, hmax: float) -> np.ndarray:
+    """Points from ``a`` to ``b``: spacing ``h0`` at ``a``, times ``ratio`` to ``hmax``.
+
+    The spacings are scaled to land on ``b``; ``b < a`` grades downward.
+    """
+    length = abs(b - a)
+    steps, total, h = [], 0.0, h0
+    while total < length - 1e-12:
+        steps.append(h)
+        total += h
+        h = min(h * ratio, hmax)
+    x = np.concatenate([[0.0], np.cumsum(steps) * length / total])
+    return a + np.sign(b - a) * x
+
+
+def slot_slab(
+    slot: float = 0.03,
+    film: float = 0.1,
+    box: float = 1.0,
+    *,
+    path: str | Path | None = None,
+) -> gfem.Model:
+    r"""A slot ``slot`` um wide in a gold film ``film`` um thick on glass, air above.
+
+    The cross-section is the square $[-\mathrm{box}, \mathrm{box}]^2$ um
+    ($x$ across the slot, $y$ up; glass for $y < 0$) in PEC walls, one cell
+    thick along $z$ (0.01 um): a wave port ``p1`` at $z = 0$, ``p2`` at the far
+    face. The mesh is coarse (about 5k unknowns at order 2): 3 cells across
+    the slot, 4 through the film, graded from 10 nm at the gold faces.
+    """
+    h0, top = 0.01, 0.3  # um: cell size at the metal, largest cell
+    core_x = np.linspace(-slot / 2, slot / 2, 4)
+    right = _graded(slot / 2, box, h0, 1.8, top)
+    xs = np.unique(np.round(np.concatenate([-right[::-1], core_x, right]), 9))
+    core_y = np.linspace(0.0, film, 5)
+    above = _graded(film, box, h0, 1.8, top)
+    below = _graded(0.0, -box, h0, 1.8, top)
+    ys = np.unique(np.round(np.concatenate([below, core_y, above]), 9))
+    zs = np.array([0.0, 0.01])
+    tol = 1e-9
+
+    def volume(c):
+        if c[1] < 0:
+            return "glass"
+        return "gold" if c[1] < film and abs(c[0]) > slot / 2 else "air"
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - zs[-1]) < tol:
+            return "port2"
+        if abs(abs(c[0]) - box) < tol or abs(abs(c[1]) - box) < tol:
+            return "pec"
+        return ""
+
+    if path is None:
+        path = Path(tempfile.mkdtemp(prefix="plasmonic_slot_")) / "slot.msh"
+    sm.write_msh22(path, sm.structured((xs, ys, zs), volume, surface))
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    return gfem.Model(
+        mesh,
+        materials={
+            "gold": gfem.Material(eps_r=GOLD),
+            "glass": gfem.Material(eps_r=GLASS),
+            "air": gfem.Material(eps_r=AIR),
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
