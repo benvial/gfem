@@ -1016,17 +1016,3 @@ def test_error_estimate_refuses_a_split_model(plates):
     model = split_plate_model(mesh, (BOTH_X,))
     with pytest.raises(NotImplementedError, match="error_estimate"):
         gfem.error_estimate(plates["half"], gfem.FieldEstimator(), model=model)
-
-
-# the rows the table refuses --------------------------------------------------------
-
-
-def test_the_refused_readers_raise_on_a_split_result(plates):
-    mesh = plate_mesh(plates["folder"] / "half.msh", half_x=True)
-    model = split_plate_model(mesh, (BOTH_X,))
-    calls = {
-        "multipoles": lambda: gfem.multipoles(plates["half"], model=model),
-    }
-    for call in calls.values():
-        with pytest.raises((NotImplementedError, TypeError, AttributeError)):
-            call()

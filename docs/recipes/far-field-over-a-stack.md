@@ -49,6 +49,9 @@ half-space's far-field layer must be one of the stack's layers.
   (interfaces and ground) with the node hat of {doc}`frequency-thickness-gradient`,
   on one process: on a result of a distributed solve, and for the ground of a
   single-medium background, it raises a `NonDifferentiableError`.
+- **Symmetry planes**: x and y planes, and a z plane over a mirror-symmetric
+  stack at fixed heights, give the full device's far field; a z plane with
+  differentiated heights raises a `NonDifferentiableError`.
 - **A declared PEC ground only**: a PEC face without
   `Background(ground=...)`, and a wall that is not flat, mixed PEC and PMC, or
   an absorbing face, raise a `ValueError`; a flat PMC wall or a flat PEC wall

@@ -415,10 +415,11 @@ collective calls: call them on every rank ({doc}`distributed-solve`).
 
 - **Incident-field columns only**: a port or a dipole column is refused (read
   it with {py:obj}`gfem.far_field`), and the solve must keep the fields.
-- **A homogeneous lossless background**: one lossless medium, not a stack,
-  with the whole scatterer meshed: a ground plane, a mirror half (declared
-  with `gfem.SymmetryPlane` or not) or a PEC or PMC wall beside the region is
-  refused.
+- **A homogeneous lossless background**: one medium, not a stack, with the
+  whole scatterer meshed: a ground plane, or an undeclared mirror half or
+  PEC/PMC wall, is refused; a half declared with `gfem.SymmetryPlane` gives
+  the full scatterer's coefficients for any origin (parity zeros: origin on
+  planes).
 - **3D, a truncation layer and the degree cap**: a 2D mesh is refused; keep the
   scatterer clear of the layer and of wave ports; `lmax` is at least 2.
 - **Volume currents only**: `gfem.current_moments` refuses a perfect conductor,

@@ -269,12 +269,13 @@ on the plane: `"PEC"` where its $E$ is normal to it, `"PMC"` where its $E$ is
 tangential. gfem refuses, naming the region, a device that is not its own mirror image.
 
 {py:obj}`gfem.cross_sections`, {py:obj}`gfem.power_flow`,
-{py:obj}`gfem.dissipated_power` and {py:obj}`gfem.electric_energy` then
-report the full device: a sphere meshed on $y \ge 0$ gives the whole sphere's
-cross sections. A plain {py:obj}`gfem.PEC` or {py:obj}`gfem.PMC` on a mirror
+{py:obj}`gfem.dissipated_power`, {py:obj}`gfem.electric_energy`,
+{py:obj}`gfem.multipoles`, {py:obj}`gfem.current_moments` and
+{py:obj}`gfem.beam_coupling` then report the full device: a sphere meshed on
+$y \ge 0$ gives the whole sphere's cross sections. A plain {py:obj}`gfem.PEC` or {py:obj}`gfem.PMC` on a mirror
 surface gives $2^{-n}$ of them. Wall `"both"` splits the device ({doc}`symmetry-split`). Only
 {py:obj}`gfem.Driven`, {py:obj}`gfem.Eigenmode` and {py:obj}`gfem.PortMode`
-take planes; other problems and {py:obj}`gfem.multipoles` refuse them.
+take planes; other problems refuse them.
 
 ## Gradients
 

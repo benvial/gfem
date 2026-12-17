@@ -53,12 +53,11 @@ TABLE = {
     # a DC conduction problem refuses every symmetry plane when it is solved, so
     # no split result of it exists
     "gfem.joule_heating": UNREACHABLE,
-    # the model's split plane stops each of these before any field is read
-    "gfem.multipoles": REFUSED,
-    "gfem.current_moments": REFUSED,
-    "gfem.beam_coupling": REFUSED,
+    "gfem.beam_coupling": SUPPORTED,
     # no incident column on a split result; Floquet ports are refused on a split
     "gfem.cross_sections": UNREACHABLE,
+    "gfem.multipoles": UNREACHABLE,
+    "gfem.current_moments": UNREACHABLE,
     "gfem.diffraction.efficiencies": UNREACHABLE,
     "gfem.diffraction.effective_medium": UNREACHABLE,
     "gfem.diffraction.jones": UNREACHABLE,
