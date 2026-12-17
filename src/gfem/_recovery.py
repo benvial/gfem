@@ -14,6 +14,7 @@ from gfem import _symmetry
 from gfem._checks import is_traced
 from gfem._field import Field, SplitField
 from gfem._probe import COMPONENTS
+from gfem.mesh import Mesh, _at_imported_nodes
 
 if TYPE_CHECKING:
     import meshio
@@ -229,25 +230,42 @@ class _RecoveryKernel:
     comm = None
 
     def __init__(self, field: Field, shape: tuple[int, ...], dtype: Any) -> None:
-        self.field = field
+        # the nodes of a traced field are tracers: the kernel holds the field at
+        # its imported nodes and rebuilds the mesh from the nodes it is given
+        self.field = dataclasses.replace(field, mesh=_at_imported_nodes(field.mesh))
         self.output_specs = {"values": jax.ShapeDtypeStruct(shape, dtype)}
         self._transpose: Any = None
+        self._transpose_nodes: np.ndarray | None = None
+
+    def _held(self, values: dict[str, np.ndarray]) -> Field:
+        """The field with the coefficients and the nodes it is given."""
+        mesh = Mesh(values["nodes"], self.field.mesh._topology)  # noqa: SLF001
+        return dataclasses.replace(
+            self.field, coefficients=values["coefficients"], mesh=mesh
+        )
 
     def role(self, name: str) -> str:
         del name
         return "read"
 
     def unsupported(self, name: str) -> str | None:
-        del name
+        if name == "nodes":
+            return (
+                "the recovered coefficients are a projection on the mesh "
+                "elements and this version has no gradient with respect to the "
+                "node coordinates through recovery"
+            )
         return None
 
     def describe(self, name: str) -> str:
+        if name == "nodes":
+            return "the mesh node coordinates (field.mesh.nodes)"
         return f"the field {name}"
 
     def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         from gfem._engine import recovery
 
-        held = dataclasses.replace(self.field, coefficients=values["coefficients"])
+        held = self._held(values)
         return {"values": recovery.recover(held, diagnostics=False)[0]}
 
     def backward(
@@ -260,8 +278,10 @@ class _RecoveryKernel:
             raise NotImplementedError(f"no field recovery gradient for {wanted}")
         from gfem._engine import recovery
 
-        if self._transpose is None:
-            self._transpose = recovery.Transpose(self.field)
+        nodes = np.asarray(values["nodes"])
+        if self._transpose is None or not np.array_equal(nodes, self._transpose_nodes):
+            self._transpose = recovery.Transpose(self._held(values))
+            self._transpose_nodes = nodes.copy()
         ct = np.asarray(cotangents["values"])
         grad = self._transpose(ct.real)
         if np.iscomplexobj(values["coefficients"]):
@@ -273,7 +293,7 @@ def recovered(field: Field) -> RecoveredField:
     """The `RecoveredField` of a field on one process, concrete or traced."""
     from gfem._engine import recovery
 
-    if is_traced(field.coefficients):
+    if is_traced((field.coefficients, field.mesh.nodes)):
         from gfem._adjoint.measure import measure
 
         c = jnp.asarray(field.coefficients)
@@ -281,7 +301,8 @@ def recovered(field: Field) -> RecoveredField:
         order = max(field.order, 1)
         ndof = recovery.target_ndof(field)
         kernel = _RecoveryKernel(field, (count, ndof), c.dtype)
-        coefficients = measure(kernel, {"coefficients": c})["values"]
+        inputs = {"coefficients": c, "nodes": field.mesh.nodes}
+        coefficients = measure(kernel, inputs)["values"]
         indicator, squares = float("nan"), None
     else:
         coefficients, order, indicator, squares = recovery.recover(field)

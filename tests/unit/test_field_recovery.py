@@ -604,3 +604,28 @@ def test_jit_grad_equals_eager_grad_and_vmap_works(stack):
     # the loss is quadratic: the doubled coefficients give four times the value,
     # up to the round-off of the recovery
     np.testing.assert_allclose(mapped[1], 4 * mapped[0], rtol=50 * _RECOVERY_EPS)
+
+
+def test_a_field_passed_through_jit_is_recovered_like_a_concrete_one(stack):
+    # the mesh nodes are a traced leaf of the jitted field: the recovery reads
+    # the topology and the imported nodes for its sizes, and the nodes as input
+    field = _smooth_hcurl(stack)
+    jitted = jax.jit(lambda g: g.recovered().at(_POINTS3))(field)
+    expected = field.recovered().at(_POINTS3)
+    # one host recovery, two XLA programs for the reads (as the test above)
+    np.testing.assert_allclose(jitted, expected, rtol=0, atol=1e-13)
+
+
+def test_recovery_has_no_gradient_with_respect_to_the_nodes(stack):
+    field = _smooth_hcurl(stack)
+    topology = field.mesh._topology
+
+    def loss(nodes):
+        moved = dataclasses.replace(
+            field, mesh=gfem.Mesh.tree_unflatten(topology, (nodes,))
+        )
+        return jax.numpy.abs(moved.recovered().at(_POINTS3)).sum()
+
+    with pytest.raises(gfem.NonDifferentiableError, match="field recovery") as caught:
+        jax.grad(loss)(jax.numpy.asarray(field.mesh.nodes))
+    assert "node" in str(caught.value)

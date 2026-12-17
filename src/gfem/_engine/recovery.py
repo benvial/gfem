@@ -24,6 +24,7 @@ import scipy.sparse.linalg as spla
 from gfem._engine import quadrature
 from gfem._engine.fields import _check_size, fe_space, length_power, support_region
 from gfem._engine.runtime import serial_spaces
+from gfem.mesh import _at_imported_nodes
 
 if TYPE_CHECKING:
     from gfem._field import Field
@@ -139,9 +140,9 @@ def recover(
 def target_ndof(field: Field) -> int:
     """The number of $L^2$ coefficients of each recovered component."""
     excluded = field._excluded  # noqa: SLF001
-    _, target, _ = fe_space(
-        field.mesh, field.support, excluded, "l2", max(field.order, 1)
-    )
+    # the count follows the topology: the nodes of a traced field are tracers
+    still = _at_imported_nodes(field.mesh)
+    _, target, _ = fe_space(still, field.support, excluded, "l2", max(field.order, 1))
     return target.ndof
 
 
