@@ -270,7 +270,8 @@ _HARMONICS = (
 _ENTRIES = {
     "electromagnetic_heating": "Pose the driven solve on the slab from "
     "gfem.Mesh.from_gmsh_cross_section, the mesh the thermal problem runs on, "
-    "and give incident_power_per_length=.",
+    "and give incident_power_per_length=. For the power a 2D model absorbs per "
+    "region, use gfem.dissipated_power.",
     "electro_optic_shift": f"The electro-optic shift runs on the slab: {SLAB}.",
     "acousto_optic_shift": f"The acousto-optic shift runs on the slab: {SLAB}.",
     "optomechanical_overlap": f"The optomechanical overlap runs on the slab: {SLAB}.",

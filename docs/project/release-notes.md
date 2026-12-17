@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- **Participations and impedance in 2D.** `gfem.interface_participation` reads 2D eigenmode results (Ez, where MA and MS are 0, and Hz), and `gfem.characteristic_impedance` takes the mode of an Hz line port, in Ω·m ({doc}`../recipes/2d-models`).
+
 ## 0.5.0 (2026-12-17)
 
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).

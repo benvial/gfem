@@ -286,7 +286,7 @@ ENTRIES = {
             frequency=F,
             incident_power=1.0,
         ),
-        r"electromagnetic_heating.*from_gmsh_cross_section.*incident_power_per",
+        r"electromagnetic_heating.*from_gmsh_cross_section.*incident_power_per.*dissipated_power",
     ),
     "electro_optic_shift": (
         lambda model: gfem.electro_optic_shift(
