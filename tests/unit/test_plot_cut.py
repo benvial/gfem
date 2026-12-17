@@ -207,6 +207,44 @@ def test_a_plane_through_the_highest_face_is_drawn(mesh):
     np.testing.assert_allclose(points[:, 2], z, rtol=0, atol=16 * EPS * SIZE)
 
 
+def _area(points, cells, k):
+    p = points[cells]
+    return 0.5 * np.abs(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])[:, k]).sum()
+
+
+@pytest.mark.parametrize(
+    ("axis", "section"), [("z", WIDTH * DEPTH), ("x", DEPTH * HEIGHT)]
+)
+def test_a_plane_on_the_lowest_face_draws_it_from_above(mesh, axis, section):
+    k = "xyz".index(axis)
+    c = float(mesh.nodes[:, k].min())
+    points, cells, _, _ = _cut_of(_h1(mesh), axis, c, n=2)
+    assert len(cells) > 0
+    # the section's area, once: a double count or a hole would change it (about
+    # 10^2 areas of relative round-off 1e-15 are added: 1e-12 is a wide margin)
+    np.testing.assert_allclose(
+        _area(points, cells, k), section * UM**2, rtol=1e-12, atol=0
+    )
+    # one triangle per face: 2 x 2 hexahedra of the lowest layer (or its wall)
+    assert len(cells) % 4 == 0
+
+
+def test_an_interface_face_is_drawn_from_the_region_alone_or_below(mesh):
+    z = float(mesh.nodes[np.isclose(mesh.nodes[:, 2], 0.5 * UM), 2][0])
+    field = _step(mesh)
+    both = _cut_of(field, "z", z, n=2)
+    upper = _cut_of(field, "z", z, n=2, names=("nitride",))
+    # both layers drawn: from below (value 1); the upper layer alone: from above
+    tol = _atol(np.array([3.0]))
+    np.testing.assert_allclose(_values(both), 1.0, rtol=0, atol=tol)
+    np.testing.assert_allclose(_values(upper), 3.0, rtol=0, atol=tol)
+    assert set(upper[3]["region"]) == {mesh.region("nitride").tag}
+    assert len(upper[1]) == len(both[1])
+    np.testing.assert_allclose(
+        _area(*upper[:2], 2), WIDTH * DEPTH * UM**2, rtol=1e-12, atol=0
+    )
+
+
 # 2. interface
 
 

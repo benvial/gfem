@@ -76,12 +76,43 @@ def _fan(
     return tri_bary[alive], tri_owner[alive]
 
 
+def _from_above(
+    ids: np.ndarray, s: np.ndarray, negative: np.ndarray, cut: np.ndarray
+) -> np.ndarray:
+    """The tetrahedra giving a face on the plane that none below gives.
+
+    A tetrahedron with three vertices on the plane and the fourth over it gives
+    its face when no cut tetrahedron holds the same face (the same sorted node
+    triple).
+    """
+    flat = (s == 0).sum(axis=1) == 3
+
+    def face(t: Any) -> tuple:
+        return tuple(sorted(ids[t][s[t] == 0]))
+
+    held = {face(t) for t in np.flatnonzero(cut & flat)}
+    above = [
+        t for t in np.flatnonzero(flat & ~negative.any(axis=1)) if face(t) not in held
+    ]
+    return np.array(above, dtype=int)
+
+
+def _lift(s: np.ndarray) -> np.ndarray:
+    """Barycentrics ``(E, 4, 4)`` of the three vertices on the plane (``s == 0``)."""
+    lift = np.zeros((len(s), 4, 4))
+    on = np.argsort(s != 0, axis=1, kind="stable")[:, :3]
+    lift[np.arange(len(s))[:, None], np.arange(3), on] = 1.0
+    return lift
+
+
 def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     r"""The cut of the tetrahedra ``mask`` by the plane ``axis = c``.
 
     With :math:`s_i` the signed distances of a tetrahedron's vertices to the
     plane, it is cut when :math:`\min s < 0 \le \max s`: a plane through a face
-    takes it from the one tetrahedron below it, never twice. A section of area
+    takes it from the tetrahedron below it, never twice. When no tetrahedron of
+    ``mask`` lies below the face (the lowest face of the support, or a region
+    that is drawn alone), the one above it gives the face. A section of area
     below round-off is dropped.
 
     Args:
@@ -95,10 +126,13 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     ref, sub = _triangle_lattice(n)
     nodes = np.asarray(mesh.nodes, float)
     owners = np.flatnonzero(mask)
-    xyz = nodes[np.asarray(mesh.tetrahedra)[owners, :4]]  # (T, 4, 3)
+    ids = np.asarray(mesh.tetrahedra)[owners, :4]
+    xyz = nodes[ids]  # (T, 4, 3)
     s = xyz[:, :, k] - c
     negative = s < 0
     cut = negative.any(axis=1) & ~negative.all(axis=1)
+    extra = _from_above(ids, s, negative, cut)
+    extra_owners, extra_xyz, extra_s = owners[extra], xyz[extra], s[extra]
     owners, xyz, s, negative = owners[cut], xyz[cut], s[cut], negative[cut]
 
     i, j = _EDGES[:, 0], _EDGES[:, 1]
@@ -119,6 +153,11 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
         t = s[have, a] / (s[have, a] - s[have, b])
         bary[have, p, a] = 1 - t
         bary[have, p, b] = t
+    lift = _lift(extra_s)
+    bary = np.concatenate([bary, lift])
+    valid = np.concatenate([valid, np.tile([True, True, True, False], (len(extra), 1))])
+    owners = np.concatenate([owners, extra_owners])
+    xyz = np.concatenate([xyz, extra_xyz])
     corners = np.einsum("kpv,kvd->kpd", bary, xyz)  # (K, 4, 3)
 
     # order the points of a section around its centroid, in the plane
@@ -294,14 +333,9 @@ def sample(obj: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
     head = samples[0]
     if head is None or len(head[1]) == 0:
         lo, hi = _span(obj, axis, tags)
-        note = (
-            "; a plane on a face is drawn from the side below it"
-            if lo <= c <= hi
-            else ""
-        )
         msg = (
             f"nothing to draw: the plane {axis}={c:g} m misses the drawn support, "
-            f"which spans [{lo:g}, {hi:g}] m along {axis}{note}"
+            f"which spans [{lo:g}, {hi:g}] m along {axis}"
         )
         raise ValueError(msg)
     points, cells, data, cell_data = head
