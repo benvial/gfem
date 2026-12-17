@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- **Readers on symmetry planes.** `gfem.multipoles`, `gfem.current_moments` and `gfem.beam_coupling` read the full device from a model cut by `gfem.SymmetryPlane`s, and `gfem.far_field` does over a layered background ({doc}`../recipes/cross-sections`).
+
 ## 0.5.0 (2026-12-17)
 
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).
