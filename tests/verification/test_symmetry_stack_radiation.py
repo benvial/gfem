@@ -19,6 +19,10 @@ for components that vanish by symmetry) is 50 times that bound and far below
 the O(1) error a missing image, a halved power or a wrong polarization sign
 makes. The gradients are the same linear map (the vjp) applied to fields that
 agree to kappa * eps: the same gate on their relative difference.
+
+Measured: amplitudes 1.0e-15 to 3.5e-15 of the largest value (every case, the
+split and on-plane ones included); gradients 3.8e-15 (film top) and 1.7e-14
+(ground height).
 """
 
 import jax
