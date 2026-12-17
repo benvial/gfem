@@ -96,6 +96,7 @@ from gfem._boundaries import (
     WavePort,
     wave_port_surfaces,
 )
+from gfem._checks import is_traced
 from gfem._eigen import arpack, slepc, velocity
 from gfem._eigen.adjoint import adjoint_stop, deflated_solve, reshift_offset
 from gfem._eigen.kept import KeptOperator
@@ -161,6 +162,7 @@ from gfem._pml import Stretch, physical_regions, wave_ports_in_layer
 from gfem._pml import reference_frequency as layer_reference_frequency
 from gfem._pml import stretch as layer_stretch
 from gfem._sign import largest_entry, largest_value
+from gfem._sweep.port_mode import _section_regions
 from gfem._text import hertz
 from gfem.conventions import MODE_ENERGY
 from gfem.errors import (
@@ -389,7 +391,7 @@ class EigenmodeRule:
             _petsc.require_slepc("eigen_solver")
         #: The Floquet surface behind each half-space region (held fixed).
         self._half_spaces = _check_supported(model)
-        _check_wave_ports(model)
+        _check_wave_ports(model, problem.target)
         lumped = [p for p in model.ports if isinstance(p, LumpedPort)]
         #: Ports with a resistance (coupling Q) and with an inductance
         #: (participation), in model order.
@@ -2539,12 +2541,47 @@ def _below_cutoff(ports: Sequence[EigenPort]) -> Callable[[float], bool]:
     return below
 
 
-def _check_wave_ports(model: Model) -> None:
-    """Raise for a wave port this version cannot solve as an eigenmode.
+#: The port mode sweep's band around the target, as fractions of it.
+_PORT_BAND = (0.7, 1.4)
+_PORT_BAND_POINTS = 9
+
+
+def _metal_in_section(
+    model: Model, port: WavePort, target: float
+) -> tuple[str, float, float] | None:
+    r"""The first (region, frequency, Re eps) of a metal in ``port``'s section.
+
+    A law region beside the port's surface with :math:`\mathrm{Re}\,\varepsilon
+    \le 0` at the target or at a point of the port mode sweep's band (the
+    band's points are 9 from at least 0.7 to 1.4 of the target). Reads laws
+    and mesh adjacency only; a traced law is skipped.
+    """
+    regions = _section_regions(model, port)
+    laws = [
+        lr
+        for lr in dispersion.law_regions(model)
+        if lr.region in regions and not is_traced(lr.law)
+    ]
+    low, high = _PORT_BAND
+    for f in (target, *np.linspace(low * target, high * target, _PORT_BAND_POINTS)):
+        for lr in laws:
+            eps = complex(lr.law.eps_inf) + dispersion.susceptibility(
+                lr.law, 2 * math.pi * f
+            )
+            if eps.real <= 0:
+                return lr.region, float(f), eps.real
+    return None
+
+
+def _check_wave_ports(model: Model, target: float) -> None:
+    r"""Raise for a wave port this version cannot solve as an eigenmode.
 
     The first wave port in model order is named when its face crosses a
     perfectly matched layer (its section's layer modes are not filtered at a
-    complex port wavenumber).
+    complex port wavenumber), or when its section holds a law region with
+    $\mathrm{Re}\,\varepsilon \le 0$ at the ``target`` Hz or in the port mode
+    sweep's band around it (a metal: the port mode is not followed to complex
+    frequencies). A metal in the volume away from the ports stays.
     """
     ports = [p for p in model.ports if isinstance(p, WavePort)]
     if not ports:
@@ -2557,6 +2594,16 @@ def _check_wave_ports(model: Model) -> None:
             "are not told apart at a complex frequency. Keep the port face in "
             "the air box, or find the resonances and Q from a gfem.Driven sweep."
         )
+    for port in ports:
+        if hit := _metal_in_section(model, port, target):
+            region, f, eps = hit
+            raise NotImplementedError(
+                f"Eigenmode does not support WavePort {port.name!r} on "
+                f"{port.surface!r}, whose cross-section holds a metal (region "
+                f"{region!r} has Re eps = {eps:.3g} at {hertz(f)}), in this "
+                "version of gfem: its port mode is not followed to complex "
+                "frequencies. Find the resonances and Q from a gfem.Driven sweep."
+            )
 
 
 def _check_supported(model: Model) -> dict[str, str]:

@@ -1,0 +1,130 @@
+"""What a plasmonic wave port refuses before any solve.
+
+An eigenmode solve refuses a wave port whose section holds a metal, at the
+target or in the port mode sweep's band; a metal in the volume away from the
+ports stays. The S estimate and the objectives refuse a driven model whose wave
+port section holds a metal (the field estimate is admitted).
+"""
+
+import re
+
+import numpy as np
+import plasmonic_cases as pc
+import pytest
+import structured_meshes as sm
+
+import gfem
+
+OPTIONS = gfem.SolverOptions(order=2, linear_solver="direct")
+# Re eps of the gold law is 1 - (2.183e15 / f)^2: -52.0 at 300 THz, -75 at 250.4 THz
+EIGEN_TARGET = 300e12
+DEEP_F = 2.183e15 / np.sqrt(76.0)
+
+
+class _SolvedError(Exception):
+    """Raised in place of the first solve: every check before it passed."""
+
+
+@pytest.fixture
+def no_eigen_solve(monkeypatch):
+    def solve(*_args, **_kwargs):
+        raise _SolvedError
+
+    monkeypatch.setattr("gfem._eigen.rule.eigen_ports", solve)
+
+
+@pytest.fixture
+def reaches_solve(monkeypatch):
+    def solve(*_args, **_kwargs):
+        raise _SolvedError
+
+    monkeypatch.setattr("gfem.refinement._solve", solve)
+
+
+@pytest.fixture(scope="module")
+def mim():
+    return pc.layered_slab(pc.MIM_50)
+
+
+@pytest.fixture(scope="module")
+def metal_inside(tmp_path_factory):
+    """A guide whose gold fills only the middle third in z: both port faces see air."""
+    length, width, depth = 0.3, 0.05, 0.1
+    edges = (
+        np.linspace(0, depth, 3),
+        np.array([0.0, width]),
+        np.linspace(0, length, 7),
+    )
+    tol = 1e-9
+
+    def volume(c):
+        return "gold" if length / 3 < c[2] < 2 * length / 3 else "air"
+
+    def surface(c):
+        if abs(c[2]) < tol:
+            return "port1"
+        if abs(c[2] - length) < tol:
+            return "port2"
+        if min(abs(c[0]), abs(c[0] - depth)) < tol:
+            return "pec"
+        return "pmc" if min(abs(c[1]), abs(c[1] - width)) < tol else ""
+
+    path = tmp_path_factory.mktemp("inside") / "inside.msh"
+    sm.write_msh22(path, sm.structured(edges, volume, surface))
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="um"),
+        materials={"gold": gfem.Material(eps_r=pc.GOLD), "air": gfem.Material()},
+        boundaries=[gfem.PEC("pec"), gfem.PMC("pmc")],
+        ports=[gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")],
+    )
+
+
+def test_eigenmode_refuses_a_wave_port_through_a_metal(mim, no_eigen_solve):
+    with pytest.raises(NotImplementedError) as raised:
+        gfem.solve(mim, gfem.Eigenmode(target=EIGEN_TARGET), options=OPTIONS)
+    message = str(raised.value)
+    assert re.search(
+        r"WavePort 'p1' on 'port1', whose cross-section holds a metal "
+        r"\(region 'gold' has Re eps = -5\d(\.\d+)? at 300 THz\)",
+        message,
+    )
+    assert "gfem.Driven" in message  # the remedy
+
+
+def test_eigenmode_refuses_a_metal_reached_in_the_sweep_band(mim, no_eigen_solve):
+    # the target 2.6e15 Hz is above the plasma frequency 2.183e15 Hz (Re eps =
+    # 0.29 > 0), and the band's lower end 0.7 * 2.6e15 = 1.82e15 Hz is below it
+    # (Re eps = -0.44 < 0)
+    with pytest.raises(NotImplementedError, match="holds a metal"):
+        gfem.solve(mim, gfem.Eigenmode(target=2.6e15), options=OPTIONS)
+
+
+def test_eigenmode_keeps_a_metal_away_from_its_ports(metal_inside, no_eigen_solve):
+    # the rule passes its static checks and reaches the (patched) port sweep
+    with pytest.raises(_SolvedError):
+        gfem.solve(metal_inside, gfem.Eigenmode(target=EIGEN_TARGET), options=OPTIONS)
+
+
+S21 = gfem.QuantityEstimator(s=("p2", "p1"))
+
+
+def test_the_s_estimate_refuses_a_plasmonic_wave_port(mim, reaches_solve):
+    with pytest.raises(gfem.MeshRefinementUnsupportedError) as raised:
+        gfem.refine_mesh(mim, gfem.Driven([DEEP_F]), estimator=S21, options=OPTIONS)
+    assert raised.value.feature == "plasmonic wave port"
+    message = str(raised.value)
+    assert "wave port 'p1'" in message
+    assert re.search(
+        r"region 'gold' has Re eps = -7[45](\.\d+)? at 250(\.\d+)? THz", message
+    )
+    assert "gfem.FieldEstimator()" in message  # the remedy
+
+
+def test_a_field_estimate_is_admitted_on_a_plasmonic_wave_port(mim, reaches_solve):
+    with pytest.raises(_SolvedError):
+        gfem.refine_mesh(
+            mim,
+            gfem.Driven([DEEP_F]),
+            estimator=gfem.FieldEstimator(),
+            options=OPTIONS,
+        )
