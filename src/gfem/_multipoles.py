@@ -764,8 +764,9 @@ def _check_column(
 ) -> tuple[Any, list[float], Any]:
     """Validate the column: ``(source, kept frequencies, background)``.
 
-    Refuses a non-incident column, unkept fields, a missing, lossy or layered
-    background, and a PEC or PMC wall beside the physical region.
+    Refuses a non-incident column, unkept fields, fields not solved on the
+    model's symmetry planes, a missing, lossy or layered background, and a PEC
+    or PMC wall beside the physical region.
     """
     from gfem.measurements import _column_kind
 
@@ -804,6 +805,10 @@ def _check_column(
             "into a stack is not a sum of free-space multipoles. Give a "
             "homogeneous background."
         )
+    # a PEC-solved half read with a PMC model would pass the wall check below
+    # (a declared plane's wall is skipped as derived) and read wrong
+    for f in frequencies:
+        _split.character(unsplit(result.e_field(f, source)), model)
     _check_walls(model, entry)
     return wave, frequencies, background
 
@@ -944,8 +949,6 @@ def multipoles(
     i0 = _intensity(wave, intensity, frequencies, background, "multipoles")
     eta = _incident.impedance(background)
     totals = [unsplit(result.e_field(f, source)) for f in frequencies]
-    for field in totals:
-        _split.character(field, model)
     if any(field._incident is None for field in totals):  # noqa: SLF001
         raise ValueError(
             f"The kept field of {source!r} carries no incident part: solve "
@@ -1150,8 +1153,6 @@ def current_moments(
     origin_a = _origin(origin, "current_moments")
     _, frequencies, background = _check_column(result, source, model, "current_moments")
     fields = [unsplit(result.e_field(f, source)) for f in frequencies]
-    for field in fields:
-        _split.character(field, model)
     # before the side is built: a port beside it is refused there with no region
     _check_wave_ports(model, background)
     _truncation_side(model, background, fields[0], "current_moments")

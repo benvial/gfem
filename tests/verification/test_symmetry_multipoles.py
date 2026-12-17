@@ -252,19 +252,20 @@ def test_gradients_of_the_multipoles_of_a_cut_block_are_the_full_blocks(
 
 # --- the solved-on guard -------------------------------------------------------------
 
-NEVER = {
-    "quarter_planes": (PEC_X, PMC_Y),
-    "pmc_x": (gfem.SymmetryPlane("x", "PMC"),),
-    "no_planes": (),
-}
+
+NEVER = ("quarter_planes", "pmc_x", "no_planes")
 
 
-@pytest.mark.parametrize("walls", NEVER.values(), ids=NEVER.keys())
+@pytest.mark.parametrize("kind", NEVER)
 @pytest.mark.parametrize("reader", ["multipoles", "current_moments"])
-def test_a_cut_result_read_with_another_models_planes_is_refused(boxes, walls, reader):
+def test_a_cut_result_read_with_another_models_planes_is_refused(boxes, kind, reader):
     # a PEC-solved half read with a PMC model passes the wall check (derived
     # walls are skipped): only the planes the field was solved on can read it
     model, result = boxes["half"]
-    other = model.replace(symmetry_planes=walls)
+    other = {
+        "quarter_planes": boxes["quarter"][0],
+        "pmc_x": model.replace(symmetry_planes=(gfem.SymmetryPlane("x", "PMC"),)),
+        "no_planes": model.replace(symmetry_planes=()),
+    }[kind]
     with pytest.raises(ValueError, match="not solved on this model"):
         getattr(gfem, reader)(result, "pw", model=other, origin=ON_PLANES)
