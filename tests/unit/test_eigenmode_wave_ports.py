@@ -58,6 +58,7 @@ from gfem._engine import cache
 from gfem._engine.driven import driven_operator, operator_terms
 from gfem._engine.eigen import eigen_ports
 from gfem._engine.port_term import PortTerm, PortTermRefusalError
+from gfem._engine.sensitivity import Integrated
 from gfem._sweep.port_mode import _Reduced
 from gfem.errors import AntiBoundRootWarning
 
@@ -483,8 +484,15 @@ def test_frequency_gradient_after_free_base_is_the_kept_one_bit_for_bit(lone_a, 
     assert entry.handle.ports  # the port terms stay
     after = rule.backward(model, entry, cotangents)
     assert sweeps[0] == swept
-    assert len(after) == len(before) == 1
+    # with every input wanted, the port face's own derivative joins the field
+    # pair as owner integrals (the same operations on the same traces: equal)
+    assert len(after) == len(before) == 2
     for a, b in zip(after, before, strict=True):
+        if isinstance(a, Integrated):
+            assert a.values.keys() == b.values.keys()
+            for name, value in a.values.items():
+                np.testing.assert_array_equal(value, b.values[name])
+            continue
         np.testing.assert_array_equal(a.left, b.left)
         np.testing.assert_array_equal(a.right, b.right)
         assert a.weights == b.weights
