@@ -33,7 +33,6 @@ from gfem import _split
 from gfem._adjoint.measure import measure
 from gfem._checks import require_fixed_frequency
 from gfem._dim2 import refuse_entry
-from gfem._field import unsplit
 from gfem._field_kernels import (
     Role,
     RoleKernel,
@@ -51,7 +50,6 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
 )
-from gfem._symmetry import refuse_split
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -129,7 +127,10 @@ def beam_coupling(
     reflections of the planes, :math:`t_g` their offsets and :math:`\sigma_g`
     the product of the walls' signs (:math:`-1` for each PEC plane). The 1 W
     normalization is the sum of the image beams' powers through the layer, and
-    the side is the meshed selection plus its images.
+    the side is the meshed selection plus its images. On a split model
+    (planes declared ``"both"``) the coupling is summed over the parity parts,
+    :math:`c = \sum_h c_h`, each part read on its sector's walls with its own
+    image beams and the same normalization :math:`P`.
 
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same coupling. An `gfem.IncidentField` beam is
@@ -194,11 +195,7 @@ def beam_coupling(
             mesh.
         NonDifferentiableError: While `jax.grad` traces it, the
             field's ``omega`` or a material of the layer.
-        NotImplementedError: A split model.
     """
-    refuse_split(
-        (result, model), "gfem.beam_coupling", "beam coupling of a split result"
-    )
     from gfem.model import Model
     from gfem.results import DrivenResult
 
@@ -244,11 +241,12 @@ def beam_coupling(
         )
     incident = isinstance(source, INCIDENT)
     part = "scattered" if incident else "total"
-    fields = [unsplit(result.e_field(f, name, part=part)) for f in frequencies]
-    out = []
-    for field, frequency in zip(fields, frequencies, strict=True):
+    fields = [result.e_field(f, name, part=part) for f in frequencies]
+
+    def read(field: Field, *, model: Model, frequency: float) -> jax.Array:
         # a field solved on other planes than the model's would read its walls
-        # as the wrong ones: refuse it before any check of the walls
+        # as the wrong ones: refuse it before any check of the walls (a split
+        # part meets its sector model, whose walls are its own)
         _split.character(field, model)
         concrete = concrete_field(field)
         # the kernel rebuilds field and model from one node input: compare here
@@ -277,7 +275,15 @@ def beam_coupling(
             )
         kernel, inputs = _kernel(field, model, layer, beam, reference)
         _check_power(kernel, layer, nodes, frequency, beam)
-        out.append(measure(kernel, inputs)["coupling"])
+        return measure(kernel, inputs)["coupling"]
+
+    # the coupling of a split result adds over its parity parts, each read on
+    # its sector with its own image beams (every part normalizes by the same
+    # sign-independent power); a plain result is one part
+    out = [
+        _split.summed(read, field, model, frequency=frequency)
+        for field, frequency in zip(fields, frequencies, strict=True)
+    ]
     return jnp.stack(out)
 
 

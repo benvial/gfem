@@ -21,6 +21,8 @@ fixed-wall solves 0.0 (the same operations); the negative control's gap 0.40
 (free) and 0.14 (ground) of the largest intensity, above its 1e-3 bound.
 """
 
+import math
+
 import numpy as np
 import pytest
 from symmetry_cases import (
@@ -147,3 +149,34 @@ def test_a_model_the_result_was_not_solved_on_is_refused(box):
     other = model.replace(symmetry_planes=())
     with pytest.raises(ValueError, match="not solved on this model"):
         _far(result, other, box["theta"], box["phi"])
+
+
+#: An off-axis, tilted, elliptically polarized beam: no symmetry of its own, its
+#: focus at the layer's far side so the side clips it.
+BEAM = gfem.GaussianBeam(
+    "gauss",
+    waist=0.3e-6,
+    focus=(0.07e-6, 0.05e-6, 1.2e-6),
+    theta=math.pi - 0.2,
+    phi=0.3,
+    polarization=(1, 0.5j),
+)
+
+
+@pytest.mark.parametrize("box", ["free"], indirect=True)
+def test_the_beam_coupling_of_a_split_box_is_the_full_boxs(box):
+    # Free box only: a beam does not satisfy the grounded box's PEC floor.
+    # Split and full are one discrete problem, as in the far field above: the
+    # solves differ by kappa * eps = 2e-10 at most, and the sum of the four
+    # parts adds 2**2 terms. 1e-8 relative with 1e-8 of the coupling as floor
+    # is 50 times that bound, far below the O(1) error of a missing sector.
+    # Measured: see the report of the run (a few 1e-15 expected).
+    def coupling(model, result):
+        with pytest.warns(UserWarning, match="clips it"):
+            c = gfem.beam_coupling(result, "gen", BEAM, model=model)
+        return complex(np.asarray(c)[0])
+
+    want = coupling(*box["full"])
+    got = coupling(*box["split"])
+    assert abs(want) > 0.0
+    np.testing.assert_allclose(got, want, rtol=RTOL, atol=RTOL * abs(want))
