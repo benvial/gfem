@@ -307,9 +307,11 @@ class LineSection:
 
         Raises:
             ValueError: A frequency lies on a lossless pole of a law or of an
-                end of a blend; a blend or law-end grid region has Re eps <= 0
-                there; in Ez, a law region has Re eps <= 0 there; in Hz, a law
-                region changes the sign of Re eps inside the grid, every
+                end of a blend; a blend or law-end grid region has
+                :math:`\mathrm{Re}\,\varepsilon \le 0` there; in Ez, a law
+                region has :math:`\mathrm{Re}\,\varepsilon \le 0` there; in Hz,
+                a law region changes the sign of :math:`\mathrm{Re}\,\varepsilon`
+                inside the grid, every
                 segment is a metal, a metal borders a dielectric where no
                 surface plasmon is bound, or an absorbing end meets a metal.
             NotImplementedError: In Hz, a metal in a bent line, or beside a
@@ -334,16 +336,16 @@ class LineSection:
             self._check_metals([float(f) for f in frequencies])
 
     def _law_eps(self, frequency: float) -> list[float]:
-        """Re eps of each entry of ``laws`` at ``frequency`` (Hz)."""
-        chi = self.susceptibilities(frequency)
-        return [
-            float(law.eps_inf) + c.real
-            for (_, law), c in zip(self.laws, chi, strict=True)
-        ]
+        r"""Each law's :math:`\mathrm{Re}\,\varepsilon` at ``frequency`` (Hz)."""
+        from gfem._engine.dispersion import law_eps  # lazy: no engine at import
+
+        return law_eps(self.laws, frequency)
 
     def _region_name(self, segment: int) -> str:
         """The region of the area element behind ``segment``, for messages."""
-        return self.regions[int(np.asarray(self.region_index)[segment])]
+        if self.regions and self.region_index is not None:
+            return self.regions[int(np.asarray(self.region_index)[segment])]
+        return "a constant region"
 
     def _check_metals(self, frequencies: list[float]) -> None:
         """The static admission of a metal in an Hz line, as a 3D section's.
@@ -355,6 +357,7 @@ class LineSection:
             ValueError: See `check_frequencies`.
             NotImplementedError: See `check_frequencies`.
         """
+        from gfem._engine.dispersion import metal_laws  # lazy: no engine at import
         from gfem._port_section import (
             check_sign_crossing,
             magnetic_message,
@@ -365,35 +368,43 @@ class LineSection:
             return
         name = self.port.name
         check_sign_crossing(self.port, self.laws, self._law_eps, frequencies)
-        eps = {f: self.eps_at(f).real for f in frequencies}
+        # cheap and exact for the laws; a stored Re eps <= 0 off them counts too
+        if not (
+            (np.asarray(self.eps).real <= 0).any()
+            or any(metal_laws(self.laws, f) for f in frequencies)
+        ):
+            return
+        # one frequency at a time: only the boolean metal masks are kept
+        metal = {}
         for f in frequencies:
-            if (eps[f] <= 0).all():
-                top = int(np.argmax(eps[f]))
-                region = self._region_name(top)
-                raise ValueError(metal_only_message(name, region, eps[f][top], f))
-        for f in frequencies:
-            self._check_bound_plasmon(f, eps[f])
-        for f in frequencies:
-            metal = eps[f] <= 0
+            re = self.eps_at(f).real
+            metal[f] = re <= 0
+            if metal[f].all():
+                top = int(np.argmax(re))
+                raise ValueError(
+                    metal_only_message(name, self._region_name(top), re[top], f)
+                )
+        metal = {f: m for f, m in metal.items() if m.any()}
+        for f in metal:
+            self._check_bound_plasmon(f, self.eps_at(f).real)
+        for f, mask in metal.items():
             for kind, seg in zip(self.end_kinds, self.end_segments, strict=True):
-                if kind == "absorbing" and metal[seg]:
+                if kind == "absorbing" and mask[seg]:
                     raise ValueError(
                         f"WavePort {name!r}: an absorbing end of the line "
                         f"{self.port.surface!r} meets region "
                         f"{self._region_name(int(seg))!r}, which has Re eps = "
-                        f"{eps[f][seg]:.3g} at {hertz(f)}: an absorbing end needs "
-                        "a propagating medium beside it (Re eps > 0). Put a "
-                        "dielectric layer between the metal and the boundary, or "
-                        "close the line with a PEC end."
+                        f"{self.eps_at(f).real[seg]:.3g} at {hertz(f)}: an "
+                        "absorbing end needs a propagating medium beside it "
+                        "(Re eps > 0). Put a dielectric layer between the metal "
+                        "and the boundary, or close the line with a PEC end."
                     )
-        for f in frequencies:
-            metal = eps[f] <= 0
-            if not metal.any():
-                continue
-            m = int(np.flatnonzero(metal)[0])
+        for f, mask in metal.items():
+            # read on a raise only: no permittivity array per frequency
+            m = int(np.flatnonzero(mask)[0])
             where = (
-                f"region {self._region_name(m)!r}, Re eps = {eps[f][m]:.3g} at "
-                f"{hertz(f)}"
+                f"region {self._region_name(m)!r}, Re eps = "
+                f"{self.eps_at(f).real[m]:.3g} at {hertz(f)}"
             )
             if self.bend is not None:
                 raise NotImplementedError(

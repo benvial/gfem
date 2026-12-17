@@ -667,19 +667,19 @@ METAL_REMEDY = "use a LumpedPort"
 def check_sign_crossing(
     port: WavePort, laws, law_eps, frequencies: list[float], axes=()
 ) -> None:
-    """Raise where a law region changes the sign of Re eps inside the grid.
+    r"""Raise where a law region changes the sign of :math:`\mathrm{Re}\,\varepsilon`.
 
     Args:
         port: The wave port, for messages.
         laws: The section's ``(region, law)`` pairs.
-        law_eps: ``frequency -> [Re eps of each law]``.
+        law_eps: ``frequency -> [:math:`\mathrm{Re}\,\varepsilon` of each law]``.
         frequencies: Hz.
         axes: The principal axis of each law (``None`` for an isotropic
             one); an anisotropic law is checked per axis elsewhere.
 
     Raises:
-        ValueError: A law's Re eps has opposite signs at two adjacent grid
-            frequencies.
+        ValueError: A law's :math:`\mathrm{Re}\,\varepsilon` has opposite signs at two
+            adjacent grid frequencies.
     """
     order = sorted(set(frequencies))
     if len(order) < 2:
@@ -720,9 +720,10 @@ def unbound_plasmon_message(
     f: float,
     remedy: str,
 ) -> str:
-    """The refusal of a metal beside a dielectric that binds no surface plasmon.
+    r"""The refusal of a metal beside a dielectric that binds no surface plasmon.
 
-    ``metal`` and ``dielectric`` are each a region and its Re eps at ``f``.
+    ``metal`` and ``dielectric`` are each a region and its
+    :math:`\mathrm{Re}\,\varepsilon` at ``f``.
     """
     (rm, em), (rd, ed) = metal, dielectric
     return (
