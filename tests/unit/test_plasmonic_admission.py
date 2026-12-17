@@ -230,19 +230,27 @@ def slab(tmp_path_factory):
 
 _LINE = (
     r"WavePort 'p1': region 'core' has Re eps = -[\d.]+ at [\d.]+ THz in the line "
-    r"port's cross-section; a line port with a metal in its cross-section is not "
-    r"supported in this version of gfem\. Move the port line so that its "
-    r"cross-section is dielectric, or solve the guide as a 3D model with a WavePort\."
+    r"port's cross-section; an Ez line port with a metal in its cross-section is "
+    r"not supported: E along z lies parallel to the metal's surface, which binds "
+    r"no surface plasmon there\. Solve the Hz polarization \(polarization=\"Hz\"\), "
+    r"whose mode is the plasmon, or move the port line so that its cross-section "
+    r"is dielectric\."
+)
+_LINE_GRID = (
+    r"WavePort 'p1': region 'core', a layer grid with a permittivity-law end, has "
+    r"Re eps = -[\d.]+ at [\d.]+ THz in the line port's cross-section; a metal in a "
+    r"design is not supported in a port mode\. Keep the design's metal away from "
+    r"the port line"
 )
 
 
-def test_a_line_port_with_a_metal_names_the_3d_remedy(slab, exact_solves):
+def test_an_ez_line_port_with_a_metal_names_hz(slab, exact_solves):
     # the law path
     model = dc.slab_model(gfem.Material(eps_r=dc.SLAB_METAL), slab)
     with pytest.raises(ValueError, match=_LINE):
         dc.slab_modes(model, dc.SLAB_FREQUENCY)
-    # the law-end layer-grid path
+    # the law-end layer-grid path (an Hz line refuses such a grid outright)
     field = dc.grid_field(slab, dc.SLAB_A, dc.SLAB_METAL, 0.5, "linear")
-    with pytest.raises(ValueError, match=_LINE):
+    with pytest.raises(ValueError, match=_LINE_GRID):
         dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY)
     assert exact_solves[0] == 0
