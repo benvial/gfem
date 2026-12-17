@@ -60,7 +60,7 @@ from gfem._field_kernels import (
 from gfem._power_flow import _model_role, concrete_field, side_names
 from gfem._pytree import register_fields
 from gfem._sources import CURRENTS, DIPOLES, INCIDENT, POLARIZATION, PlaneWave
-from gfem._transfer_matrix import GRAZING, StackWave, number
+from gfem._transfer_matrix import GRAZING, StackWave, layer_constants, number
 from gfem.errors import NonDifferentiableError
 from gfem.mesh import Mesh
 
@@ -305,8 +305,9 @@ def far_field(
     With declared symmetry planes (`gfem.SymmetryPlane`) the field of the
     meshed part continues on the far side of each plane. The test field is
     summed over the :math:`2^n` reflections of the :math:`n` planes (and of
-    a ground plane, which joins them), each image reflected as a vector and
-    weighted by :math:`\sigma_g`, the product of its planes' signs
+    a ground plane, which joins them on a homogeneous background), each image
+    reflected as a vector and weighted by :math:`\sigma_g`, the product of
+    its planes' signs
     (:math:`-1` for a PEC plane, :math:`+1` for a PMC one). The amplitude
     is then the full device's in every direction (the planes do not limit
     the half-space), and :math:`P_\mathrm{rad}` is :math:`2^n` times the
@@ -318,7 +319,14 @@ def far_field(
     ``Background(ground=...)``) the test field :math:`w` is the stack's own
     total field for the plane wave arriving from :math:`\hat r`, incident,
     reflected and transmitted waves in every layer, and each layer element
-    weighs its :math:`1/\mu_r`; no image is added, the field meets the wall.
+    weighs its :math:`1/\mu_r`; no image of the ground plane is added, the
+    field meets the wall. The declared planes enter as images of the
+    directions: the test field is the stack's own for the reflected direction
+    and polarization, weighted by :math:`\sigma_g` and the phase of the
+    plane's offset and summed over the :math:`2^n` reflections. This holds
+    for :math:`x` and :math:`y` planes at any position and heights of the
+    stack, and for a :math:`z` plane at fixed heights over a stack that is
+    its own mirror image.
     :math:`F` is defined with the :math:`k` of the half-space :math:`\hat r`
     points into, and is exactly zero on the stack's horizon
     (:math:`|\hat r_z| \le 10^{-12}`), where what remains is guided and
@@ -391,13 +399,15 @@ def far_field(
             at its height (the message names the region, the layer and its
             :math:`z` range), or a horizontal PEC face under the stack that
             ``Background(ground=...)`` does not declare.
-        NotImplementedError: Symmetry planes over a layered background
-            (mesh the whole device); a ground plane that is not perpendicular
+        NotImplementedError: A ground plane that is not perpendicular
             to a declared plane; a lossy background or a lossy half-space of a
             layered one; over a layered background, a flat PMC wall or a flat PEC
             wall that is not the stack's ground plane; ``name`` is a
             `gfem.PolarizationSource`.
-        NonDifferentiableError: ``theta`` or ``phi`` is traced; and, while
+        NonDifferentiableError: A :math:`z` symmetry plane over a layered
+            background whose heights are traced (the mirror symmetry the
+            images need cannot be checked under trace: close over the
+            heights, or drop the plane); ``theta`` or ``phi`` is traced; and, while
             `jax.grad` traces it, the field's ``omega`` or a design in
             `power_flow`'s layer; and the node coordinates of an incident
             column on a result of a distributed solve. Every output is
@@ -557,6 +567,15 @@ def _exterior(
                 "placed at the mesh's own face): it is traced here. Close "
                 "over its value, or give a layered background (two layers or "
                 "more), whose ground plane gfem differentiates."
+            )
+        if any(plane.axis == "z" for plane in model.symmetry_planes):
+            raise NonDifferentiableError(
+                "far_field reads a z symmetry plane over a layered "
+                "background through the stack's mirror symmetry, which holds "
+                "only while each interface moves with its mirror image, and "
+                "that cannot be checked while the stack's heights are traced. "
+                "Close over the heights (fix the stack), or drop the z "
+                "symmetry plane."
             )
         # the kernel holds the layer across calls: it keeps the stack's shape,
         # not the tracers (the host kernel resolves the planes' values itself)
@@ -865,25 +884,33 @@ class _FarFieldKernel(RoleKernel):
         n_dir = len(theta)
         keep = np.flatnonzero(np.abs(self.basis[0][:, 2]) > GRAZING)
         bary, weights = ff.rule(self.order)
+        # the planes enter as images of the directions: one orbit of the kept
+        # directions, one build of the partial waves, summed with the weights
+        eps, mu_s = layer_constants(stack, omega / (2 * math.pi))
+        index = np.sqrt(np.real(eps * mu_s)[[0, -1]])
+        rhat = self.basis[0][keep]
+        k_s = omega / const.c * np.where(rhat[:, 2] >= 0, index[1], index[0])
+        theta_all, phi_all, image_weights = ff.orbit(
+            rhat, layer.planes, k_s, phi=phi[keep]
+        )
+        count, m = image_weights.shape[:2]
         waves = (
-            StackWave.partial_waves(
-                stack, omega / (2 * math.pi), theta[keep], phi[keep]
-            )
-            if len(keep)
+            StackWave.partial_waves(stack, omega / (2 * math.pi), theta_all, phi_all)
+            if m
             else None
         )
-        mu = np.array([number(m.mu_r) for m in stack.layers])
+        mu = np.array([number(mat.mu_r) for mat in stack.layers])
 
-        count = len(stack.interfaces)
+        planes_count = len(stack.interfaces)
 
         def waves_at(planes: Any) -> Any:
             moved = Background(
                 stack.layers,
-                interfaces=planes[:count],
-                ground=None if stack.ground is None else planes[count],
+                interfaces=planes[:planes_count],
+                ground=None if stack.ground is None else planes[planes_count],
             )
             return StackWave.partial_waves(
-                moved, omega / (2 * math.pi), theta[keep], phi[keep], xp=jnp
+                moved, omega / (2 * math.pi), theta_all, phi_all, xp=jnp
             )
 
         def function(corners: Any, e: Any, curl: Any, planes: Any = None) -> Any:
@@ -902,6 +929,7 @@ class _FarFieldKernel(RoleKernel):
                 layer_of=layer.layer_of,
                 mu=mu,
             )
+            v = jnp.sum(v.reshape(count, m, 2) * image_weights, axis=0)
             return out.at[keep].set(v / (4 * math.pi))
 
         return function

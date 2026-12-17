@@ -17,7 +17,6 @@ and far below the factor-2 error a missing image or a halved power makes.
 """
 
 import numpy as np
-import pml_cases as pc
 import pytest
 from symmetry_cases import (
     BOX_F,
@@ -168,51 +167,6 @@ def test_the_radiated_power_of_a_cut_box_is_the_emitted_power_of_the_full_one(bo
         )
     assert ratio["full"] == pytest.approx(1.0, abs=0.05)
     assert ratio["cut"] == pytest.approx(ratio["full"], rel=RTOL)
-
-
-def test_declared_planes_over_a_layered_background_are_refused(tmp_path):
-    import free_space_cases as fc
-
-    air = gfem.Material()
-
-    def layer(c):
-        return "lower" if c[2] < 0.5 else "air"
-
-    def volume(c):
-        inside = ((c > 0) & (c < 1)).all()
-        return layer(c) if inside else f"pml_{layer(c)}"
-
-    mesh = gfem.Mesh.from_gmsh(
-        pc.box(
-            tmp_path / "s.msh",
-            ("+x", "-y", "+y", "-z", "+z"),
-            thickness=fc.STACK_PML,
-            cells=fc.STACK_CELLS,
-            volume=volume,
-        )
-    )
-    model = gfem.Model(
-        mesh,
-        materials={
-            "lower": fc.GLASS,
-            "air": air,
-            "pml_lower": fc.GLASS,
-            "pml_air": air,
-        },
-        pml=gfem.PML(["pml_lower", "pml_air"]),
-        background=gfem.Background([fc.GLASS, air], interfaces=[fc.STACK_INTERFACE]),
-        symmetry_planes=(gfem.SymmetryPlane("x", "PMC"),),
-    )
-    dipole = gfem.ElectricDipole(
-        "d", position=(0.0, 0.5e-6, 0.75e-6), moment=(0.0, 0.0, 1e-15)
-    )
-    result = gfem.solve(
-        model,
-        gfem.Driven([BOX_F], sources=dipole, keep_fields=True),
-        options=OPTIONS,
-    )
-    with pytest.raises(NotImplementedError, match="layered background"):
-        _fields(result, model, "d", THETA, PHI)
 
 
 # --- V10: the Purcell factor ----------------------------------------------------
