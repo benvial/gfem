@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Eigenmode wave ports across a perfectly matched layer.** An `Eigenmode` solve now accepts a `gfem.WavePort` whose face crosses the `gfem.PML`; the layer's own section modes are skipped, and a root agrees with the poles of the driven $S_{11}$ ({doc}`../modes-and-ports`).
+- **Eigenmode wave ports across a perfectly matched layer.** An `Eigenmode` solve now accepts a `gfem.WavePort` whose face crosses the `gfem.PML`; the layer's own section modes are skipped, ({doc}`../modes-and-ports`).
 - **Eigenmode gradients through wave port faces.** The materials and permittivity or permeability laws of regions on a wave port face now differentiate in an `Eigenmode`'s frequencies and Q, and the materials in its mode-field ratios but `q_port` ({doc}`../recipes/eigenmode-gradient`).
 
 ## 0.5.0 (2026-12-17)
