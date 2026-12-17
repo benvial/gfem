@@ -42,6 +42,9 @@ __all__ = [
 ]
 
 # Gauss-Legendre rule for path line integrals: points per piece, pieces.
+# A path point this close to the port's line (in port diameters) is on it; the line
+# impedance reads the same tolerance.
+PLANE_TOLERANCE = 1e-5
 _GAUSS = np.polynomial.legendre.leggauss(4)
 _PIECES = 32
 
@@ -111,7 +114,7 @@ def path_rule(
     """
     path = np.asarray(path, float)
     _local, dist = section.to_local(path)
-    if (np.abs(dist) > 1e-5 * section.diameter).any():
+    if (np.abs(dist) > PLANE_TOLERANCE * section.diameter).any():
         raise ValueError(
             f"WavePort {name!r}: {what} leaves the port plane; "
             "give points (m) on the port surface."

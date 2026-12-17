@@ -211,7 +211,7 @@ def interface_participation(
     kind: InterfaceKind = "default",
     tan_delta: Any = None,
 ) -> InterfaceParticipation:
-    """Electric energy participation of a thin dielectric layer on a surface.
+    r"""Electric energy participation of a thin dielectric layer on a surface.
 
     The layer (an oxide on a metal, a residue on a substrate) is too thin to
     mesh: it has thickness ``t`` and relative permittivity ``eps_r`` and
@@ -251,6 +251,35 @@ def interface_participation(
     that energy over the mode's electric energy ``E`` (1 J, see
     `gfem.conventions`), and ``participation * tan_delta`` is the layer's
     contribution to ``1 / Q``.
+
+    On a 2D mesh (an eigenmode of ``Eigenmode(polarization=...)``) a surface
+    is a line region and the layer stands on the line, one metre along
+    :math:`z`; the energy is per metre, over the mode's 1 J/m, so the
+    participation is dimensionless as in 3D. In ``"Ez"`` the field
+    :math:`\mathbf{E} = E_z\hat z` is tangent to every line, so
+    ``"MA"`` and ``"MS"`` are exactly 0 (the physics of an in-plane
+    resonator, not a refusal), ``"default"`` is
+    :math:`\tfrac12\varepsilon_0\,t\,\varepsilon_l\int|E_z|^2\,\mathrm{d}l`
+    and ``"SA"`` the same on the vacuum side. In ``"Hz"`` the in-plane field of
+    each side of the line is
+
+    .. math::
+
+        \mathbf{E} = \frac{\nabla H_z \times \hat z}{i\omega\varepsilon_0
+        \varepsilon_c},
+        \qquad
+        \varepsilon_c = \varepsilon_r (1 - i\tan\delta) -
+        \frac{i\sigma}{\omega\varepsilon_0},
+
+    with :math:`\varepsilon_c` of the triangle on that side and
+    :math:`\omega = \operatorname{Re}\omega_m` of the mode (the one of its
+    normalization); :math:`E_n` and :math:`D_n` are continuous across the line.
+    The four kinds then read :math:`\mathbf{E}` as in 3D. The mode fields,
+    ``thickness``, ``eps_r``, ``tan_delta`` and the sides' `gfem.MaterialField`
+    permittivity differentiate, through the solve as far as the 2D eigenmode
+    solve does (in Hz the permittivity ``eps_r`` of a real-valued medium
+    without conductivity); the node coordinates do not (a 2D eigenmode has no
+    node gradient yet).
 
     On a zero-thickness film the field at the film edge is singular, and the
     participation of a layer that reaches the edge grows without bound as
@@ -299,9 +328,6 @@ def interface_participation(
     """
     from gfem.results import EigenmodeResult
 
-    fields = tuple(getattr(modes, "e_fields", ()))
-    mesh = getattr(fields[0], "mesh", None) if fields else None
-    refuse_entry(mesh, "interface_participation")
     if not isinstance(modes, EigenmodeResult):
         raise TypeError(
             "interface_participation needs a gfem.EigenmodeResult, got "
@@ -321,14 +347,15 @@ def interface_participation(
     _positive(eps_r, "eps_r", strict=True)
     if tan_delta is not None:
         _positive(tan_delta, "tan_delta", strict=False)
-    if not modes.e_fields:
+    fields = modes.e_fields or modes.h_fields
+    if not fields:
         raise ValueError("This eigenmode result holds no mode fields.")
     if not modes.materials:
         raise ValueError(
             "This eigenmode result does not carry the materials it was solved "
             "with (it was saved by an older gfem): solve the model again."
         )
-    field = modes.e_fields[0]
+    field = fields[0]
     surfaces = (surface,) if isinstance(surface, str) else tuple(surface)
     # read from the result, never from a cache: the pairs of this model only
     for pair in modes.periodic_surfaces:
@@ -355,19 +382,26 @@ def interface_participation(
     _refuse_surfaces_in_planes(field, surfaces)
     layer = () if modes.pml is None else modes.pml.regions
     geometry = _surface_geometry(field, surfaces, layer)
-    curved.refuse_surface(
-        field.mesh,
-        "interface_participation",
-        geometry.triangles,
-        "gfem.interface_participation",
-    )
+    if field.mesh.dim == 3:
+        # a 2D topology never carries midnodes: its segments are straight
+        curved.refuse_surface(
+            field.mesh,
+            "interface_participation",
+            geometry.triangles,
+            "gfem.interface_participation",
+        )
     _refuse_law_sides(modes.materials, field.mesh, geometry, surfaces)
-    coefficients = jnp.stack([f.coefficients for f in modes.e_fields])
+    coefficients = jnp.stack([f.coefficients for f in fields])
+    # the fields say which: a 2D result keeps an Hz mode in h_fields
+    polarization = None if field.mesh.dim == 3 else ("Hz" if modes.h_fields else "Ez")
+    hz = polarization == "Hz"
     energy = _layer_energy(
         geometry,
         kind,
         _mpi.static_comm(comm),
+        polarization,
         coefficients=coefficients,
+        omega=jnp.real(modes.omega) if hz else None,
         nodes=field.mesh.nodes,
         materials=modes.materials,
         thickness=jnp.asarray(thickness, float),
@@ -407,6 +441,10 @@ def _refuse_surfaces_in_planes(field: Any, surfaces: tuple[str, ...]) -> None:
 class _SurfaceGeometry:
     """The topology of a measurement surface: sides, quadrature points.
 
+    On a 3D mesh the surface elements are triangles and a side is a
+    tetrahedron; on a 2D mesh they are segments and a side is a triangle (the
+    attribute ``triangles`` holds the surface elements either way).
+
     Hashed by identity: one object per (mesh topology, surfaces, field
     layout), so `_layer_energy` compiles once per surface.
     """
@@ -419,6 +457,8 @@ class _SurfaceGeometry:
         layer: tuple[str, ...] = (),
     ) -> None:
         triangles = []
+        topology = mesh._topology  # noqa: SLF001
+        self.dim = mesh.dim
         for name in surfaces:
             region = mesh.region(name)
             if region.dim != mesh.dim - 1:
@@ -429,14 +469,14 @@ class _SurfaceGeometry:
             triangles.append(mesh.elements(name))
         engine = _probe.engine()
         tri = np.concatenate(triangles)
-        sides = mesh.triangle_neighbours[tri]
+        sides = topology.surface_neighbours[tri]
         inside = engine.in_support(mesh, layout)
         if layer:
             # a face counts when no side of it lies in the perfectly matched
             # layer: there the field is the stretched one, which holds no
             # energy of the device
             in_layer = np.isin(
-                mesh.tetrahedron_tags, [mesh.region(r).tag for r in layer]
+                topology.volume_tags, [mesh.region(r).tag for r in layer]
             )
             held = (sides >= 0) & inside[np.maximum(sides, 0)]
             physical = ~(held & in_layer[np.maximum(sides, 0)]).any(axis=1)
@@ -449,18 +489,21 @@ class _SurfaceGeometry:
                     "physical. Measure a surface in the physical regions."
                 )
             tri, sides = tri[physical], sides[physical]
-        self.topology = mesh._topology  # noqa: SLF001
+        self.topology = topology
         self.layout = layout
         self.triangles = tri
         self.sides = sides
         self.exists = (sides >= 0) & inside[np.maximum(sides, 0)]
-        bary, self.weights = engine.triangle_rule(2 * layout.order)
+        if self.dim == 2:
+            rule, points = engine.segment_rule, engine.edge_points
+        else:
+            rule, points = engine.triangle_rule, engine.face_points
+        bary, self.weights = rule(2 * layout.order)
         self.n_q = len(bary)
         # the evaluation points: the quadrature points seen from each side
         self.pairs = [np.flatnonzero(self.exists[:, s]) for s in (0, 1)]
         parts = [
-            engine.face_points(mesh, tri[k], sides[k, s], bary)
-            for s, k in enumerate(self.pairs)
+            points(mesh, tri[k], sides[k, s], bary) for s, k in enumerate(self.pairs)
         ]
         self.located = engine.Located(
             np.concatenate([p.tetrahedra for p in parts]),
@@ -488,41 +531,62 @@ def _surface_geometry(
     return made
 
 
-@functools.partial(jax.jit, static_argnames=("geometry", "kind", "comm"))
+@functools.partial(
+    jax.jit, static_argnames=("geometry", "kind", "comm", "polarization")
+)
 def _layer_energy(
     geometry: _SurfaceGeometry,
     kind: InterfaceKind,
     comm: _mpi.StaticComm | None,
+    polarization: str | None = None,
     *,
     coefficients: jax.Array,
     nodes: jax.Array,
     materials: dict[str, Any],
     thickness: jax.Array,
     eps_l: jax.Array,
+    omega: jax.Array | None = None,
 ) -> jax.Array:
-    """The layer's electric energy per mode, J (see `interface_participation`).
+    r"""The layer's electric energy per mode, J (J/m on a 2D mesh).
 
     Under ranks (``comm``) the coefficients are each rank's pieces, and the values
     at the points every rank's (`gfem._probe.evaluate`).
+
+    On a 2D mesh (``polarization`` ``"Ez"`` or ``"Hz"``) the surface is a set of
+    segments. The field of an Ez mode is :math:`(0, 0, E_z)`, tangent to every
+    segment; that of an Hz mode is :math:`\nabla H_z \times \hat z /
+    (i\omega\varepsilon_0\varepsilon_c)` on each side, with ``omega`` the
+    real part of the mode's frequency (shape ``(m,)``).
     """
     g = geometry
     mesh = Mesh(nodes, g.topology)
     m, n_t, n_q = coefficients.shape[0], len(g.triangles), g.n_q
+    plane = g.dim == 2
     values = _probe.evaluate(
-        coefficients, mesh, g.layout, g.located, None if comm is None else comm.comm
+        coefficients,
+        mesh,
+        g.layout,
+        g.located,
+        None if comm is None else comm.comm,
+        gradient=polarization == "Hz",
     )
-    e = jnp.zeros((m, n_t, 2, n_q, 3), dtype=values.dtype)
+    width = values.shape[-1]
+    e = jnp.zeros((m, n_t, 2, n_q, width), dtype=values.dtype)
     start = 0
     for s, k in enumerate(g.pairs):
         block = values[:, start : start + len(k) * n_q]
-        e = e.at[:, k, s].set(block.reshape(m, len(k), n_q, 3))
+        e = e.at[:, k, s].set(block.reshape(m, len(k), n_q, width))
         start += len(k) * n_q
 
-    v = nodes[mesh.triangles[g.triangles]]
-    cross = jnp.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-    twice_area = jnp.linalg.norm(cross, axis=1)
-    normal = cross / twice_area[:, None]
-    weights = 0.5 * twice_area[:, None] * g.weights[None, :]  # (n_t, q), m^2
+    if plane:
+        normal, weights = _segment_frame(nodes, mesh, g)
+        e = _plane_field(e, polarization, materials, mesh, g, omega=omega)
+    else:
+        v = nodes[mesh.triangles[g.triangles]]
+        cross = jnp.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+        twice_area = jnp.linalg.norm(cross, axis=1)
+        normal = cross / twice_area[:, None]
+        weights = 0.5 * twice_area[:, None] * g.weights[None, :]  # (n_t, q), m^2
 
     eps_side, vacuum = _media(materials, mesh, g.sides, g.exists)
     ex = jnp.asarray(g.exists)
@@ -542,6 +606,48 @@ def _layer_energy(
         et = selected - en[..., None] * normal[None, :, None, :]
         density = eps_l * _norm2(et) + _sq(en) / eps_l
     return 0.5 * const.epsilon_0 * thickness * jnp.einsum("mtq,tq->m", density, weights)
+
+
+def _segment_frame(
+    nodes: jax.Array, mesh: Mesh, g: _SurfaceGeometry
+) -> tuple[jax.Array, jax.Array]:
+    r"""Unit normals ``(t, 3)`` and weights ``(t, q)`` in m.
+
+    The normal is :math:`\hat t\times\hat z`, in the plane.
+    """
+    v = nodes[mesh.surface_elements[g.triangles]]
+    tangent = v[:, 1] - v[:, 0]
+    length = jnp.linalg.norm(tangent, axis=1)
+    zero = jnp.zeros_like(length)
+    normal = jnp.stack([tangent[:, 1], -tangent[:, 0], zero], axis=1)
+    return normal / length[:, None], length[:, None] * g.weights[None, :]
+
+
+def _plane_field(
+    e: jax.Array,
+    polarization: str | None,
+    materials: dict[str, Any],
+    mesh: Mesh,
+    g: _SurfaceGeometry,
+    *,
+    omega: jax.Array | None,
+) -> jax.Array:
+    r"""The electric field ``(m, t, 2, q, 3)`` on each side of a 2D surface.
+
+    ``e`` holds :math:`E_z` (Ez, one component) or :math:`\nabla H_z` (Hz, two)
+    at the points; an Hz mode's field is :math:`\nabla H_z \times \hat z /
+    (i\omega\varepsilon_0\varepsilon_c)` of each side's triangle, at the real
+    ``omega`` of each mode.
+    """
+    zeros = jnp.zeros_like(e[..., :1])
+    if polarization == "Ez":
+        return jnp.concatenate([zeros, zeros, e], axis=-1)
+    if omega is None:
+        raise ValueError("An Hz mode needs its frequencies.")
+    eps_c = _eps_c(materials, mesh, g.sides, g.exists, omega)
+    scale = 1j * omega[:, None, None] * const.epsilon_0 * eps_c
+    out = jnp.concatenate([e[..., 1:], -e[..., :1], zeros], axis=-1)
+    return out / scale[:, :, :, None, None]
 
 
 def _refuse_law_sides(
@@ -636,7 +742,7 @@ def _media(
     speed2 = jnp.ones(sides.shape)
     for region, material in materials.items():
         members = mesh.elements(region)
-        position = np.full(len(mesh.tetrahedra), -1)
+        position = np.full(len(mesh.volume_elements), -1)
         position[members] = np.arange(len(members))
         inside = jnp.asarray((position[tets] >= 0) & exists)
         if isinstance(material, Material) and (
@@ -676,6 +782,51 @@ def _media(
         speed2 = jnp.where(inside, 1.0 / high, speed2)
     vacuum = speed2 >= _VACUUM**2
     return eps, vacuum
+
+
+def _zero(value: Any) -> Any:
+    return 0.0 if value is None else value
+
+
+def _eps_c(
+    materials: dict[str, Any],
+    mesh: Mesh,
+    sides: np.ndarray,
+    exists: np.ndarray,
+    omega: jax.Array,
+) -> jax.Array:
+    r"""The complex permittivity of each side, ``(m, t, 2)``.
+
+    :math:`\varepsilon_c = \varepsilon_r (1 - i\tan\delta) -
+    i\sigma/(\omega\varepsilon_0)` of the triangle on each side of a
+    segment, at each mode's ``omega``, the permittivity of the 2D Hz energy.
+    A side outside the solve reads 1 (its field is zero and masked). Only
+    isotropic media reach it (a 2D model refuses anisotropy).
+    """
+    tets = np.maximum(sides, 0)
+    eps = jnp.ones(sides.shape, dtype=complex)
+    tan = jnp.zeros(sides.shape)
+    sigma = jnp.zeros(sides.shape)
+    for region, material in materials.items():
+        members = mesh.elements(region)
+        position = np.full(len(mesh.volume_elements), -1)
+        position[members] = np.arange(len(members))
+        inside = jnp.asarray((position[tets] >= 0) & exists)
+        if isinstance(material, Material) and _is_law(material.eps_r):
+            # on no measured side (`_refuse_law_sides`): never read
+            continue
+        index = np.maximum(position[tets], 0)
+
+        def per_side(value: Any, index: np.ndarray = index) -> jax.Array:
+            value = jnp.asarray(value)
+            return value[index] if value.ndim else jnp.full(sides.shape, value)
+
+        e_r = 1.0 if material.eps_r is None else material.eps_r
+        eps = jnp.where(inside, per_side(e_r), eps)
+        tan = jnp.where(inside, per_side(_zero(material.tan_delta)), tan)
+        sigma = jnp.where(inside, per_side(_zero(material.conductivity)), sigma)
+    loss = sigma[None] / (omega[:, None, None] * const.epsilon_0)
+    return eps[None] * (1 - 1j * tan[None]) - 1j * loss
 
 
 # --- junction coupling -------------------------------------------------------------
@@ -821,6 +972,35 @@ def characteristic_impedance(
     for :math:`Z_{PI}`; for :math:`Z_{VI}` the current is taken in the
     direction that makes :math:`\mathrm{Re}\, Z_{VI} \ge 0`.
 
+    On a 2D mesh, the mode of an Hz line port (``PortMode(...,
+    polarization="Hz")``) takes all three definitions, per metre of depth along
+    :math:`z`. Its field has :math:`H_z = u` and
+    :math:`E_t = \frac{i\gamma}{\omega\varepsilon_0\varepsilon_r} u` along the
+    line, and the mode carries :math:`P' = 1` W/m, so
+
+    .. math::
+
+        V = \frac{i\gamma}{\omega\varepsilon_0}
+        \int_a^b \frac{u}{\varepsilon_r}\,\mathrm dt, \qquad
+        I' = H_z(p), \qquad
+        P' = -\frac{i\gamma}{2\omega\varepsilon_0}
+        \int \frac{|u|^2}{\varepsilon_r}\,\mathrm dt,
+
+    and the impedance :math:`Z' = V/I'` (or :math:`|V|^2/2P'^*`,
+    :math:`2P'/|I'|^2`) is in :math:`\Omega\cdot\mathrm m`: a section of depth
+    :math:`w` along :math:`z` has :math:`Z'/w`. The paths are 2-vectors (m)
+    on the port's line: ``voltage_path`` two or more points, a part of the line
+    allowed (one dielectric layer of a gap, say), and ``current_path`` one
+    point, since the current through the line times :math:`z` is :math:`H_z`
+    there (on a conductor at the end of the line, :math:`H_z` is its surface
+    current per metre). For a parallel-plate TEM mode between two PEC lines a
+    gap :math:`d` apart the three agree, :math:`Z' = \eta_0 d /
+    \sqrt{\varepsilon_r}`. In `jax.grad` the 2D impedance differentiates by the
+    permittivity, loss tangent, conductivity, laws and material fields of the
+    solve (not by node coordinates), and by the :math:`\mu_r` beside the line
+    through the solve. An Ez line mode has no impedance: its voltage runs along
+    :math:`z`, which no 2D path names.
+
     Example:
         The power-current impedance of a coplanar waveguide's mode, around
         its centre conductor (a rectangle in the port plane ``z = 0``)::
@@ -844,7 +1024,11 @@ def characteristic_impedance(
             is given.
         TypeError: ``mode`` is a port mode solved inside `jax.jit`: call this
             outside it.
-        ValueError: A path is malformed, leaves the port plane or passes
+        NotImplementedError: ``mode`` is the mode of an Ez line port, or of an
+            Hz line port cut by symmetry planes or bent.
+        ValueError: A path is malformed, leaves the port plane (on a line
+            port: has 3-vectors, or points off the line or outside its segment,
+            or a ``current_path`` that is not one point) or passes
             through a perfectly matched layer, or ``mode`` carries no
             field (a driven result computed inside `jax.jit`, `jax.grad` or
             `jax.vmap`).
@@ -865,14 +1049,19 @@ def characteristic_impedance(
             f"{type(mode).__name__}."
         )
     field = mode.e_field if mode.e_field is not None else mode.h_field
-    if field is not None and len(field.normal) == 2:
-        # a 2-component normal (or an Hz field): the mode of a line port
+    line = field is not None and len(field.normal) == 2
+    if line and mode.e_field is not None:
+        # the mode of an Ez line port: its voltage runs along z
         raise entry_refusal("characteristic_impedance")
     if voltage_path is None and current_path is None:
         raise TypeError(
             "characteristic_impedance needs a voltage_path, a current_path or "
             "both (Z_PV, Z_PI or Z_VI)."
         )
+    if line:
+        from gfem._line_impedance import line_impedance
+
+        return line_impedance(mode, field, voltage_path, current_path)
     paths = {
         what: _impedance_path(value, what)
         for what, value in (

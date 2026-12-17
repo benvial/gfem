@@ -8,6 +8,7 @@
 - **Element outlines on field plots.** `gfem.plot.field(..., edges=True)` draws the edges of the triangles of a 2D mesh, or of the cut polygons of a plane cut, as thin lines over the map ({doc}`../recipes/plot-results`).
 - **Gradients through recovered fields.** `Field.recovered` and `SplitField.recovered` work under `jax.grad`, `jax.jit` and `jax.vmap`, with gradients in the coefficients; `error_indicator` is NaN under tracing.
 - **Arrows on meshes and cuts.** `gfem.plot.arrows` draws the in-plane vectors of a vector field of a 2D mesh or of a plane cut, one arrow per element, with a phase loop ({doc}`../recipes/plot-results`).
+- **Participations and impedance in 2D.** `gfem.interface_participation` reads 2D eigenmode results (Ez, where MA and MS are 0, and Hz), and `gfem.characteristic_impedance` takes the mode of an Hz line port, in Ω·m ({doc}`../recipes/2d-models`).
 
 ## 0.5.0 (2026-12-17)
 
