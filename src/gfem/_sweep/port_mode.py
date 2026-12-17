@@ -98,9 +98,15 @@ from gfem._linalg.superlu import (
     ShiftInvert,
     backward_error,
 )
-from gfem._line_section import LineSection, line_elements, line_section
+from gfem._line_section import (
+    LINE_REMEDY,
+    LineSection,
+    line_elements,
+    line_section,
+)
 from gfem._materials import PermeabilityLaw
 from gfem._port_section import (
+    METAL_REMEDY,
     PLANE_RTOL,
     PortSection,
     anisotropic_absorbing,
@@ -1131,15 +1137,18 @@ def port_mode_sweep(
         ValueError: A frequency lies on a lossless pole of a law in the
             cross-section, or a metal there breaks the static admission
             (sign crossing, no dielectric, no bound plasmon, an absorbing
-            edge or layer on it), checked before any exact solve.
+            edge, end or layer on it, an Ez line), checked before any exact
+            solve.
 
     Warns:
         PortModeTrackingWarning: A tracked mode stops being its ``mode``-th
             in rank order inside the band (a crossing).
     """
     f_given = np.asarray(frequency, float)
-    section = space.section
-    section.check_frequencies(f_given)
+    if isinstance(space, LineModeSpace):
+        space.section.check_frequencies(f_given, space.polarization)
+    else:
+        space.section.check_frequencies(f_given)
     rules = [
         None
         if p.voltage_path is None
@@ -1700,8 +1709,18 @@ class _Greedy:
             f"{np.sqrt(n2_first + 0j).real:.4g}) is the slowest mode below "
             f"n_eff = {self.k_max[j] / k0:.3g}: the eigenpairs nearest that "
             "index do not reach it. Refine the port's cross-section around the "
-            "metal, or use a LumpedPort."
+            f"metal, or {self._metal_remedy}."
         )
+
+    @property
+    def _metal_remedy(self) -> str:
+        """The last remedy of a refusal on a section with a metal.
+
+        A 2D model has no lumped port: a line's names the 3D model.
+        """
+        if isinstance(self.space.section, LineSection):
+            return LINE_REMEDY
+        return METAL_REMEDY
 
     def _label(self) -> str:
         """The sweep's wave ports, or the section's own port without them."""
@@ -1742,7 +1761,7 @@ class _Greedy:
             f"shift (n_eff = {math.sqrt(-self.shift[j] / k0**2):.4g}) after "
             f"{_CLIMBS} raises of the shift from {self._estimate_text(j)}: a "
             "corner, edge or gap mode the mesh may not resolve. Refine the port's "
-            "cross-section around the metal, or use a LumpedPort."
+            f"cross-section around the metal, or {self._metal_remedy}."
         )
 
     def _ranked(
@@ -2516,6 +2535,7 @@ class _Greedy:
                     float(self.f[i]),
                     complex(rows.phase[i]),
                     metal=self.plasmon[i] is not None,
+                    remedy=self._metal_remedy,
                 )
         return basis, coords, gamma / space.section.scale, voltage, phase
 
@@ -3149,7 +3169,13 @@ def _wavenumbers(
 
 
 def _check_forward_power(
-    who: str, mode: int, frequency: float, power: complex, *, metal: bool
+    who: str,
+    mode: int,
+    frequency: float,
+    power: complex,
+    *,
+    metal: bool,
+    remedy: str = METAL_REMEDY,
 ) -> None:
     r"""A mode on a section with a metal carries its power along its phase.
 
@@ -3164,6 +3190,7 @@ def _check_forward_power(
         power: The mode's complex power, or its phase :math:`P/|P|`.
         metal: Whether the section holds a metal at ``frequency``; a
             dielectric section is not read.
+        remedy: The message's last remedy.
 
     Raises:
         PortModeError: ``metal`` and :math:`\mathrm{Re}\,P \le 0`.
@@ -3174,7 +3201,7 @@ def _check_forward_power(
             "its phase direction (Re P < 0), as a plasmon above its resonance "
             "does; such a port mode is not supported in this version of gfem. "
             "Leave out the frequencies near the surface plasmon resonance, or "
-            "use a LumpedPort."
+            f"{remedy}."
         )
 
 
@@ -3183,10 +3210,10 @@ def _metal_estimate(
 ) -> PlasmonEstimate | None:
     """The plasmon estimate of a section with a metal at ``frequency``, else ``None``.
 
-    Only a permittivity law can be a metal, and only a 3D port section is
-    admitted with one.
+    Only a permittivity law can be a metal, admitted in a 3D port section and
+    an Hz line section (an Ez line section with one raises before any solve).
     """
-    if not isinstance(section, PortSection) or not section.laws:
+    if not section.laws:
         return None
     return plasmon_estimate(section, frequency)
 

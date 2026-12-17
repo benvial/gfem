@@ -29,6 +29,14 @@ $k_{d,m} = \sqrt{n^2 - \varepsilon_{d,m}}$ (principal root, units of $k_0$):
 
 Both slab modes are bound and slower than the surface plasmon; a root that is
 not, or that Newton does not reach, is left out.
+
+A line port's section (Hz) is the one-dimensional case: segments play the
+triangles and the nodes between a metal and a non-metal segment the
+interface edges, with $\hat n = \pm\hat t$ into the dielectric. Every ray
+runs along the line, so the next interface along it faces it and the
+distances are exact: the gap and the film are lengths of dielectric and
+metal between two interfaces, and a PEC end at $s$ past the last interface
+is a gap $d = 2s$.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ import math
 import numpy as np
 import scipy.constants
 
+from gfem._line_section import LineSection
 from gfem._port_section import PortSection
 
 __all__ = ["PlasmonEstimate", "plasmon_estimate"]
@@ -83,12 +92,46 @@ class PlasmonEstimate:
     film: float | None
 
 
-def plasmon_estimate(section: PortSection, frequency: float) -> PlasmonEstimate | None:
+def plasmon_estimate(
+    section: PortSection | LineSection, frequency: float
+) -> PlasmonEstimate | None:
     r"""The plasmon estimate of ``section`` at ``frequency`` (Hz).
 
-    ``None`` when no triangle is a metal at ``frequency``. Lengths are in the
-    section's local unit (``section.scale`` metres); the slab relations use
-    $k_0 = 2\pi f\,\mathrm{scale}/c$.
+    ``None`` when no triangle (or segment) is a metal at ``frequency``.
+    Lengths are in the section's local unit (``section.scale`` metres); the
+    slab relations use $k_0 = 2\pi f\,\mathrm{scale}/c$.
+    """
+    if isinstance(section, LineSection):
+        found = _line_geometry(section, frequency)
+    else:
+        found = _plane_geometry(section, frequency)
+    if found is None:
+        return None
+    if isinstance(found, PlasmonEstimate):
+        return found
+    gap, film, ed, metals = found
+    k0 = 2 * math.pi * frequency * section.scale / scipy.constants.c
+    candidates = [
+        n2
+        for em in np.unique(metals)
+        for n2 in _candidates(complex(ed), complex(em), k0, gap, film)
+    ]
+    n2 = max(candidates, key=lambda q: q.real) if candidates else None
+    return PlasmonEstimate(n2, gap, film)
+
+
+#: What a section's geometry gives the estimate: the narrowest gap and the
+#: thinnest film (or ``None``), the largest dielectric permittivity beside a
+#: metal and the metals' permittivities at an interface.
+_Geometry = tuple[float | None, float | None, float, np.ndarray]
+
+
+def _plane_geometry(
+    section: PortSection, frequency: float
+) -> _Geometry | PlasmonEstimate | None:
+    """A 3D port section's rays.
+
+    ``None`` without a metal, an empty estimate without an interface.
     """
     eps_tt, eps_nn = section.eps_at(frequency)
     eps_nn = np.asarray(eps_nn, complex)
@@ -109,19 +152,51 @@ def plasmon_estimate(section: PortSection, frequency: float) -> PlasmonEstimate 
     # the nearer target ends the ray: a wall at s mirrors a gap 2 s
     gaps = np.where(to_metal <= to_wall, to_metal, 2 * to_wall)
     films = _ray(mid, normal, -1.0, interfaces)
-    gap = float(gaps.min()) if np.isfinite(gaps).any() else None
-    film = float(films.min()) if np.isfinite(films).any() else None
     ed = _largest_permittivity(
         np.asarray(eps_tt)[dielectric_side], eps_nn[dielectric_side]
     )
-    k0 = 2 * math.pi * frequency * section.scale / scipy.constants.c
-    candidates = [
-        n2
-        for em in np.unique(eps_nn[metal_side])
-        for n2 in _candidates(complex(ed), complex(em), k0, gap, film)
-    ]
-    n2 = max(candidates, key=lambda q: q.real) if candidates else None
-    return PlasmonEstimate(n2, gap, film)
+    return _narrowest(gaps), _narrowest(films), ed, eps_nn[metal_side]
+
+
+def _line_geometry(
+    section: LineSection, frequency: float
+) -> _Geometry | PlasmonEstimate | None:
+    """A line section's rays, along the line: as `_plane_geometry`."""
+    eps = np.asarray(section.eps_at(frequency), complex)
+    metal = eps.real <= 0
+    if not metal.any():
+        return None
+    # the segments in order along the line; neighbours share a node
+    t = np.asarray(section.points, float)[np.asarray(section.segments)]
+    order = np.argsort(t.mean(axis=1), kind="stable")
+    lo, hi = t[order].min(axis=1), t[order].max(axis=1)
+    metal_o = metal[order]
+    cross = np.flatnonzero(metal_o[1:] != metal_o[:-1])
+    if not len(cross):
+        return PlasmonEstimate(None, None, None)
+    at = hi[cross]  # the node between segments cross and cross + 1
+    # +1 where the dielectric lies at larger t
+    normal = np.where(metal_o[cross], 1.0, -1.0)
+    metal_side = order[np.where(metal_o[cross], cross, cross + 1)]
+    dielectric_side = order[np.where(metal_o[cross], cross + 1, cross)]
+    # the next interface along +t and along -t (inf past the last one)
+    ahead = np.append(np.diff(at), np.inf)
+    behind = np.insert(np.diff(at), 0, np.inf)
+    gaps = np.where(normal > 0, ahead, behind)
+    films = np.where(normal > 0, behind, ahead)
+    # a PEC end mirrors the gap's even mode: past the last interface, d = 2 s
+    kinds = section.end_kinds
+    first, last = 0, len(at) - 1
+    if normal[first] < 0 and kinds[0] == "pec":
+        gaps[first] = 2 * (at[first] - lo[0])
+    if normal[last] > 0 and kinds[1] == "pec":
+        gaps[last] = 2 * (hi[-1] - at[last])
+    ed = float(eps[dielectric_side].real.max())
+    return _narrowest(gaps), _narrowest(films), ed, eps[metal_side]
+
+
+def _narrowest(lengths: np.ndarray) -> float | None:
+    return float(lengths.min()) if np.isfinite(lengths).any() else None
 
 
 # --- geometry -------------------------------------------------------------------
