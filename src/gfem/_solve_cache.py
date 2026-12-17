@@ -663,6 +663,7 @@ REPLAYED = (
     errors.SkippedPortModeWarning,
     errors.UnrequestedPortModeWarning,
     errors.PortModeTrackingWarning,
+    errors.SlowPortModeWarning,
     errors.ThinLayerWarning,
     errors.LayerClearanceWarning,
     errors.FittedRangeWarning,

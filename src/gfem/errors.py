@@ -218,6 +218,19 @@ class PortModeTrackingWarning(UserWarning):
     """
 
 
+class SlowPortModeWarning(UserWarning):
+    """A wave port's mode is slower than its cross-section's geometry suggests.
+
+    On a cross-section with a metal, the port mode search starts from the
+    slowest plasmon that the section's gaps, films and interfaces bound. A
+    mode above that estimate (a corner, edge or gap mode the estimate does
+    not see) makes the search start over above it: the mode is still found,
+    but such a mode lives on a length scale that the mesh may not resolve.
+    Check that it does, e.g. by a finer solve. Filter it with Python's
+    `warnings` module.
+    """
+
+
 class HighGainWarning(UserWarning):
     r"""A photon-pair source's occupation is too high for the low-gain result.
 

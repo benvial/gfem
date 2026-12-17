@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import hashlib
 import math
+from collections.abc import Callable
 
 import numpy as np
 
@@ -168,6 +169,11 @@ class PortSection:
             them; ``None`` without blends.
         blend_rho: ``(n_tri,)`` the density of each blend triangle (0 off
             them); ``None`` without blends.
+        regions: The volume region names of the section's triangles, in
+            region-tag order, for the messages of `check_frequencies`; empty
+            unless the section holds a permittivity law.
+        region_index: ``(n_tri,)`` each triangle's index in ``regions``;
+            ``None`` without ``regions``.
         stretch: The perfectly matched layer's stretch of the solve the
             section serves (`gfem._pml.stretch`), or ``None`` without a
             layer. The material arrays keep the background; the port mode
@@ -222,6 +228,8 @@ class PortSection:
     blends: tuple[tuple[str, Blend], ...] = ()
     blend_index: np.ndarray | None = None
     blend_rho: np.ndarray | None = None
+    regions: tuple[str, ...] = ()
+    region_index: np.ndarray | None = None
 
     @property
     def images(self) -> int:
@@ -430,15 +438,25 @@ class PortSection:
         return nu_tt, nu_nn
 
     def check_frequencies(self, frequencies) -> None:
-        """Raise where a law of the section cannot be solved.
+        r"""Raise where a law of the section cannot be solved.
 
-        Static: reads the laws and the frequencies only, before any solve.
+        Static: reads the laws, the frequencies and the section's geometry
+        only, before any solve. A metal (a triangle with
+        :math:`\mathrm{Re}\,\varepsilon_{nn}\le0`) is admitted in a straight
+        section where it can bind a plasmon: see the checks below.
 
         Raises:
-            ValueError: A frequency lies on a lossless pole of a law, or a
-                law region has Re eps <= 0 there (a metal in the section);
-                or, of a permeability law, a pole, a zero of mu, or
-                Re mu <= 0.
+            ValueError: A frequency lies on a lossless pole of a law; a law
+                has a principal axis with
+                :math:`\mathrm{Re}\,\varepsilon \le 0`; a law region changes
+                the sign of :math:`\mathrm{Re}\,\varepsilon` inside the grid;
+                every triangle is a metal;
+                a metal borders a dielectric where no surface plasmon is bound;
+                an absorbing edge or the layer meets a metal; or, of a
+                permeability law, a pole, a zero of :math:`\mu`, or
+                :math:`\mathrm{Re}\,\mu \le 0`.
+            NotImplementedError: A metal in a bent section, or beside a
+                magnetic region.
         """
         check_law_frequencies(
             self.port,
@@ -446,9 +464,177 @@ class PortSection:
             self.susceptibilities,
             frequencies,
             axes=self.law_axes or None,
+            metals=True,
         )
         check_mu_law_frequencies(self.port, self.mu_laws, frequencies)
         self._check_blend_frequencies(frequencies)
+        self._check_metals([float(f) for f in frequencies])
+
+    def _region_name(self, triangle: int) -> str:
+        """The region of a triangle, for messages."""
+        if self.regions and self.region_index is not None:
+            return self.regions[int(self.region_index[triangle])]
+        return "a constant region"
+
+    @functools.cached_property
+    def _plasmon_geometry(self) -> dict:
+        """The plasmon estimate's geometry by metal mask (`plasmon_estimate`)."""
+        return {}
+
+    def _law_eps(self, frequency: float) -> list[float]:
+        r"""Each law's :math:`\mathrm{Re}\,\varepsilon` at ``frequency`` (Hz)."""
+        from gfem._engine.dispersion import law_eps  # lazy: no engine at import
+
+        return law_eps(self.laws, frequency)
+
+    def _any_metal(self, frequencies: list[float]) -> bool:
+        r"""Whether a metal can occur: :math:`\mathrm{Re}\,\varepsilon \le 0` in a law.
+
+        Cheap and exact for the laws (one scalar per law and frequency); a
+        stored triangle value of :math:`\mathrm{Re}\,\varepsilon \le 0`
+        off the laws counts too. No triangle array is built per frequency.
+        """
+        from gfem._engine.dispersion import metal_laws  # lazy: no engine at import
+
+        if (np.asarray(self.eps_nn).real <= 0).any():
+            return True
+        return any(metal_laws(self.laws, f) for f in frequencies)
+
+    @functools.cached_property
+    def _neighbours(self) -> tuple[np.ndarray, np.ndarray]:
+        """The triangle pairs ``(a, b)`` that share an edge."""
+        first, second, _ = shared_edges(np.asarray(self.triangles, np.int64))
+        return first, second
+
+    def _check_metals(self, frequencies: list[float]) -> None:
+        """The static admission of a metal: sign crossing to magnetic neighbour.
+
+        Raises:
+            ValueError: See `check_frequencies`.
+            NotImplementedError: See `check_frequencies`.
+        """
+        if not self.laws:
+            return
+        name = self.port.name
+        self._check_sign_crossing(frequencies)
+        if not self._any_metal(frequencies):
+            return
+        # one frequency at a time: only the boolean metal masks are kept, so
+        # the memory is that of one permittivity pair, not one per frequency
+        metal = {}
+        for f in frequencies:
+            nn = self.eps_at(f)[1].real
+            metal[f] = nn <= 0
+            if metal[f].all():
+                top = int(np.argmax(nn))
+                raise ValueError(
+                    metal_only_message(name, self._region_name(top), nn[top], f)
+                )
+        metal = {f: m for f, m in metal.items() if m.any()}
+        for f, mask in metal.items():
+            self._check_bound_plasmon(f, self.eps_at(f), mask)
+        self._check_absorbing_metal(frequencies)
+        for f, mask in metal.items():
+
+            def where(f=f, mask=mask) -> str:
+                # read on a raise only: no permittivity array per frequency
+                m = int(np.flatnonzero(mask)[0])
+                em = float(self.eps_at(f)[1].real[m])
+                return (
+                    f"region {self._region_name(m)!r}, Re eps = {em:.3g} at {hertz(f)}"
+                )
+
+            if self.layer is not None and (self.layer & mask).any():
+                k = int(np.flatnonzero(self.layer & mask)[0])
+                ek = float(self.eps_at(f)[1].real[k])
+                raise ValueError(
+                    f"WavePort {name!r}: region {self._region_name(k)!r} (Re eps "
+                    f"= {ek:.3g} at {hertz(f)}) reaches the "
+                    "perfectly matched layer of the port's cross-section; a "
+                    "layer over a metal is not supported in a port mode. End "
+                    "the metal before the layer, or close the section with a "
+                    "PEC wall."
+                )
+            if self.bend is not None:
+                raise NotImplementedError(
+                    f"WavePort {name!r}: a bent port mode with a metal in its "
+                    f"cross-section ({where()}) is not supported in this version "
+                    "of gfem. Solve the straight guide's PortMode (no bend), or "
+                    "use a LumpedPort."
+                )
+            self._check_magnetic(where)
+
+    def _check_sign_crossing(self, frequencies: list[float]) -> None:
+        """Raise where a law region changes the sign of Re eps inside the grid."""
+        check_sign_crossing(
+            self.port, self.laws, self._law_eps, frequencies, self.law_axes
+        )
+
+    def _check_bound_plasmon(self, f: float, eps, metal: np.ndarray) -> None:
+        """Raise where a metal beside a dielectric binds no surface plasmon."""
+        if not metal.any():
+            return
+        eps_tt, eps_nn = eps
+        a, b = self._neighbours
+        pick = metal[a] != metal[b]
+        if not pick.any():
+            return
+        a, b = a[pick], b[pick]
+        m = np.where(metal[a], a, b)
+        d = np.where(metal[a], b, a)
+        em = eps_nn.real[m]
+        sym = eps_tt.real[d]
+        sym = 0.5 * (sym + np.swapaxes(sym, 1, 2))
+        ed = np.maximum(np.linalg.eigvalsh(sym).max(axis=1), eps_nn.real[d])
+        bad = em >= -ed
+        if bad.any():
+            k = int(np.flatnonzero(bad)[np.argmax((em + ed)[bad])])
+            raise ValueError(
+                unbound_plasmon_message(
+                    self.port.name,
+                    (self._region_name(int(m[k])), em[k]),
+                    (self._region_name(int(d[k])), ed[k]),
+                    f,
+                    METAL_REMEDY,
+                )
+            )
+
+    def _check_absorbing_metal(self, frequencies: list[float]) -> None:
+        """Raise where a first-order absorbing edge's triangle is a metal."""
+        if self.absorbing_law is None or not len(self.absorbing_edges):
+            return
+        owners = np.unique(np.asarray(self.absorbing_law))
+        owners = owners[owners >= 0]
+        for f in frequencies:
+            values = self._law_eps(f)
+            for g in owners:
+                if values[g] <= 0:
+                    raise ValueError(
+                        f"WavePort {self.port.name!r}: an absorbing edge of the "
+                        f"port's cross-section meets region {self.laws[g][0]!r}, "
+                        f"which has Re eps = {values[g]:.3g} at {hertz(f)}: an "
+                        "absorbing edge needs a propagating medium beside it "
+                        "(Re eps > 0). Surround the metal with a dielectric or "
+                        "air layer and put the boundary there, or close the "
+                        "section with a PEC wall."
+                    )
+
+    def _check_magnetic(self, where: Callable[[], str]) -> None:
+        """Raise where a metal shares the section with a mu != 1 region."""
+        # a stored mu_r = 1 gives nu exactly 1 up to the rounding of the frame
+        # rotation (about 1e-16); 1e-12 leaves four orders of margin
+        off = (np.abs(self.nu_nn - 1) > 1e-12) | (
+            np.abs(self.nu_tt - np.eye(2)).max(axis=(1, 2)) > 1e-12
+        )
+        if self.mu_laws:
+            region = self.mu_laws[0][0]
+        elif off.any():
+            region = self._region_name(int(np.flatnonzero(off)[0]))
+        else:
+            return
+        raise NotImplementedError(
+            magnetic_message(self.port.name, where(), region, METAL_REMEDY)
+        )
 
     def _check_blend_frequencies(self, frequencies) -> None:
         """Raise where a blend triangle of the section cannot be solved.
@@ -474,8 +660,112 @@ class PortSection:
         return (self.origin + np.asarray(local, float) @ self.frame[:2]) * self.scale
 
 
+#: The remedy a refusal of a 3D port section with a metal ends on.
+METAL_REMEDY = "use a LumpedPort"
+
+
+def check_sign_crossing(
+    port: WavePort, laws, law_eps, frequencies: list[float], axes=()
+) -> None:
+    r"""Raise where a law region changes the sign of :math:`\mathrm{Re}\,\varepsilon`.
+
+    Args:
+        port: The wave port, for messages.
+        laws: The section's ``(region, law)`` pairs.
+        law_eps: ``frequency -> [:math:`\mathrm{Re}\,\varepsilon` of each law]``.
+        frequencies: Hz.
+        axes: The principal axis of each law (``None`` for an isotropic
+            one); an anisotropic law is checked per axis elsewhere.
+
+    Raises:
+        ValueError: A law's :math:`\mathrm{Re}\,\varepsilon` has opposite signs at two
+            adjacent grid frequencies.
+    """
+    order = sorted(set(frequencies))
+    if len(order) < 2:
+        return
+    values = [law_eps(f) for f in order]
+    for g, (region, _) in enumerate(laws):
+        if axes and axes[g] is not None:
+            continue
+        for k in range(len(order) - 1):
+            a, b = values[k][g], values[k + 1][g]
+            if (a > 0) != (b > 0):
+                raise ValueError(
+                    f"WavePort {port.name!r}: region {region!r} has Re "
+                    f"eps = {a:.3g} at {hertz(order[k])} and {b:.3g} at "
+                    f"{hertz(order[k + 1])} in the port's cross-section: a "
+                    "port mode sweep does not follow a mode across Re eps = "
+                    f"0. Split the band where Re eps crosses 0 (between "
+                    f"{hertz(order[k])} and {hertz(order[k + 1])})."
+                )
+
+
+def metal_only_message(name: str, region: str, eps: float, f: float) -> str:
+    """The refusal of a cross-section whose every region is a metal at ``f``."""
+    return (
+        f"WavePort {name!r}: every region of the port's "
+        f"cross-section has Re eps <= 0 at {hertz(f)} (region "
+        f"{region!r}: {eps:.3g}): a "
+        "cross-section with no dielectric has no bound mode. Give "
+        "the section a dielectric region beside the metal, or "
+        "leave this frequency out."
+    )
+
+
+def unbound_plasmon_message(
+    name: str,
+    metal: tuple[str, float],
+    dielectric: tuple[str, float],
+    f: float,
+    remedy: str,
+) -> str:
+    r"""The refusal of a metal beside a dielectric that binds no surface plasmon.
+
+    ``metal`` and ``dielectric`` are each a region and its
+    :math:`\mathrm{Re}\,\varepsilon` at ``f``.
+    """
+    (rm, em), (rd, ed) = metal, dielectric
+    return (
+        f"WavePort {name!r}: region {rm!r} "
+        f"has Re eps = {em:.3g} at {hertz(f)} beside region "
+        f"{rd!r} (Re eps = {ed:.3g}) in the "
+        "port's cross-section: a surface plasmon is bound only where "
+        "the metal's Re eps is below minus the dielectric's "
+        f"(-{ed:.3g} here). Leave out the frequencies near the "
+        f"surface plasmon resonance, or {remedy}."
+    )
+
+
+def magnetic_message(name: str, where: str, region: str, remedy: str) -> str:
+    """The refusal of a metal (``where``) beside the magnetic ``region``."""
+    return (
+        f"WavePort {name!r}: the port's cross-section holds a "
+        f"metal ({where}) and a magnetic region {region!r} (mu_r != 1); a "
+        "plasmonic port mode beside a magnetic material is not supported "
+        "in this version of gfem. Give the section's regions mu_r = 1, or "
+        f"{remedy}."
+    )
+
+
+def shared_edges(triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The triangle pairs that share an edge, and that edge's nodes.
+
+    Returns ``(first, second, nodes)``: for each interior edge the two
+    triangles beside it (``first`` before ``second`` in the edge's sorted
+    order) and its sorted node pair ``(n, 2)``.
+    """
+    sides = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
+    keys = sides[:, 0] * (int(triangles.max()) + 2) + sides[:, 1]
+    owner = np.repeat(np.arange(len(triangles)), 3)
+    order = np.argsort(keys, kind="stable")
+    keys, sides, owner = keys[order], sides[order], owner[order]
+    shared = np.flatnonzero(keys[1:] == keys[:-1])
+    return owner[shared], owner[shared + 1], sides[shared]
+
+
 def check_blend_frequencies(
-    port: WavePort, blends, blend_index, eps_real_at, frequencies
+    port: WavePort, blends, blend_index, eps_real_at, frequencies, *, line=False
 ) -> None:
     r"""Raise where a blend element of a port's section cannot be solved.
 
@@ -489,6 +779,8 @@ def check_blend_frequencies(
             them; ``None`` without blends.
         eps_real_at: ``frequency -> Re eps`` of each triangle or segment.
         frequencies: Hz.
+        line: The ends are those of a law-end layer grid of a line port: a
+            metal raises the line port's refusal of a metal in a design.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of an end of a blend
@@ -519,22 +811,50 @@ def check_blend_frequencies(
             rows = np.asarray(blend_index) == b
             bad = rows & (eps <= 0)
             if bad.any():
+                lowest = float(eps[bad].min())
+                if line:
+                    raise ValueError(_line_grid_metal(name, region, lowest, f))
                 raise ValueError(
                     f"WavePort {name!r}: {int(bad.sum())} element(s) of region "
                     f"{region!r}, a density blend, have Re eps = "
-                    f"{float(eps[bad].min()):.3g} or less at {hertz(f)} in the "
+                    f"{lowest:.3g} or less at {hertz(f)} in the "
                     "port's cross-section; a port mode with a metal (Re eps <= "
-                    "0) in its cross-section is not supported. Keep the "
-                    "design's metal away from the port (give the elements "
-                    "beside the port a region of their own with a constant "
-                    "gfem.Material), or use a LumpedPort."
+                    "0) in its cross-section is not supported for a blend. Keep "
+                    "the design's metal away from the port (give the elements "
+                    "beside the port a region of their own with a gfem.Material "
+                    "(a constant one, or a metal's PermittivityLaw)), or use a "
+                    "LumpedPort."
                 )
 
 
+def _line_metal(name: str, region: str, eps: float, f: float) -> str:
+    """The refusal of a metal in an Ez line port's cross-section."""
+    return (
+        f"WavePort {name!r}: region {region!r} has Re eps = {eps:.3g} at "
+        f"{hertz(f)} in the line port's cross-section; an Ez line port with a "
+        "metal in its cross-section is not supported: E along z lies parallel "
+        "to the metal's surface, which binds no surface plasmon there. Solve "
+        'the Hz polarization (polarization="Hz"), whose mode is the plasmon, '
+        "or move the port line so that its cross-section is dielectric."
+    )
+
+
+def _line_grid_metal(name: str, region: str, eps: float, f: float) -> str:
+    """The refusal of a metal in a layer grid of a line port's cross-section."""
+    return (
+        f"WavePort {name!r}: region {region!r}, a layer grid with a "
+        f"permittivity-law end, has Re eps = {eps:.3g} at {hertz(f)} in the "
+        "line port's cross-section; a metal in a design is not supported in "
+        "a port mode. Keep the design's metal away from the port line (give "
+        "the elements beside it a region of their own with a gfem.Material), "
+        "or move the port line so that its cross-section is dielectric."
+    )
+
+
 def check_law_frequencies(
-    port: WavePort, laws, susceptibilities, frequencies, axes=None
+    port: WavePort, laws, susceptibilities, frequencies, axes=None, *, metals=False
 ) -> None:
-    """Raise where a law of a port's section cannot be solved.
+    r"""Raise where a law of a port's section cannot be solved.
 
     Static: reads the laws and the frequencies only, before any solve.
 
@@ -545,10 +865,17 @@ def check_law_frequencies(
         frequencies: Hz.
         axes: The principal axis of each law (``None`` for an isotropic one),
             named in the messages; ``None`` for no axes.
+        metals: Admit an isotropic law region with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` (a 3D port section and an Hz line
+            section do, and check it further); a principal axis with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` still raises. Without it
+            (an Ez line section), any law with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` raises.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of a law, or a
-            law region has Re eps <= 0 there (a metal in the section).
+            law region has :math:`\mathrm{Re}\,\varepsilon \le 0` there (a
+            metal) where ``metals`` does not admit it.
     """
     axes = axes or (None,) * len(laws)
     for f in frequencies:
@@ -565,13 +892,16 @@ def check_law_frequencies(
                     "this frequency out."
                 )
             eps = float(law.eps_inf) + chi.real
-            if eps <= 0:
+            if eps <= 0 and not metals:
+                raise ValueError(_line_metal(name, region, eps, f))
+            if eps <= 0 and axis is not None:
                 raise ValueError(
                     f"WavePort {name!r}: {where} has Re eps = "
                     f"{eps:.3g} at {hertz(f)} in the port's cross-section; a "
-                    "port mode with a metal (Re eps <= 0) in its cross-section "
-                    "is not supported. Move the port plane so that its "
-                    "cross-section is dielectric, or use a LumpedPort."
+                    "principal axis with Re eps <= 0 (a hyperbolic or "
+                    "anisotropic metal) is not supported in a port's "
+                    "cross-section. Give the region one isotropic law, or "
+                    "move the port plane so that its cross-section avoids it."
                 )
 
 
@@ -905,6 +1235,7 @@ def port_section(
     laws, law_index, law_axes, law_blocks = _laws(model, tets, frame, port)
     mu_laws, mu_law_index = _mu_laws(model, tets)
     blends, blend_index, blend_rho = _blends(model, tets)
+    regions, region_index = _region_names_of(model, tets)
     crystal = any(axis is not None for axis in law_axes)
     edges = _edges(
         model,
@@ -967,6 +1298,8 @@ def port_section(
         blends=blends,
         blend_index=blend_index if blends else None,
         blend_rho=blend_rho if blends else None,
+        regions=regions if laws else (),
+        region_index=region_index if laws else None,
     )
     if bend is not None:
         names = mesh._region_names()  # noqa: SLF001
@@ -1368,6 +1701,15 @@ def _blend_limit(material: MaterialField, region: str, pos: np.ndarray) -> np.nd
     everywhere = np.ones(len(rho), bool)
     limit, _ = blend_mass(BlendRegion(region, ends, everywhere, rho))
     return limit.astype(complex)
+
+
+def _region_names_of(model: Model, tets: np.ndarray):
+    """The region names of the section's triangles and each triangle's index."""
+    mesh = model.mesh
+    names = mesh._region_names()  # noqa: SLF001
+    tags = np.asarray(mesh.tetrahedron_tags)[tets]
+    unique, index = np.unique(tags, return_inverse=True)
+    return tuple(names[int(t)] for t in unique), index.astype(np.int64)
 
 
 def _blends(model: Model, tets: np.ndarray):

@@ -1338,6 +1338,8 @@ _codec.register(
         "blends": (),
         "blend_index": None,
         "blend_rho": None,
+        "regions": (),
+        "region_index": None,
     },
     from_args=_port_section_from_args,
     # "sigma": the scalar conductivity of sections saved by 0.1.0

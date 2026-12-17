@@ -557,6 +557,7 @@ def merge_modes(
     count: int,
     *,
     shift: float,
+    metal: bool = False,
     surface: str = "",
 ) -> tuple[tuple[int, int], ...]:
     r"""The full port's mode ranks from each sector's candidates.
@@ -564,8 +565,10 @@ def merge_modes(
     Every sector lists its candidates of the first exact port mode solve in its
     own rank order (`gfem._sweep.port_mode.lowest_modes`). The full port ranks
     all of them by the key of one sweep: the propagating ones by descending
-    :math:`\mathrm{Re}\,1/(\lambda - \sigma)`, then the evanescent ones by
-    ascending :math:`\mathrm{Re}\,\lambda`. Modes of different sectors whose
+    :math:`\mathrm{Re}\,1/(\lambda - \sigma)` (by descending
+    :math:`\mathrm{Re}\,\beta`, :math:`\beta = \sqrt{-\lambda}`, on a section
+    with a metal), then the evanescent ones by ascending
+    :math:`\mathrm{Re}\,\lambda`. Modes of different sectors whose
     propagation constants agree to the degeneracy tolerance of the port mode
     sweep have no order by value (their parity is the only difference): they
     are ranked in sector order, PMC first.
@@ -577,6 +580,8 @@ def merge_modes(
         count: How many full ranks are wanted.
         shift: The rank key's shift :math:`\sigma`, below every
             :math:`\lambda`.
+        metal: Whether the sectors' section holds a metal at the frequency:
+            mode 1 is then the slowest bound mode.
         surface: The port surface, named in errors.
 
     Returns:
@@ -595,8 +600,13 @@ def merge_modes(
     for sector, (lam, n_propagating) in enumerate(lists):
         for i, value in enumerate(np.asarray(lam, complex)):
             propagating = i < n_propagating
-            key = -(1 / (value - shift)).real if propagating else value.real
             beta = np.sqrt(-value + 0j)
+            if not propagating:
+                key = value.real
+            elif metal:
+                key = -beta.real
+            else:
+                key = -(1 / (value - shift)).real
             entries.append((not propagating, float(key), sector, i + 1, beta))
     entries.sort(key=lambda e: e[:4])
     if len(entries) < count:
@@ -845,6 +855,7 @@ def plan_ports(
         def lowest(group=host_wave[surface], reps=reps, wanted=wanted):
             lists = []
             shifts = []
+            metal = False
             for chi in reps:
                 sector = models[chi]
                 section = port_section(
@@ -852,12 +863,13 @@ def plan_ports(
                 )
                 refuse_mu_laws(section)
                 space = mode_space(section, options.order, problem.polarization)
-                lam, n_propagating, shift = lowest_modes(
+                lam, n_propagating, shift, holds = lowest_modes(
                     space, min(grid), wanted, ports=list(group)
                 )
                 lists.append((lam, n_propagating))
                 shifts.append(shift)
-            return lists, shifts[0]
+                metal = metal or holds
+            return lists, shifts[0], metal
 
         merged = _merged_on_root(lowest, wanted, surface, comm)
         for port in group:
@@ -902,7 +914,7 @@ def plan_ports(
 
 
 def _merged_on_root(
-    lowest: Callable[[], tuple[Sequence[tuple[Any, int]], float]],
+    lowest: Callable[[], tuple[Sequence[tuple[Any, int]], float, bool]],
     count: int,
     surface: str,
     comm: Any,
@@ -915,8 +927,8 @@ def _merged_on_root(
     """
 
     def merged():
-        lists, shift = lowest()
-        return merge_modes(lists, count, shift=shift, surface=surface)
+        lists, shift, metal = lowest()
+        return merge_modes(lists, count, shift=shift, metal=metal, surface=surface)
 
     if comm is None or comm.size == 1:
         return merged()
