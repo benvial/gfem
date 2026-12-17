@@ -368,16 +368,22 @@ def evaluate(
     layout: Any,
     located: Any,
     comm: Any = None,
+    *,
+    gradient: bool = False,
 ) -> jax.Array:
     """``(m, n_points, components)`` values of ``(m, ndof)`` coefficients.
 
-    The points are fixed (gfem tetrahedra and barycentric coordinates); a
+    The points are fixed (gfem volume elements and barycentric coordinates); a
     JAX function of the coefficients and the node coordinates. Under ``comm`` it is
-    collective, and the coefficients are a rank's piece.
+    collective, and the coefficients are a rank's piece. With ``gradient`` the
+    components are the gradient of a scalar H1 field (``mesh.dim`` per point), per
+    metre.
     """
     c = jnp.asarray(field_coefficients)
-    shape = (c.shape[0], len(located.tetrahedra), COMPONENTS[layout.space])
-    kernel = _PointKernel(mesh._topology, layout, shape, c.dtype, located, comm=comm)  # noqa: SLF001
+    n_comp = mesh.dim if gradient else COMPONENTS[layout.space]
+    shape = (c.shape[0], len(located.tetrahedra), n_comp)
+    kernel_type = _GradientKernel if gradient else _PointKernel
+    kernel = kernel_type(mesh._topology, layout, shape, c.dtype, located, comm=comm)  # noqa: SLF001
     return measure(kernel, {"coefficients": c, "nodes": mesh.nodes})["values"]
 
 

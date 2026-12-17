@@ -276,7 +276,6 @@ _ENTRIES = {
     "optomechanical_overlap": f"The optomechanical overlap runs on the slab: {SLAB}.",
     "optomechanical_coupling": f"The optomechanical coupling runs on the slab: {SLAB}.",
     "brillouin_gain": f"The Brillouin gain runs on the slab: {SLAB}.",
-    "interface_participation": f"For the participations, {SLAB}.",
     "characteristic_impedance": "The mode of an Ez line port has no "
     "characteristic impedance: its voltage runs along z, between the plates of "
     "the slab it stands for, and no 2D path names it. Solve "
