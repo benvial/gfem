@@ -225,6 +225,22 @@ def _launched_tests_leave_petsc_unstarted(request):
 
 
 @pytest.fixture
+def exact_solves(monkeypatch):
+    """The number of exact port mode solves run so far."""
+    from gfem._sweep import port_mode
+
+    count = [0]
+    solve = port_mode._Greedy._solve
+
+    def counted(self, j):
+        count[0] += 1
+        return solve(self, j)
+
+    monkeypatch.setattr(port_mode._Greedy, "_solve", counted)
+    return count
+
+
+@pytest.fixture
 def ngsolve_threads():
     """``SetNumThreads`` is process-wide: put the default count back after."""
     import ngsolve as ngs

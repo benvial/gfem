@@ -1115,8 +1115,9 @@ def port_mode_sweep(
             degenerate, or two candidates cannot be told apart, or two modes
             follow the same candidate.
         ValueError: A frequency lies on a lossless pole of a law in the
-            cross-section, or a law region there has Re eps <= 0 (a metal),
-            checked before any exact solve.
+            cross-section, or a metal there breaks the static admission
+            (sign crossing, no dielectric, no bound plasmon, an absorbing
+            edge or layer on it), checked before any exact solve.
 
     Warns:
         PortModeTrackingWarning: A tracked mode stops being its ``mode``-th
