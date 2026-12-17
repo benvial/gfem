@@ -15,9 +15,10 @@ Q's gradient where both ports carry power, against central differences.
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from finite_differences import assert_gradient_matches, unit_directions
 from gradient_cases import WAVE_A, WAVE_A_ROOT, wave_guide, wave_resonator
-from wave_port_cases import CASE_B3, ROOT_B3
+from wave_port_cases import A_MM, CASE_B3, ROOT_B3
 
 import gfem
 
@@ -79,3 +80,112 @@ def test_two_ports_coupling_q_gradients_match_central_differences(tmp_path):
     rng = np.random.default_rng(5)
     directions = unit_directions(rng, eps.shape, 2)
     assert_gradient_matches(objective, eps, directions, step=1e-2)
+
+
+# --- a design on the region that touches the port face --------------------------
+#
+# The port's mode moves with such a design, so the gradient needs the mode's
+# own derivative at the complex root. The reference is the central difference
+# of the same finite element solve, of f(p) (the eigenfrequency in GHz,
+# |f| ~ 11.7):
+#
+#   error ~ h^2 |f'''| / 6 + delta |f| / h,
+#
+# truncation plus the round-off of two evaluations, each good to
+# delta = 1e-12 relative (the eigenvalue solve's backward error,
+# `eigen_tolerance=1e-12`). Minimising gives
+# h* = (3 delta |f| / |f'''|)^(1/3). With |f'''| ~ 0.6 GHz (measured from the
+# h^2 fall of the difference at h = 1e-3) this is 4e-4, where the predicted
+# error is 1.6e-8 + 2.9e-8 GHz, about 5e-8 of |f'| = 0.86 GHz. The gate 1e-6
+# is 20 times that on Im f (|f'| = 0.86 GHz). Re f has the smaller slope
+# (0.016 to 0.09 GHz), so the same absolute error is a larger fraction of it:
+# measured relative errors are 7e-8 (permittivity), 8e-8 (permeability) and
+# 2e-7 (law) on Re f, 2e-8 on Im f and 3e-9 on the participation. A gradient
+# without the port mode's derivative misses it by 2 to 6 orders of magnitude
+# (relative error 1.4 for a permittivity, 1.4e-4 without the mode-shape term).
+FACE_STEP = 4e-4
+FACE_GATE = 1e-6
+FACE_P = 0.3
+PROBLEM = gfem.Eigenmode(target=11.67e9, n_modes=1)
+OPTIONS = gfem.SolverOptions(
+    order=2, linear_solver="direct", eigen_tolerance=1e-12, threads=1
+)
+PORTS = [gfem.WavePort("p1", "port")]
+
+
+@pytest.fixture(scope="module")
+def face(tmp_path_factory):
+    """The WR-90 line, and ``0.5 + x / a`` per element of the face region."""
+    mesh = wave_guide(tmp_path_factory.mktemp("face"), WAVE_A)
+    nodes = np.asarray(mesh.imported_nodes)
+    cx = nodes[np.asarray(mesh.tetrahedra)].mean(axis=1)[mesh.elements("air"), 0]
+    return mesh, 0.5 + cx / (A_MM * 1e-3)
+
+
+def _solve(mesh, design):
+    model = wave_resonator(mesh, WAVE_A, design, PORTS)
+    return gfem.solve(model, PROBLEM, options=OPTIONS)
+
+
+def _central(f, p0):
+    return (
+        float(f(jnp.asarray(p0 + FACE_STEP))) - float(f(jnp.asarray(p0 - FACE_STEP)))
+    ) / (2 * FACE_STEP)
+
+
+def _check_frequency(function, p0):
+    """Adjoint of Re and Im of the frequency (GHz) against central differences."""
+    j = _nearest(function(jnp.asarray(p0)), WAVE_A_ROOT)
+    for part in (jnp.real, jnp.imag):
+
+        def f(p, part=part):
+            return part(function(p)[j]) / GHZ
+
+        got = float(jax.grad(f)(jnp.asarray(p0)))
+        fd = _central(f, p0)
+        assert abs(got - fd) <= FACE_GATE * abs(fd), (part.__name__, got, fd)
+
+
+def test_face_permittivity_field_gradient_matches_central_differences(face):
+    mesh, w = face
+
+    def omega(p):
+        design = {"air": gfem.MaterialField(eps_r=1.0 + p * w)}
+        return _solve(mesh, design).omega
+
+    _check_frequency(omega, FACE_P)
+
+
+def test_face_permeability_field_gradient_matches_central_differences(face):
+    mesh, w = face
+
+    def omega(p):
+        design = {"air": gfem.MaterialField(eps_r=1.0 + FACE_P * w, mu_r=1.0 + p * w)}
+        return _solve(mesh, design).omega
+
+    _check_frequency(omega, FACE_P)
+
+
+def test_face_permittivity_law_parameter_gradient_matches_central_differences(face):
+    mesh, _ = face
+
+    def omega(p):
+        law = gfem.PermittivityLaw(
+            eps_inf=p, terms=[gfem.Debye(delta_eps=0.3, relaxation_frequency=15e9)]
+        )
+        return _solve(mesh, {"air": gfem.Material(eps_r=law)}).omega
+
+    _check_frequency(omega, 1.0)
+
+
+def test_face_bulk_participation_gradient_matches_central_differences(face):
+    mesh, w = face
+
+    def share(p):
+        design = {"air": gfem.MaterialField(eps_r=1.0 + p * w)}
+        # n_modes = 1: the one mode is the root
+        return _solve(mesh, design).bulk_participation["dielectric"][0]
+
+    got = float(jax.grad(share)(jnp.asarray(FACE_P)))
+    fd = _central(share, FACE_P)
+    assert abs(got - fd) <= FACE_GATE * abs(fd), (got, fd)

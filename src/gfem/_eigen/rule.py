@@ -100,6 +100,7 @@ from gfem._eigen import arpack, slepc, velocity
 from gfem._eigen.adjoint import adjoint_stop, deflated_solve, reshift_offset
 from gfem._eigen.kept import KeptOperator
 from gfem._eigen.operator import EigenOperator
+from gfem._eigen.port_pass import eigen_port_pass
 from gfem._eigen.ratios import (
     Load,
     Ratios,
@@ -148,6 +149,7 @@ from gfem._engine.port_term import PortTerm
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
     FieldPair,
+    Integrated,
     Term,
     is_lumped,
 )
@@ -170,6 +172,7 @@ from gfem.errors import (
     LayerClearanceWarning,
     LinearSolverConvergenceError,
     LowFrequencyWarning,
+    PortModeError,
     SolverUnavailableError,
     UnrequestedPortModeWarning,
 )
@@ -232,12 +235,13 @@ class _InputRefusal:
     Attributes:
         kind: ``"law"`` (a permittivity law's parameter: the mode-field
             outputs read the mode energy), ``"mu_law"`` (a permeability law's
-            parameter, likewise) or ``"periodic"`` (a periodic model's lumped
-            value or wave port's coupling Q).
+            parameter, likewise), ``"periodic"`` (a periodic model's lumped
+            value or wave port's coupling Q) or ``"port_face"`` (a wave port's
+            coupling Q by a material or law of a region on its face).
         message: The reason, starting "with respect to".
     """
 
-    kind: Literal["law", "mu_law", "periodic"]
+    kind: Literal["law", "mu_law", "periodic", "port_face"]
     message: str
 
 
@@ -1581,12 +1585,26 @@ class EigenmodeRule:
         (`terms.absorbing_shape_unsupported`); a permittivity law's
         parameter on a periodic model (no verification cell).
 
+        The materials and law parameters of the regions on a wave port face
+        differentiate (`eigen_port_pass`) on one process without periodic
+        pairs or a Bloch wave vector; a periodic model has no verified cell
+        for them.
+
         Raises:
-            PortGeometryError: ``kind`` is an input a wave port's mode reads,
-                (`PortDesign.check`): the wave port's term at a complex
-                eigenfrequency holds the mode.
+            PortGeometryError: ``kind`` is the fill of a sheet or a value of
+                an `Impedance` beside a wave port face (`PortDesign.check`).
         """
         self.port_design.check(kind)
+        if (
+            kind[0] in ("material", "law", "mu_law")
+            and self.port_design.reading(kind)
+            and (self._periodic_surfaces or self.problem.wave_vector is not None)
+        ):
+            return (
+                f"Eigenmode: the wave port term reads {kind[1]!r}, a region on "
+                "a port face of a periodic model: its gradient is not verified "
+                "there in this version"
+            )
         if kind[0] in ("material", "law", "mu_law") and kind[1] in self._half_spaces:
             return (
                 f"Eigenmode: the Floquet term reads the half-space region "
@@ -1668,6 +1686,9 @@ class EigenmodeRule:
                 "gradient there"
             )
         refusal = None if why is not None else self._input_refusal(kinds)
+        refusal = refusal or (
+            self._port_face_refusal(kinds) if why is None and name == "q_port" else None
+        )
         if refusal is not None and refusal.kind in ("law", "mu_law"):
             noun = "permittivity" if refusal.kind == "law" else "permeability"
             return (
@@ -1695,6 +1716,31 @@ class EigenmodeRule:
         return (
             f"{head} {why}. The eigenfrequencies (omega, so frequency and q) "
             "keep their gradients. " + opt_out
+        )
+
+    def _port_face_refusal(
+        self, kinds: frozenset[tuple] | set[tuple]
+    ) -> _InputRefusal | None:
+        """Why a wave port's ``q_port`` has no gradient by ``kinds``, or ``None``.
+
+        Its modal power reads the port mode, whose derivative by a material or
+        law of a region on the port face the coupling Q does not carry.
+        """
+        face = sorted(
+            (
+                k
+                for k in kinds
+                if k[0] in ("material", "law", "mu_law") and self.port_design.reading(k)
+            ),
+            key=str,
+        )
+        if not face:
+            return None
+        return _InputRefusal(
+            "port_face",
+            f"with respect to {_input_label(face[0])}, a region on a wave port "
+            "face: the port's coupling Q reads the port mode, whose derivative "
+            "by that input is not carried in this version",
         )
 
     def _mu_periodic(self) -> bool:
@@ -1786,7 +1832,7 @@ class EigenmodeRule:
         cotangents: dict[str, np.ndarray],
         *,
         wanted: frozenset | None = None,
-    ) -> list[FieldPair]:
+    ) -> list[FieldPair | Integrated]:
         r"""Fold the cotangents into field pairs: per cluster, and per mode.
 
         **Eigenvalues.** With :math:`\omega = k c / \mathrm{scale}`, cluster
@@ -1822,14 +1868,15 @@ class EigenmodeRule:
                 ``q_port``.
             LinearSolverConvergenceError: An adjoint solve was not accepted.
         """
-        del wanted  # every wanted input reads the same pairs
         fields = entry.fields
         x, k, labels = fields["x"], fields["k"], fields["cluster"]
         y = fields.get("y", x)
         gram, incomplete = fields["gram"], fields["incomplete"]
         ct = cotangents.get("omega")
-        pairs = []
+        pairs: list[FieldPair | Integrated] = []
         self._explicit = {}
+        # the pairs the wave port term's own derivative is taken for
+        columns: list[tuple[complex, np.ndarray, np.ndarray]] = []
         with task_manager(self.options.threads, self.comm):
             op = self.driven(model)
             domain = em_region(model, op.built)
@@ -1862,26 +1909,80 @@ class EigenmodeRule:
                                 )
                             )
                         )
+                    left = -per_k * c.mean() * y[:, members]
+                    right = x[:, members] @ np.linalg.inv(g)
+                    columns.append((complex(k[members].mean()), left, right))
                     pairs.append(
                         op.pair(
-                            -per_k * c.mean() * y[:, members],
-                            x[:, members] @ np.linalg.inv(g),
+                            left,
+                            right,
                             weights=op.weights(k[members].mean() * per_k),
                             domain=domain,
                         )
                     )
-            pairs += self._field_pairs(model, entry, cotangents, op, domain)
+            pairs += self._field_pairs(
+                model, entry, cotangents, op, domain, columns=columns
+            )
+            pairs += self._port_face_pairs(model, entry, columns, wanted)
         return pairs
 
-    def _field_pairs(
+    def _port_face_pairs(
+        self,
+        model: Model,
+        entry: Entry,
+        columns: list[tuple[complex, np.ndarray, np.ndarray]],
+        wanted: frozenset | None,
+    ) -> list[Integrated]:
+        r"""The wave port term's derivative, by the materials and laws on its face.
+
+        The held pairs differentiate the 3D operator with the port term fixed;
+        the term itself moves with the materials and laws of the regions on a
+        port face (`eigen_port_pass`), at the complex eigenvalue of each pair.
+        Its cotangents of law parameters join ``_explicit``.
+
+        Raises:
+            PortModeError: A wanted input is read by a wave port face but the
+                entry holds no wave port term (it would be dropped silently).
+        """
+        if not columns or not self._wave_ports:
+            return []
+        kinds = (
+            None
+            if wanted is None
+            else [k for k in wanted if k[0] in ("material", "law", "mu_law")]
+        )
+        if not self.port_design.reads(kinds, self._wave_ports):
+            return []
+        held = [
+            p.term
+            for p in getattr(entry.handle, "ports", ())
+            if isinstance(p.term, PortTerm)
+        ]
+        if not held:
+            raise PortModeError(
+                "the eigenmode gradient needs the wave port term of the forward "
+                "solve to differentiate the materials on a wave port face, and "
+                "the kept solve holds none"
+            )
+        mu = wanted is None or any(
+            (k[0] == "material" and k[2] == "mu_r") or k[0] == "mu_law" for k in wanted
+        )
+        items, found = eigen_port_pass(model, held, columns, explicit=mu)
+        for kind, value in found.items():
+            self._explicit[kind] = self._explicit.get(kind, 0.0) + value
+        return items
+
+    def _field_pairs(  # noqa: PLR0915
         self,
         model: Model,
         entry: Entry,
         cotangents: dict[str, np.ndarray],
         op: DrivenOperator,
         domain,
+        *,
+        columns: list[tuple[complex, np.ndarray, np.ndarray]],
     ) -> list[FieldPair]:
-        """The mode-field outputs' pairs.
+        """The mode-field outputs' pairs (and, in ``columns``, their columns).
 
         Per mode ``(k, x)`` with a nonzero cotangent on its ratios or on its
         normalized field: the load ``(w, kappa, explicit terms)``
@@ -2000,6 +2101,7 @@ class EigenmodeRule:
                     bloch=bloch,
                     stop=adjoint_stop(adjoint_tolerance(self.options)),
                 )
+                columns.append((kj, 2 * lam[:, None], u[:, None]))
                 pairs.append(
                     op.pair(
                         2 * lam[:, None],
@@ -2537,6 +2639,14 @@ def _below_cutoff(ports: Sequence[EigenPort]) -> Callable[[float], bool]:
         )
 
     return below
+
+
+def _input_label(kind: tuple) -> str:
+    """The user's name of a material or law input kind."""
+    if kind[0] == "material":
+        return f"model.materials[{kind[1]!r}].{kind[2]}"
+    noun = "permittivity" if kind[0] == "law" else "permeability"
+    return f"the {noun} law of model.materials[{kind[1]!r}]"
 
 
 def _check_wave_ports(model: Model) -> None:

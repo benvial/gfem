@@ -1023,13 +1023,13 @@ def test_a_mode_above_the_low_frequency_floor_does_not_warn(mesh):
 # --- unsupported terms and failures ----------------------------------------------
 
 
-def test_an_eigenmode_refuses_the_port_face_design_a_driven_solve_differentiates(
+def test_an_eigenmode_carries_a_port_face_material_and_refuses_the_rest(
     mesh, monkeypatch
 ):
-    # the wave port's term at a complex eigenfrequency holds its mode: the
-    # eigenmode rule names the inputs the port reads, and sends the user to
-    # `gfem.Driven`, whose rule differentiates them (past any refusal of the
-    # solve itself)
+    # the eigenmode rule carries the port mode's derivative by the materials
+    # and laws of a port face region; the sheets and Impedance values beside a
+    # face, and the coupling Q by a face input, name the inputs the port reads
+    # and send the user to `gfem.Driven` (past any refusal of the solve itself)
     monkeypatch.setattr(eigen_rule, "_check_supported", lambda _model: None)
     model = gfem.Model(
         mesh,
@@ -1044,12 +1044,27 @@ def test_an_eigenmode_refuses_the_port_face_design_a_driven_solve_differentiates
         model, gfem.Eigenmode(target=8e9), gfem.SolverOptions()
     )
     driven = DrivenRule(model, gfem.Driven(frequency=[8e9]), gfem.SolverOptions())
+    # the materials and laws of a port face region differentiate (the port
+    # pass at the complex eigenvalue)
     for kind in [
         ("material", "dielectric", "eps_r"),
+        ("material", "dielectric", "mu_r"),
         ("law", "dielectric", "eps_inf"),
-        ("boundary", 1, "fill", "fill"),
-        ("boundary", 1, "inductance"),
     ]:
+        assert eigen.unsupported_input(kind) is None
+        assert driven.unsupported_input(kind) is None
+    # the coupling Q reads the port mode: refused with the remedy, the
+    # eigenfrequency and a non-face input stay
+    face = eigen.nondifferentiable_output(
+        "q_port", frozenset({("material", "dielectric", "eps_r")})
+    )
+    assert face is not None
+    assert "model.materials['dielectric'].eps_r" in face
+    assert "wave port face" in face
+    assert "stop_gradient" in face
+    assert eigen.nondifferentiable_output("omega") is None
+    # the sheet fill and Impedance values beside a port face stay refused
+    for kind in [("boundary", 1, "fill", "fill"), ("boundary", 1, "inductance")]:
         with pytest.raises(gfem.PortGeometryError) as raised:
             eigen.unsupported_input(kind)
         message = str(raised.value)

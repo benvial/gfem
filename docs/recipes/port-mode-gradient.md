@@ -279,7 +279,10 @@ plt.show()
 
 ## Limits
 
-- **Eigenmode.** A design at a wave port face raises
+- **Eigenmode.** The materials and laws of a region at a wave port face
+  differentiate in the eigenfrequency (and, for materials, the mode-field
+  ratios but `q_port`); a sheet's
+  fill or an `Impedance` value beside a face raises
   {py:obj}`gfem.PortGeometryError` in an {py:obj}`gfem.Eigenmode` solve (a
   driven solve differentiates it); so does a move of a face out of its plane,
   which `sliding_ports` otherwise allows within it.

@@ -98,6 +98,7 @@ __all__ = [
     "FaceForms",
     "PortPass",
     "PortResult",
+    "add_laws",
     "pullback_row",
 ]
 
@@ -915,7 +916,7 @@ class PortPass:
             if material_pairs:
                 cot.add(kernel_row.explicit(material_pairs))
             total.add(cot)
-            _add_laws(laws, section, cot, row.omega)
+            add_laws(laws, section, cot, row.omega)
             if self.wants_frequency:
                 omega_bar[n] = _frequency_term(
                     space, k0, bars, norms, triples, slope=forms.slope(row.omega)
@@ -1018,8 +1019,8 @@ class _Context:
     rules: list[tuple[np.ndarray, np.ndarray] | None]
 
 
-def _add_laws(
-    laws: dict[tuple, float], section: Any, cot: SectionCotangents, omega: float
+def add_laws(
+    laws: dict[tuple, float], section: Any, cot: SectionCotangents, omega: complex
 ) -> None:
     r"""Add one row's law-parameter cotangents (``omega`` in rad/s) to ``laws``.
 
