@@ -1429,7 +1429,8 @@ _codec.register(
     omitted={"polarization": None, "bend": None},
 )
 # the planes that cut a line port, its blends, its layer grids and its bend:
-# only when set, so a straight line port is written and keyed as before
+# only when set, so a straight line port is written and keyed as before; its
+# region names likewise, so a section saved without them reads and writes alike
 _codec.register(
     LineSection,
     omitted={
@@ -1441,6 +1442,8 @@ _codec.register(
         "grids": (),
         "grid_index": None,
         "grid_rho": None,
+        "regions": (),
+        "region_index": None,
     },
 )
 _codec.register(Job, from_args=_job_from_args, names=("model", "problem", "options"))
