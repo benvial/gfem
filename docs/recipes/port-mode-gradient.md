@@ -280,12 +280,12 @@ plt.show()
 ## Limits
 
 - **Eigenmode.** The materials and laws of a region at a wave port face
-  differentiate in the eigenfrequency (and, for materials, the mode-field
-  ratios but `q_port`); a sheet's
-  fill or an `Impedance` value beside a face raises
-  {py:obj}`gfem.PortGeometryError` in an {py:obj}`gfem.Eigenmode` solve (a
-  driven solve differentiates it); so does a move of a face out of its plane,
-  which `sliding_ports` otherwise allows within it.
+  differentiate in the {py:obj}`gfem.Eigenmode` frequencies and Q, and the
+  materials in the mode-field ratios but `q_port` (a law's parameters stay
+  refused there). A sheet's fill or an `Impedance` value beside a face raises
+  {py:obj}`gfem.PortGeometryError` (a driven solve differentiates it); so does
+  a move of a face out of its plane, which `sliding_ports` otherwise allows
+  within it.
 - **Diagnostics.** `residual` raises {py:obj}`gfem.NonDifferentiableError`
   with a design at the face (wrap it in `jax.lax.stop_gradient`);
   {py:obj}`gfem.characteristic_impedance` is differentiable except by node

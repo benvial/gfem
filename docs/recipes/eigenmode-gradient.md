@@ -237,14 +237,16 @@ How gfem itself is checked: {doc}`../verification`.
   gradient, curved meshes for one by node coordinates; the frequencies still
   differentiate ({doc}`../capabilities`). On a periodic or Bloch model a
   lumped value and a wave port's `q_port` also raise.
-- **Wave ports.** The materials and permittivity or permeability laws of a
-  region touching a wave port face differentiate in the eigenfrequency (the
-  port mode's own derivative is carried), and the materials in the ratios other
-  than `q_port`. A sheet's fill or an `Impedance` value beside a port face
-  raises `gfem.PortGeometryError` (a driven solve differentiates it), and a
-  wave port's `q_port` by a face region raises
-  `gfem.NonDifferentiableError`. A wave port's `q_port` also raises `gfem.NonDifferentiableError` for a mode with no amplitude
-  on the port or degenerate port modes: differentiate `omega` there.
+- **Wave ports.** The materials and the permittivity or permeability laws of a
+  region touching a wave port face differentiate in the eigenfrequency and Q
+  (`omega`), the port mode's own derivative included; the mode-field ratios
+  differentiate by those materials, but by a law's parameters they stay refused
+  like any dispersive model's. A wave port's `q_port` by a face region raises
+  `gfem.NonDifferentiableError`, as it does for a mode with no amplitude on the
+  port or degenerate port modes: differentiate `omega` there. A sheet's fill or
+  an `Impedance` value beside a port face raises `gfem.PortGeometryError` (a
+  driven solve differentiates it), and a periodic or Bloch model still refuses
+  a port-face material or law in the mode fields.
 - `Eigenmode.target`, a lumped port's resistance and a `Conductor`'s values
   are not differentiable: keep them constant inside the differentiated function.
 

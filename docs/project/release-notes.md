@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- **Eigenmode gradients through wave port faces.** The materials and permittivity or permeability laws of regions on a wave port face now differentiate in an `Eigenmode`'s frequencies and Q, and the materials in its mode-field ratios but `q_port` ({doc}`../recipes/eigenmode-gradient`).
+
 ## 0.5.0 (2026-12-17)
 
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).
