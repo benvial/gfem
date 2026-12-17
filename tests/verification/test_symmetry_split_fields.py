@@ -637,9 +637,17 @@ def test_plot_field_2d_draws_the_sum_of_the_parts_unfolded_samples(slab):
     plt.close(ax.figure)
 
 
-def test_plot_field_on_a_3d_split_field_raises_the_3d_field_error(split_3d):
-    with pytest.raises(TypeError, match="2D mesh"):
+def test_plot_field_on_a_3d_split_field_draws_a_plane_cut(split_3d):
+    import matplotlib.pyplot as plt
+
+    with pytest.raises(ValueError, match="x=, y= or z="):
         gfem.plot.field(split_3d, component="x")
+    fig, ax = plt.subplots()
+    try:
+        drawn = gfem.plot.field(split_3d, ax=ax, component="x", x=-0.173 * W)
+        assert drawn.get_array().size > 0
+    finally:
+        plt.close(fig)
 
 
 def test_plot_3d_scenes_draw_a_split_field(split_3d):
