@@ -287,7 +287,8 @@ class LineSection:
 
         Raises:
             ValueError: A frequency lies on a lossless pole of a law or of an
-                end of a blend, or a law or blend region has Re eps <= 0 there.
+                end of a blend, or a law, law-end grid or blend region has
+                Re eps <= 0 there (a line port admits no metal).
         """
         from gfem._port_section import check_blend_frequencies, check_law_frequencies
 
@@ -318,7 +319,7 @@ class LineSection:
                 out[rows] = self.grid_eps_at(g, rows, 2 * math.pi * f).real.min(axis=1)
             return out
 
-        check_blend_frequencies(self.port, grids, index, lowest, frequencies)
+        check_blend_frequencies(self.port, grids, index, lowest, frequencies, line=True)
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Coordinates along ``t`` ``(n,)`` and distances along ``n`` of points (m)."""
