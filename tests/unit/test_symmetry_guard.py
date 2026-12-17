@@ -298,9 +298,10 @@ def test_guard_row_passes_a_plain_model(plain, call):
 
 def test_the_row_count_is_every_guarded_reader_entry_point():
     # the thermal and the carrier couplings have two entry points each (4),
-    # the field readers (multipoles, current_moments and beam_coupling left) one name
-    # each (20) and the heat flow readers two (heat_flow,
-    # heat_flow_per_length); cad_morph is tested below
+    # the field readers (multipoles, current_moments and beam_coupling dropped
+    # from the guard: they now accept planes) one name each (20) and the heat
+    # flow readers two (heat_flow, heat_flow_per_length); cad_morph is tested
+    # below
     names = {name for name, *_ in ROWS}
     assert len(names) == len(ROWS) == 4 + 20 + 2
 

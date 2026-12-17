@@ -383,7 +383,8 @@ def far_field(
             or `jax.vmap` (name the regions, or call outside `jax.jit`).
         KeyError: ``name`` is neither an excited port nor a source.
         RegionNotFoundError: A named region does not exist.
-        ValueError: No field of ``name`` was kept, or ``name`` is a dipole of
+        ValueError: A kept field was not solved on this model's symmetry
+            planes; no field of ``name`` was kept, or ``name`` is a dipole of
             a ``Driven(source_fields=False)`` solve, whose field was not
             solved; the model has no background, no PML layer and no
             `gfem.Absorbing` face, or `gfem.Periodic` pairs; ``theta`` and
@@ -891,7 +892,7 @@ class _FarFieldKernel(RoleKernel):
         rhat = self.basis[0][keep]
         k_s = omega / const.c * np.where(rhat[:, 2] >= 0, index[1], index[0])
         theta_all, phi_all, image_weights = ff.orbit(
-            rhat, layer.planes, k_s, phi=phi[keep]
+            rhat, layer.planes, k_s, phi=phi[keep], theta=theta[keep]
         )
         count, m = image_weights.shape[:2]
         waves = (

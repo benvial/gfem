@@ -925,7 +925,8 @@ def multipoles(
         TypeError: ``result`` or ``model`` is of the wrong type; ``lmax`` is
             not an integer.
         KeyError: ``source`` is not a column of the result.
-        ValueError: ``origin`` is not three finite numbers; ``lmax`` is
+        ValueError: A kept field was not solved on this model's symmetry
+            planes; ``origin`` is not three finite numbers; ``lmax`` is
             below 2 or above what a source inside the far-field layer
             radiates; ``source`` is a port or a dipole (read
             `gfem.far_field`); the result keeps no field of it, or no
@@ -934,7 +935,8 @@ def multipoles(
             or not positive and finite; a scatterer reaches the truncation
             layer or a wave port.
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
-            or PMC wall beside the physical region.
+            or PMC wall beside the physical region that is not declared as a
+            symmetry plane.
         NonDifferentiableError: ``origin`` or ``intensity`` is traced; a design
             reaches the truncation layer; the node coordinates are traced on a
             result of a distributed solve.
@@ -1128,12 +1130,14 @@ def current_moments(
             `gfem.Driven`), or index the kept fields by row.
         TypeError: ``result`` or ``model`` is of the wrong type.
         KeyError: ``source`` is not a column of the result.
-        ValueError: ``origin`` is not three finite numbers; ``source`` is a
+        ValueError: A kept field was not solved on this model's symmetry
+            planes; ``origin`` is not three finite numbers; ``source`` is a
             port or a dipole (read `gfem.far_field`); the result keeps no
             field of it; the model has no background; a scatterer reaches the
             truncation layer or a wave port.
         NotImplementedError: A 2D mesh; a lossy or layered background; a PEC
-            or PMC wall beside the physical region; a surface current or a
+            or PMC wall beside the physical region that is not declared as a
+            symmetry plane; a surface current or a
             permeability contrast in the scatterer.
         NonDifferentiableError: ``result``, ``model`` or ``origin`` is traced.
     """

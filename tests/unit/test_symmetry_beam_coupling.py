@@ -363,3 +363,49 @@ def test_b4_a_physical_pec_wall_violated_by_an_image_beam_raises(ground_box):
     _check(with_plane, bump, images=((np.eye(3), np.zeros(3), 1),))
     with pytest.raises(ValueError, match=r"PEC wall.*tangential electric field"):
         _check(with_plane, bump)
+
+
+# --- a beam crossing a declared plane --------------------------------------------
+
+
+def test_a_beam_crossing_a_declared_plane_is_refused_not_given_an_entrance(ground_box):
+    from gfem._engine.incident import region_of
+
+    with_plane, _ = ground_box
+    mesh = with_plane.mesh
+    tets = np.asarray(mesh.tetrahedra)
+    pml = np.zeros(len(tets), bool)
+    for region in with_plane.pml.regions:
+        pml[mesh.elements(region)] = True
+    # along x through the PMC plane x = 0: the beam enters the meshed face
+    # x = -L as +P and its image leaves it as -P, so the faces' power sums to
+    # round-off whatever the entrance
+    along_x = gfem.GaussianBeam(
+        "along",
+        waist=1 * UM,
+        focus=(0.0, 0.0, 1 * UM),
+        theta=math.pi / 2,
+        phi=0.0,
+        polarization="TE",
+    )
+    with pytest.raises(ValueError, match="crosses a declared symmetry plane"):
+        bc._entrance(
+            with_plane,
+            support=np.ones(len(tets), bool),
+            pml=pml,
+            beam=along_x,
+            frequency=BOX_F,
+            nodes=np.asarray(mesh.nodes),
+            regions=region_of(mesh),
+            images=bc._images(with_plane),
+        )
+
+
+def test_the_clipping_warning_names_the_callers_file():
+    from gfem import _beam_coupling
+
+    # the warning is raised several gfem frames below the call: it is
+    # attributed to the first frame outside the package, this file
+    with pytest.warns(UserWarning, match="clips it") as record:
+        _beam_coupling._warn_clipped(BEAM, "carries 0.5 W", FREQUENCY)
+    assert record[0].filename == __file__

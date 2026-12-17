@@ -96,7 +96,9 @@ def test_the_image_of_the_stack_test_field_is_the_field_of_the_image_direction(
     m, count = len(theta), len(group)
     assert th.shape == ph.shape == (count * m,)
     assert weights.shape == (count, m, 2)
-    # a sign and a unit phase times a sign of the polarization
+    # a sign and a unit phase times a sign of the polarization: unit phase
+    # times dot products of unit vectors, each a few eps (1e-16) off, so
+    # 1e-14 keeps about 20x margin
     np.testing.assert_allclose(np.abs(weights), 1.0, rtol=0, atol=1e-14)
 
     low = stack.ground if stack.ground is not None else -0.3 * UM
@@ -128,6 +130,7 @@ def test_a_vertical_plane_maps_theta_to_theta_and_phi_to_minus_phi():
     )
     th, _, weights = ffe.orbit(rhat, (plane,), np.zeros(2), phi=phi)
     # k_s = 0 switches the phase off: only the signs of the bases remain
+    # (dot products of unit vectors, a few eps each: atol 1e-14 keeps ~20x margin)
     np.testing.assert_allclose(weights[0], 1.0, rtol=0, atol=1e-14)
     np.testing.assert_allclose(weights[1][:, 0], 1.0, rtol=0, atol=1e-14)
     np.testing.assert_allclose(weights[1][:, 1], -1.0, rtol=0, atol=1e-14)

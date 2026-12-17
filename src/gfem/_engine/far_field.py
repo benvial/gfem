@@ -367,6 +367,7 @@ def orbit(
     planes: tuple[Ground, ...],
     k_s: np.ndarray,
     phi: np.ndarray | None = None,
+    theta: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     r"""The directions the planes' images read, and the weights that combine them.
 
@@ -397,17 +398,22 @@ def orbit(
     The image's :math:`\phi` is the one of the reflected horizontal unit
     vector :math:`R(\cos\phi, \sin\phi, 0)`, which equals
     :math:`\operatorname{arctan2}` of the image off the axis and keeps
-    :math:`c_\theta, c_\phi = \pm1` on it.
+    :math:`c_\theta, c_\phi = \pm1` on it. Likewise ``theta`` (``(m,)``) is
+    the directions' own polar angle: a vertical plane keeps it and a
+    horizontal one maps it to :math:`\pi - \theta`, so that the identity image
+    is the direction as given; without, it is :math:`\arccos\hat r_z`.
     """
     group = [(np.eye(3), np.zeros(3), 1), *reflections(planes)]
-    theta_in = np.arccos(np.clip(rhat[:, 2], -1, 1))
+    theta_in = np.arccos(np.clip(rhat[:, 2], -1, 1)) if theta is None else theta
     phi_in = np.arctan2(rhat[:, 1], rhat[:, 0]) if phi is None else phi
     _, theta0, phi0 = directions(theta_in, phi_in)
     angles, weights = [], []
     around = np.stack([np.cos(phi_in), np.sin(phi_in), np.zeros(len(phi_in))], -1)
     for rot, shift, sigma in group:
         image = rhat @ rot
-        theta = np.arccos(np.clip(image[:, 2], -1, 1))
+        # the walls are axis-aligned: R_zz is +1 for the vertical planes
+        # and -1 once a horizontal one is in the product
+        theta = theta_in if rot[2, 2] > 0 else np.pi - theta_in
         turned = around @ rot
         phi = np.arctan2(turned[:, 1], turned[:, 0])
         _, theta1, phi1 = directions(theta, phi)

@@ -359,6 +359,25 @@ def _face_flux(
     return normal, centroid, flux
 
 
+def crossing_share() -> float:
+    """The share of the images' absolute power below which they cancel."""
+    from gfem._beam_coupling import CROSSING
+
+    return CROSSING
+
+
+def crossing_error(
+    beam: GaussianBeam | LaguerreGaussianBeam | IncidentField,
+) -> ValueError:
+    """The refusal of a beam that crosses a declared symmetry plane."""
+    return ValueError(
+        f"The beam {beam.name!r} crosses a declared symmetry plane: the image "
+        "beams carry power in and out of the meshed part through the same face "
+        "and cancel, so the layer's power does not fix its entrance or the "
+        "coupling's normalization. Read it on a model without that plane."
+    )
+
+
 def _entrance(
     model: Model,
     *,
@@ -389,15 +408,23 @@ def _entrance(
         regions=regions,
         images=images,
     )
-    flux = flux.sum(axis=0)
     extent = float(np.ptp(nodes, axis=0).max())
     keys = np.round(
         np.column_stack([normal, np.sum(normal * centroid, axis=1) / extent]) / _PLANE
     ).astype(np.int64)
     _, group = np.unique(keys, axis=0, return_inverse=True)
     group = group.reshape(-1)
-    power = np.bincount(group, weights=flux)
+    # one row per image beam: a beam crossing a declared plane enters the
+    # meshed face as +P and its image as -P, which the sum would hide
+    per_image = np.stack([np.bincount(group, weights=row) for row in flux])
+    power = per_image.sum(axis=0)
     best = int(np.argmax(power))
+    if len(images) > 1:
+        # compared with the busiest plane, so a plane that only the round-off
+        # of a cancelling pair ranks first is no entrance either
+        scale = float(np.abs(per_image).sum(axis=0).max())
+        if abs(power[best]) < crossing_share() * scale:
+            raise crossing_error(beam)
     if not power[best] > 0:
         raise ValueError(
             f"The beam {beam.name!r} carries no power into the model through its "
@@ -448,8 +475,8 @@ def _check_walls(
     PEC (PMC) wall adds no term when the beam's tangential :math:`E`
     (:math:`\nabla\times E`) vanishes on it, to `CONTACT` of its peak in
     the layer. A physical wall is the orbit of the meshed one, so every
-    image beam of the layer's declared planes must satisfy it there, each
-    against its own peak, and the worst counts. The faces a declared plane
+    image beam of the layer's declared planes must satisfy it there, all
+    against one peak: the largest over the images. The faces a declared plane
     cuts are no wall (`gfem._engine.far_field.layer_walls` drops them): the
     beam need not satisfy them.
     """
@@ -492,8 +519,9 @@ def _check_walls(
         n = np.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0])
         n /= np.linalg.norm(n, axis=1)[:, None]
         points = np.concatenate([x.mean(axis=1), *(x[:, j] for j in range(3))])
+        peak = max(*(per[kind] for per in scale), 1e-300)
         ratio = 0.0
-        for g, image in enumerate(layer.images):
+        for image in layer.images:
             e, curl = image_values(
                 *_incident.field_and_curl(
                     beam, layer.material, points @ image[0].T + image[1], frequency
@@ -502,9 +530,7 @@ def _check_walls(
             )
             value = e if kind == "PEC" else curl
             tangential = np.cross(np.tile(n, (4, 1)), value)
-            ratio = max(
-                ratio, float(np.abs(tangential).max() / max(scale[g][kind], 1e-300))
-            )
+            ratio = max(ratio, float(np.abs(tangential).max() / peak))
         if ratio > CONTACT:
             what = "electric field" if kind == "PEC" else "magnetic field"
             raise ValueError(
