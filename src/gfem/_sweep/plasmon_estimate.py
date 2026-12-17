@@ -52,6 +52,7 @@ import scipy.constants
 
 from gfem._line_section import LineSection
 from gfem._port_section import PortSection, shared_edges
+from gfem._symmetry import is_pec, is_split
 
 __all__ = ["PlasmonEstimate", "plasmon_estimate"]
 
@@ -300,7 +301,9 @@ def _pmc_targets(section: PortSection, points: np.ndarray, triangles: np.ndarray
     metal rays would not see them. Planes with the wall ``"both"`` are not
     targets (the section is solved per sector).
     """
-    planes = [p for p, _ in section.symmetry_planes if p.wall == "PMC"]
+    planes = [
+        p for p, _ in section.symmetry_planes if not is_split(p) and not is_pec(p)
+    ]
     if not planes:
         return np.empty((0, 2)), np.empty((0, 2)), np.empty((0, 2))
     _, keys = _edge_keys(triangles, len(points))
