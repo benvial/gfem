@@ -35,6 +35,7 @@ import scipy.constants as const
 from jax.interpreters import partial_eval
 
 from gfem._checks import check_fixed
+from gfem._sweep.port_paths import PLANE_TOLERANCE as _PLANE
 from gfem.errors import NonDifferentiableError
 
 if TYPE_CHECKING:
@@ -46,8 +47,6 @@ __all__ = ["line_impedance"]
 # (relative to the line's length) is not made: the piece would be a sliver at
 # the round-off of the plane check, 1e-5 of the length, far above it.
 _SLIVER = 1e-9
-# The line port's plane tolerance (`gfem._sweep.port_paths.path_rule`).
-_PLANE = 1e-5
 
 
 def _path(value: Any, what: str, *, points: int | None) -> np.ndarray:
@@ -233,6 +232,7 @@ def line_impedance(
         )
     if amps_path is not None:
         along = _on_line(section, amps_path, "current_path", mode.port)
+        _segment_of(section, along, "current_path", mode.port)
         amps = jnp.asarray(field.at(amps_path))[:, 0]
     power = None
     if volts is None or amps is None:
@@ -247,7 +247,9 @@ def _power(
 
     A concrete mode's is the number its normalization used (`LineReduction.power`
     on the basis and coordinates); a traced mode's is the sum of
-    :math:`|u|^2/\varepsilon_r` over the quadrature columns of the section, in JAX.
+    :math:`|u|^2/\varepsilon_r` in JAX over the rule the normalization sums on
+    (degree :math:`2p`, the one a layer grid's density is read at), so a layer grid
+    beside the line weighs the power as the solve's own does.
     """
     from gfem._engine.line_mode import LineReduction
     from gfem._mode_overlap import _columns
@@ -267,7 +269,7 @@ def _power(
                 ]
             )
         )
-    cols = _columns(space)
+    cols = _columns(space, -space.order)
     n_el, n_q = cols.measure.shape
     assert cols.line_points is not None  # noqa: S101 - a line's columns
     vector = jnp.asarray(field._vector)  # noqa: SLF001

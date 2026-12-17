@@ -353,3 +353,204 @@ def test_a_bent_line_port_is_refused(tmp_path):
     mode = gfem.solve(model, problem, options=OPTIONS)
     with pytest.raises(NotImplementedError, match="bent"):
         gfem.characteristic_impedance(mode, voltage_path=((0.0, 0.0), (1e-3, 0.0)))
+
+
+# --- a layer grid beside the line, mixed regions, traced mu_r ----------------------
+
+
+def grid_mode(rho, mesh, grid):
+    """The Hz mode of ``port1`` with the ``feed`` region a layer-grid design."""
+    feed = gfem.MaterialField.interpolate(
+        grid.to_elements(rho),
+        gfem.Material(eps_r=2.0, tan_delta=0.01),
+        gfem.Material(eps_r=4.0),
+        scheme="linear",
+    )
+    model = gfem.Model(
+        mesh,
+        materials={"feed": feed, "design": gfem.Material(eps_r=4.0)},
+        ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+    )
+    return gfem.solve(
+        model, gfem.PortMode("p1", [F], polarization="Hz"), options=OPTIONS
+    )
+
+
+@pytest.fixture(scope="module")
+def grid_case(mesh):
+    from gfem import design
+
+    grid = design.LayerGrid(mesh, "feed", pitch=1e-3)
+    rng = np.random.default_rng(1)
+    return grid, 0.2 + 0.6 * rng.random(grid.shape), rng.standard_normal(grid.shape)
+
+
+@pytest.mark.parametrize("kind", ["PV", "PI"])
+def test_the_traced_power_beside_a_layer_grid_is_the_solves_own(mesh, grid_case, kind):
+    """The power impedances of a traced mode equal the concrete ones, rtol 1e-10.
+
+    The traced power must be summed on the rule and the density the solve's
+    normalization used (a layer grid's density is read per quadrature point, so a
+    finer rule gives another number, 1e-4 apart). Both then sum the same
+    products: round-off only (1e-15 per operation, a few hundred operations, the
+    1e-12 eigensolver residual as the floor).
+    """
+    grid, rho, _ = grid_case
+    concrete = complex(np.asarray(z_of(grid_mode(rho, mesh, grid), kind))[0])
+
+    def objective(r, part):
+        z = z_of(grid_mode(r, mesh, grid), kind)[0]
+        return jnp.real(z) if part == "re" else jnp.imag(z)
+
+    re, _ = jax.value_and_grad(objective)(jnp.asarray(rho), "re")
+    im, _ = jax.value_and_grad(objective)(jnp.asarray(rho), "im")
+    assert complex(float(re), float(im)) == pytest.approx(concrete, rel=1e-10)
+
+
+@pytest.mark.parametrize("kind", ["PV", "PI"])
+def test_the_density_gradient_beside_a_layer_grid_matches_finite_differences(
+    mesh, grid_case, kind
+):
+    """$\\nabla Z\\cdot d$ against a central difference along a random $d$, rtol 1e-6.
+
+    Step h = 1e-4 on densities of order one: truncation $h^2 f'''/6$ is about
+    1e-9 relative, round-off (the 1e-12 eigensolver residual over h) about 1e-8;
+    the tolerance leaves a factor 100 over the larger.
+    """
+    grid, rho, d = grid_case
+    d = d * grid.sampled
+
+    def value(r):
+        return jnp.real(z_of(grid_mode(r, mesh, grid), kind)[0])
+
+    h = 1e-4
+    fd = (
+        float(value(jnp.asarray(rho + h * d))) - float(value(jnp.asarray(rho - h * d)))
+    ) / (2 * h)
+    grad = jax.grad(value)(jnp.asarray(rho))
+    assert float(jnp.sum(grad * d)) == pytest.approx(fd, rel=1e-6)
+
+
+def test_a_current_point_in_a_gap_of_the_line_is_refused():
+    """A point between two segments of the line reads no field: it is not 0 A."""
+    from types import SimpleNamespace
+
+    from gfem._line_impedance import _on_line, _segment_of
+
+    section = SimpleNamespace(
+        points=np.array([0.0, 1.0, 2.0, 3.0]),
+        segments=np.array([[0, 1], [2, 3]]),
+        diameter=3.0,
+        to_local=lambda p: (np.asarray(p)[:, 1], np.zeros(len(p))),
+    )
+    along = _on_line(section, np.array([[0.0, 1.5]]), "current_path", "p1")
+    with pytest.raises(ValueError, match="no segment"):
+        _segment_of(section, along, "current_path", "p1")
+
+
+@pytest.fixture(scope="module")
+def slab(tmp_path_factory):
+    path = write_slab(
+        tmp_path_factory.mktemp("slab") / "slab.msh",
+        0.4,
+        0.4,
+        h_core=0.1,
+        h_clad=0.2,
+    )
+    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    n_core, n_clad = len(mesh.elements("core")), len(mesh.elements("clad"))
+    rng = np.random.default_rng(0)
+    return mesh, 4.0 + 0.5 * rng.random(n_core), 1.5 + 0.3 * rng.random(n_clad)
+
+
+SLAB_F = 3e14
+# a voltage path from the cladding across the core interface, a point in the core
+SLAB_V = ((0.0, -0.5e-6), (0.0, 0.1e-6), (0.0, 0.45e-6))
+SLAB_I = (0.0, 0.05e-6)
+SLAB_PATHS = {
+    "PV": {"voltage_path": SLAB_V},
+    "PI": {"current_path": SLAB_I},
+    "VI": {"voltage_path": SLAB_V, "current_path": SLAB_I},
+}
+
+
+def slab_z(slab, kind, core, clad, mu=1.0):
+    mesh, _, _ = slab
+    n = len(mesh.elements("core"))
+    model = gfem.Model(
+        mesh,
+        materials={
+            "core": gfem.MaterialField(
+                eps_r=core, tan_delta=jnp.full(n, 0.01), mu_r=jnp.full(n, mu)
+            ),
+            "clad": gfem.MaterialField(eps_r=clad),
+        },
+        boundaries=(gfem.Absorbing("outer"),),
+        ports=(gfem.WavePort("p1", "port1"), gfem.WavePort("p2", "port2")),
+    )
+    mode = gfem.solve(
+        model, gfem.PortMode("p1", [SLAB_F], polarization="Hz"), options=OPTIONS
+    )
+    return gfem.characteristic_impedance(mode, **SLAB_PATHS[kind])[0]
+
+
+@pytest.mark.parametrize("kind", ["PV", "PI", "VI"])
+def test_per_element_core_and_cladding_gradients_match_finite_differences(slab, kind):
+    """Both per-element regions, a voltage path across their interface; rtol 1e-6.
+
+    Directional derivative against a central difference, h = 1e-4 along a
+    standard-normal direction on permittivities of order 1-4: truncation about
+    1e-8 relative, round-off (1e-12 solver residual over h) about 1e-8; the
+    tolerance keeps a factor 100. The measured error was about 1e-9.
+    """
+    _, core, clad = slab
+    rng = np.random.default_rng(3)
+    dc, dl = rng.standard_normal(core.shape), rng.standard_normal(clad.shape)
+
+    def value(c, cl):
+        return jnp.real(slab_z(slab, kind, c, cl))
+
+    grad_c, grad_l = jax.grad(value, argnums=(0, 1))(
+        jnp.asarray(core), jnp.asarray(clad)
+    )
+    h = 1e-4
+    fd = (
+        float(value(jnp.asarray(core + h * dc), jnp.asarray(clad + h * dl)))
+        - float(value(jnp.asarray(core - h * dc), jnp.asarray(clad - h * dl)))
+    ) / (2 * h)
+    assert float(grad_c @ dc + grad_l @ dl) == pytest.approx(fd, rel=1e-6)
+
+
+@pytest.mark.parametrize("kind", ["PV", "PI", "VI"])
+def test_the_permeability_gradient_matches_finite_differences(slab, kind):
+    """A traced $\\mu_r$ of the core; central difference h = 1e-4, rtol 1e-5.
+
+    Truncation and round-off as above (about 1e-8); the probe measured 4e-7 (the
+    eigenvalue's own conditioning), so the tolerance keeps a factor 25.
+    """
+    _, core, clad = slab
+
+    def value(mu):
+        return jnp.real(slab_z(slab, kind, jnp.asarray(core), jnp.asarray(clad), mu))
+
+    h = 1e-4
+    fd = (float(value(1.2 + h)) - float(value(1.2 - h))) / (2 * h)
+    assert float(jax.grad(value)(1.2)) == pytest.approx(fd, rel=1e-5)
+
+
+def test_the_current_point_is_checked_against_the_segments_of_the_line(
+    mesh, monkeypatch
+):
+    """The impedance asks for the current point's segment, so a gap refuses it."""
+    import gfem._line_impedance as module
+
+    asked = []
+    real = module._segment_of
+
+    def spy(section, along, what, name):
+        asked.append(what)
+        return real(section, along, what, name)
+
+    monkeypatch.setattr(module, "_segment_of", spy)
+    z_of(hz_mode(mesh), "PI")
+    assert asked == ["current_path"]

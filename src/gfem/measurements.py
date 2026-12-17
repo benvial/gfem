@@ -611,7 +611,10 @@ def _layer_energy(
 def _segment_frame(
     nodes: jax.Array, mesh: Mesh, g: _SurfaceGeometry
 ) -> tuple[jax.Array, jax.Array]:
-    """Unit normals ``(t, 3)`` (``t x z``, in the plane) and weights ``(t, q)`` in m."""
+    r"""Unit normals ``(t, 3)`` and weights ``(t, q)`` in m.
+
+    The normal is :math:`\hat t\times\hat z`, in the plane.
+    """
     v = nodes[mesh.surface_elements[g.triangles]]
     tangent = v[:, 1] - v[:, 0]
     length = jnp.linalg.norm(tangent, axis=1)
