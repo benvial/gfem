@@ -1724,7 +1724,10 @@ class EigenmodeRule:
         """Why a wave port's ``q_port`` has no gradient by ``kinds``, or ``None``.
 
         Its modal power reads the port mode, whose derivative by a material or
-        law of a region on the port face the coupling Q does not carry.
+        law of a region on the port face the coupling Q does not carry. The
+        refusal is by output name, so it covers every coupled port's ``q_port``
+        (a lumped port's Q too) once such an input is wanted: the cotangent of
+        one port's row is not seen at trace time.
         """
         face = sorted(
             (
@@ -1946,6 +1949,16 @@ class EigenmodeRule:
         """
         if not columns or not self._wave_ports:
             return []
+        if wanted is None and (
+            self._periodic_surfaces or self.problem.wave_vector is not None
+        ):
+            # a wanted face input is refused at trace time there
+            # (`unsupported_input`); without the wanted set the pass would
+            # run unverified on a periodic cell
+            raise PortModeError(
+                "the eigenmode gradient of the wave port term is not verified "
+                "on a periodic model, and the wanted inputs are not known"
+            )
         kinds = (
             None
             if wanted is None

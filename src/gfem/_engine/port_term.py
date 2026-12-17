@@ -49,6 +49,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants
 import scipy.linalg
+import scipy.sparse as sp
 
 from gfem._boundaries import WavePort, lead_port, wave_port_label, wave_port_surfaces
 from gfem._engine import terms
@@ -347,8 +348,12 @@ class PortTerm:
 
     # --- evaluation -------------------------------------------------------------
 
-    def at(self, k: complex) -> PortTermValue:
+    def at(self, k: complex, *, enrich: bool = True) -> PortTermValue:
         """The term at the complex wavenumber ``k`` (per file unit).
+
+        With ``enrich=False`` the basis is never changed (the gradient's
+        read-only evaluation at a wavenumber the forward did not visit): a
+        pair over the guard is refused instead of enriched.
 
         Raises:
             NotImplementedError: The cross-section has an absorbing edge
@@ -370,15 +375,15 @@ class PortTerm:
             if not bad:
                 break
             self._refuse_ambiguous(k, pairs, bad, floor)
-            if attempt == _ENRICHMENTS:
+            if attempt == _ENRICHMENTS or not enrich:
                 raise PortTermRefusalError(
                     self.label,
                     k,
                     f"{self.label}: the port mode at the complex wavenumber "
                     f"{k:.6g} per file unit has a backward error "
                     f"{max(pairs[i][2] for i in bad):.1e} above the port mode "
-                    f"tolerance {self.tolerance:.1e} after {_ENRICHMENTS} exact "
-                    "solves.",
+                    f"tolerance {self.tolerance:.1e} after "
+                    f"{_ENRICHMENTS if enrich else 0} exact solves.",
                 )
             self._enrich(k, pairs, bad)
         value = self._value(k, pairs, d_theta)
@@ -388,7 +393,7 @@ class PortTerm:
         return value
 
     def exact_modes(
-        self, k: complex
+        self, k: complex, pencil: tuple[sp.spmatrix, sp.spmatrix] | None = None
     ) -> list[tuple[np.ndarray, complex, complex, Factor]]:
         r"""Each port's mode at ``k`` on the full pencil, as the forward tracked it.
 
@@ -396,7 +401,13 @@ class PortTerm:
         is followed) is lifted to the section's free DOFs and polished by one
         Newton step on the pencil at the complex ``k``
         (`gfem._engine.port_mode_adjoint.polish`), preconditioned by a
-        shift-invert factor kept for the mode's adjoint.
+        shift-invert factor kept for the mode's adjoint. The evaluation is
+        read-only (`at` with ``enrich=False``).
+
+        Args:
+            k: The complex wavenumber per file unit.
+            pencil: The section's pencil ``(A, B)`` at ``k`` when the caller
+                has it already.
 
         Returns:
             Per port, ``(x, lam, gamma, factor)``: the pencil vector
@@ -404,8 +415,8 @@ class PortTerm:
             :math:`\lambda`, :math:`\gamma` on the outgoing branch
             (`outgoing`), and the factor of :math:`A - \sigma B` near it.
         """
-        value = self.at(k)
-        a, b = self.modes.pencil.at(complex(k))  # ty: ignore[invalid-argument-type]
+        value = self.at(k, enrich=False)
+        a, b = pencil or self.modes.pencil.at(complex(k))  # ty: ignore[invalid-argument-type]
         out = []
         for m in range(len(self.ports)):
             lam = complex(value.gamma[m] ** 2)
