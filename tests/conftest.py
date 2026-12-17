@@ -232,9 +232,9 @@ def exact_solves(monkeypatch):
     count = [0]
     solve = port_mode._Greedy._solve
 
-    def counted(self, j):
+    def counted(self, j, *args, **kwargs):
         count[0] += 1
-        return solve(self, j)
+        return solve(self, j, *args, **kwargs)
 
     monkeypatch.setattr(port_mode._Greedy, "_solve", counted)
     return count

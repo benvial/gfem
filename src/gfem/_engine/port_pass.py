@@ -86,7 +86,7 @@ from gfem._engine.port_mode_shape import ShapeForm, chain_to_nodes, voltage_eule
 from gfem._engine.port_rows import Mode, ModeValues, Row, RowInputs, sample_factor
 from gfem._engine.sensitivity import FREQUENCY_KIND, Integrated
 from gfem._engine.wave_ports import PortSurfaceCoupling
-from gfem._sweep.port_mode import _branch_gamma, _wavenumbers
+from gfem._sweep.port_mode import _branch_gamma, _k0
 from gfem._sweep.port_paths import path_rule, voltage_row
 from gfem.errors import PortModeError
 
@@ -855,7 +855,7 @@ class PortPass:
             if sample not in factors:
                 factors.clear()
                 factors[sample] = sample_factor(space, freq[sample])
-            k0 = _wavenumbers(section, freq[n])[0]
+            k0 = _k0(section, freq[n])
             pencil = space.pencil.at(k0)
             modes, state = self._modes(context, n, row, pencil, factors[sample])
             a_tr, u_tr = row.traces[position]

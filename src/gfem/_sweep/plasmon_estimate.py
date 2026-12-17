@@ -48,7 +48,7 @@ import numpy as np
 import scipy.constants
 
 from gfem._line_section import LineSection
-from gfem._port_section import PortSection
+from gfem._port_section import PortSection, shared_edges
 
 __all__ = ["PlasmonEstimate", "plasmon_estimate"]
 
@@ -138,24 +138,14 @@ def _plane_geometry(
     metal = eps_nn.real <= 0
     if not metal.any():
         return None
-    points = np.asarray(section.points, float)
-    triangles = np.asarray(section.triangles, np.int64)
-    edges, metal_side, dielectric_side = _interface_edges(triangles, metal)
-    if not len(edges):
+    found = _geometry(section, metal)
+    if found is None:
         return PlasmonEstimate(None, None, None)
-    a, b = points[edges[:, 0]], points[edges[:, 1]]
-    mid = (a + b) / 2
-    normal = _normals(a, b, _centroids(points, triangles[dielectric_side]) - mid)
-    interfaces = (a, b, normal)
-    to_metal = _ray(mid, normal, 1.0, interfaces)
-    to_wall = _ray(mid, normal, 1.0, _pec_targets(section, points, triangles))
-    # the nearer target ends the ray: a wall at s mirrors a gap 2 s
-    gaps = np.where(to_metal <= to_wall, to_metal, 2 * to_wall)
-    films = _ray(mid, normal, -1.0, interfaces)
+    metal_side, dielectric_side, gap, film = found
     ed = _largest_permittivity(
         np.asarray(eps_tt)[dielectric_side], eps_nn[dielectric_side]
     )
-    return _narrowest(gaps), _narrowest(films), ed, eps_nn[metal_side]
+    return gap, film, ed, eps_nn[metal_side]
 
 
 def _line_geometry(
@@ -199,6 +189,40 @@ def _narrowest(lengths: np.ndarray) -> float | None:
     return float(lengths.min()) if np.isfinite(lengths).any() else None
 
 
+def _geometry(section: PortSection, metal: np.ndarray):
+    r"""``(metal_side, dielectric_side, gap, film)`` of ``section``'s metal mask.
+
+    The rays read the mesh and the mask only, so every frequency of a sweep
+    that leaves the mask unchanged (an admitted grid does not cross
+    $\operatorname{Re}\varepsilon = 0$) shares one search: it is kept on the
+    section, by mask. ``None`` where the mask has no interface edge.
+    """
+    cache = section._plasmon_geometry  # noqa: SLF001
+    key = metal.tobytes()
+    if key not in cache:
+        cache[key] = _search_geometry(section, metal)
+    return cache[key]
+
+
+def _search_geometry(section: PortSection, metal: np.ndarray):
+    """The interface triangles and the narrowest gap and film (`_geometry`)."""
+    points = np.asarray(section.points, float)
+    triangles = np.asarray(section.triangles, np.int64)
+    edges, metal_side, dielectric_side = _interface_edges(triangles, metal)
+    if not len(edges):
+        return None
+    a, b = points[edges[:, 0]], points[edges[:, 1]]
+    mid = (a + b) / 2
+    normal = _normals(a, b, _centroids(points, triangles[dielectric_side]) - mid)
+    interfaces = (a, b, normal)
+    to_metal = _ray(mid, normal, 1.0, interfaces)
+    to_wall = _ray(mid, normal, 1.0, _pec_targets(section, points, triangles))
+    # the nearer target ends the ray: a wall at s mirrors a gap 2 s
+    gaps = np.where(to_metal <= to_wall, to_metal, 2 * to_wall)
+    films = _ray(mid, normal, -1.0, interfaces)
+    return metal_side, dielectric_side, _narrowest(gaps), _narrowest(films)
+
+
 # --- geometry -------------------------------------------------------------------
 
 
@@ -214,17 +238,12 @@ def _interface_edges(triangles: np.ndarray, metal: np.ndarray):
     Returns ``(edges, metal_side, dielectric_side)``: the pairs and the two
     triangles beside each.
     """
-    sides, keys = _edge_keys(triangles, int(triangles.max()) + 1)  # any bound
-    owner = np.repeat(np.arange(len(triangles)), 3)
-    order = np.argsort(keys, kind="stable")
-    keys, sides, owner = keys[order], sides[order], owner[order]
-    shared = np.flatnonzero(keys[1:] == keys[:-1])
-    first, second = owner[shared], owner[shared + 1]
+    first, second, sides = shared_edges(triangles)
     cross = metal[first] != metal[second]
     first, second = first[cross], second[cross]
     metal_side = np.where(metal[first], first, second)
     dielectric_side = np.where(metal[first], second, first)
-    return sides[shared][cross], metal_side, dielectric_side
+    return sides[cross], metal_side, dielectric_side
 
 
 def _centroids(points: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -320,7 +339,16 @@ def _candidates(ed: complex, em: complex, k0: float, gap, film) -> list[complex]
 
 
 def _bound(n2: complex, ed: complex, em: complex) -> bool:
-    return bool(np.sqrt(n2 - ed).real > 0 and np.sqrt(n2 - em).real > 0)
+    r"""Whether ``n2`` decays into both media: slower than the dielectric's light line.
+
+    :math:`\mathrm{Re}\,n^2 > \mathrm{Re}\,\varepsilon_d` (the principal
+    roots' real parts alone would pass a root with a negative-real
+    :math:`n^2 - \varepsilon_d` off the real axis), and
+    :math:`\mathrm{Re}\,k_{d,m} > 0`.
+    """
+    return bool(
+        n2.real > ed.real and np.sqrt(n2 - ed).real > 0 and np.sqrt(n2 - em).real > 0
+    )
 
 
 def _gap_plasmon(ed: complex, em: complex, x: float, spp: complex) -> complex | None:

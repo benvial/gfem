@@ -145,6 +145,10 @@ from gfem._engine.eigen import (
 )
 from gfem._engine.fields import dof_shape, fe_space, one_process_dofs, rank_piece
 from gfem._engine.input_kinds import input_role
+from gfem._engine.port_term import _CUTOFF as _PORT_CUTOFF
+from gfem._engine.port_term import _HIGH as _PORT_HIGH
+from gfem._engine.port_term import _LOW as _PORT_LOW
+from gfem._engine.port_term import _POINTS as _PORT_POINTS
 from gfem._engine.port_term import PortTerm
 from gfem._engine.runtime import task_manager
 from gfem._engine.sensitivity import (
@@ -2541,35 +2545,29 @@ def _below_cutoff(ports: Sequence[EigenPort]) -> Callable[[float], bool]:
     return below
 
 
-#: The port mode sweep's band around the target, as fractions of it.
-_PORT_BAND = (0.7, 1.4)
-_PORT_BAND_POINTS = 9
-
-
 def _metal_in_section(
     model: Model, port: WavePort, target: float
 ) -> tuple[str, float, float] | None:
     r"""The first (region, frequency, Re eps) of a metal in ``port``'s section.
 
     A law region beside the port's surface with :math:`\mathrm{Re}\,\varepsilon
-    \le 0` at the target or at a point of the port mode sweep's band (the
-    band's points are 9 from at least 0.7 to 1.4 of the target). Reads laws
-    and mesh adjacency only; a traced law is skipped.
+    \le 0` at the target or at a point of the range the port mode sweep solves
+    over (`sweep_band`): from the low end of the cutoff bracket,
+    :math:`f_{\rm low}/f_{\rm cutoff}` times the target, to
+    :math:`f_{\rm high}` times it (the band's own points lie within). The
+    range is sampled at the band's number of points. Reads laws and mesh
+    adjacency only; a traced law is skipped.
     """
     regions = _section_regions(model, port)
     laws = [
-        lr
+        (lr.region, lr.law)
         for lr in dispersion.law_regions(model)
         if lr.region in regions and not is_traced(lr.law)
     ]
-    low, high = _PORT_BAND
-    for f in (target, *np.linspace(low * target, high * target, _PORT_BAND_POINTS)):
-        for lr in laws:
-            eps = complex(lr.law.eps_inf) + dispersion.susceptibility(
-                lr.law, 2 * math.pi * f
-            )
-            if eps.real <= 0:
-                return lr.region, float(f), eps.real
+    low, high = _PORT_LOW / _PORT_CUTOFF, _PORT_HIGH
+    for f in (target, *np.linspace(low * target, high * target, _PORT_POINTS)):
+        if hit := dispersion.metal_laws(laws, float(f)):
+            return hit[0][0], float(f), hit[0][1]
     return None
 
 

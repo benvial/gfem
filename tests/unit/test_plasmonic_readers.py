@@ -8,6 +8,9 @@ numeric check is finiteness (`numpy.isfinite`): no tolerance enters.
 
 from __future__ import annotations
 
+import dataclasses
+
+import jax
 import numpy as np
 import plasmonic_cases as pc
 import pytest
@@ -76,6 +79,63 @@ def test_kerr_reads_a_mim_mode_with_a_linear_metal(mim, mode):
     gap = gfem.Material(eps_r=pc.AIR, nonlinear_index=N2)
     result = gfem.kerr_nonlinearity(mim.with_material("air", gap), mode)
     assert np.all(np.isfinite(np.asarray(result.gamma_nl)))
+
+
+def test_free_carriers_refuses_a_metal_read_for_its_carriers(mim, mode):
+    gold = gfem.Material(eps_r=pc.GOLD, two_photon_absorption=1e-11)
+    with pytest.raises(NotImplementedError, match="gold") as e:
+        gfem.free_carriers(mim.with_material("gold", gold), mode, regions="gold")
+    message = str(e.value)
+    assert "gfem.free_carriers" in message
+    assert "Re eps = -" in message
+    assert "350 THz" in message
+
+
+def test_kerr_refuses_a_metal_crystal_with_principal_indices_under_grad(mim, mode):
+    # A constant eps_r must be positive at construction, so the principal
+    # values of a crystal field reach the guard only traced: a value to read
+    # under jax.grad (the crystal branch, not the law's). Scaled by p = -2 they
+    # are -4, -6 and -8.
+    base = gfem.MaterialField.uniform(
+        "gold", gfem.Material(eps_r=(2.0, 3.0, 4.0), nonlinear_index=N2)
+    )
+
+    def value(p):
+        crystal = dataclasses.replace(base, eps_r=p * base.eps_r)
+        result = gfem.kerr_nonlinearity(mim.with_material("gold", crystal), mode)
+        return jax.numpy.real(jax.numpy.sum(result.gamma_nl))
+
+    with pytest.raises(NotImplementedError, match="Re eps = -8") as e:
+        jax.grad(value)(-2.0)
+    assert "Leave the Kerr properties off the metal region" in str(e.value)
+
+
+def _gold_with_traced_law(p, **properties):
+    """Gold whose law's eps_inf is ``p`` (a tracer under ``jax.grad``)."""
+    law = gfem.PermittivityLaw(eps_inf=p, terms=pc.GOLD.terms)
+    return gfem.Material(eps_r=law, **properties)
+
+
+def test_the_kerr_guard_holds_under_grad(mim, mode):
+    # a traced permittivity has a value: the guard reads it, and the metal is
+    # refused as without grad (it used to pass, and the overlap gave NaN)
+    def value(p):
+        gold = _gold_with_traced_law(p, nonlinear_index=N2)
+        result = gfem.kerr_nonlinearity(mim.with_material("gold", gold), mode)
+        return jax.numpy.real(jax.numpy.sum(result.gamma_nl))
+
+    with pytest.raises(NotImplementedError, match="Re eps = -"):
+        jax.grad(value)(1.0)
+
+
+def test_the_raman_guard_holds_under_grad(mim, mode):
+    def value(p):
+        gold = _gold_with_traced_law(p, raman_spectrum=SPECTRUM)
+        result = gfem.raman_gain(mim.with_material("gold", gold), [mode])
+        return jax.numpy.real(jax.numpy.sum(result.gain))
+
+    with pytest.raises(NotImplementedError, match="Re eps = -"):
+        jax.grad(value)(1.0)
 
 
 def test_raman_refuses_a_spectrum_on_the_metal(mim, mode):

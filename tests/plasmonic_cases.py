@@ -63,6 +63,21 @@ class Layer(NamedTuple):
     cells: int
 
 
+def _read_mesh(path: Path | None, name: str, structured) -> gfem.Mesh:
+    """The mesh of a structured grid, written to ``path`` or to a temp dir.
+
+    Without a ``path`` the file lives in a temporary directory that is removed
+    once the mesh is read (the mesh holds its arrays, not the file).
+    """
+    if path is not None:
+        sm.write_msh22(path, structured)
+        return gfem.Mesh.from_gmsh(path, length_unit="um")
+    with tempfile.TemporaryDirectory(prefix=f"plasmonic_{name}_") as directory:
+        written = Path(directory) / f"{name}.msh"
+        sm.write_msh22(written, structured)
+        return gfem.Mesh.from_gmsh(written, length_unit="um")
+
+
 MIM_50 = (
     Layer("gold", GOLD, 0.06, 3),
     Layer("air", AIR, 0.05, 2),
@@ -298,10 +313,7 @@ def layered_slab(
             return "abc" if absorbing == "max" else "pec"
         return "pmc" if min(abs(c[1]), abs(c[1] - width)) < tol else ""
 
-    if path is None:
-        path = Path(tempfile.mkdtemp(prefix="plasmonic_slab_")) / "slab.msh"
-    sm.write_msh22(path, sm.structured(edges, volume, surface))
-    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    mesh = _read_mesh(path, "slab", sm.structured(edges, volume, surface))
     materials = {lay.name: gfem.Material(eps_r=lay.material) for lay in layers}
     boundaries = [gfem.PEC("pec"), gfem.PMC("pmc")]
     if absorbing is not None:
@@ -384,10 +396,7 @@ def slot_slab(
             return "pec"
         return ""
 
-    if path is None:
-        path = Path(tempfile.mkdtemp(prefix="plasmonic_slot_")) / "slot.msh"
-    sm.write_msh22(path, sm.structured((xs, ys, zs), volume, surface))
-    mesh = gfem.Mesh.from_gmsh(path, length_unit="um")
+    mesh = _read_mesh(path, "slot", sm.structured((xs, ys, zs), volume, surface))
     return gfem.Model(
         mesh,
         materials={

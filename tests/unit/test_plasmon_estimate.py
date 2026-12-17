@@ -107,3 +107,14 @@ def test_the_estimate_matches_the_probe_values(layers, expected, digit):
     estimate = plasmon_estimate(_section(layers), 250e12)
     # the probe values are rounded to the last digit shown: half of it
     assert estimate.n2.real == pytest.approx(expected, abs=digit / 2)
+
+
+def test_a_root_off_the_real_axis_inside_the_light_line_is_not_bound():
+    # n2 = 0.5 + 1j against ed = 1, em = -5: both principal roots of n2 - ed
+    # (-0.5 + 1j) and n2 - em (5.5 + 1j) have a positive real part, yet
+    # Re n2 = 0.5 < Re ed = 1: the field does not decay into the dielectric
+    from gfem._sweep.plasmon_estimate import _bound
+
+    assert not _bound(0.5 + 1j, 1 + 0j, -5 + 0j)
+    # a root slower than the light line and decaying on both sides is bound
+    assert _bound(3 + 0j, 1 + 0j, -5 + 0j)

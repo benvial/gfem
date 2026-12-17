@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import hashlib
 import math
+from collections.abc import Callable
 
 import numpy as np
 
@@ -446,11 +447,14 @@ class PortSection:
 
         Raises:
             ValueError: A frequency lies on a lossless pole of a law; a law
-                has a principal axis with Re eps <= 0; a law region changes
-                the sign of Re eps inside the grid; every triangle is a metal;
+                has a principal axis with
+                :math:`\mathrm{Re}\,\varepsilon \le 0`; a law region changes
+                the sign of :math:`\mathrm{Re}\,\varepsilon` inside the grid;
+                every triangle is a metal;
                 a metal borders a dielectric where no surface plasmon is bound;
                 an absorbing edge or the layer meets a metal; or, of a
-                permeability law, a pole, a zero of mu, or Re mu <= 0.
+                permeability law, a pole, a zero of :math:`\mu`, or
+                :math:`\mathrm{Re}\,\mu \le 0`.
             NotImplementedError: A metal in a bent section, or beside a
                 magnetic region.
         """
@@ -470,27 +474,37 @@ class PortSection:
         """The region of a triangle, for messages."""
         if self.regions and self.region_index is not None:
             return self.regions[int(self.region_index[triangle])]
-        return self.laws[int(np.asarray(self.law_index)[triangle])][0]
+        return "a constant region"
+
+    @functools.cached_property
+    def _plasmon_geometry(self) -> dict:
+        """The plasmon estimate's geometry by metal mask (`plasmon_estimate`)."""
+        return {}
 
     def _law_eps(self, frequency: float) -> list[float]:
-        """Re eps of each entry of ``laws`` at ``frequency`` (Hz)."""
-        chi = self.susceptibilities(frequency)
-        return [
-            float(law.eps_inf) + c.real
-            for (_, law), c in zip(self.laws, chi, strict=True)
-        ]
+        r"""Each law's :math:`\mathrm{Re}\,\varepsilon` at ``frequency`` (Hz)."""
+        from gfem._engine.dispersion import law_eps  # lazy: no engine at import
+
+        return law_eps(self.laws, frequency)
+
+    def _any_metal(self, frequencies: list[float]) -> bool:
+        r"""Whether a metal can occur: :math:`\mathrm{Re}\,\varepsilon \le 0` in a law.
+
+        Cheap and exact for the laws (one scalar per law and frequency); a
+        stored triangle value of :math:`\mathrm{Re}\,\varepsilon \le 0`
+        off the laws counts too. No triangle array is built per frequency.
+        """
+        from gfem._engine.dispersion import metal_laws  # lazy: no engine at import
+
+        if (np.asarray(self.eps_nn).real <= 0).any():
+            return True
+        return any(metal_laws(self.laws, f) for f in frequencies)
 
     @functools.cached_property
     def _neighbours(self) -> tuple[np.ndarray, np.ndarray]:
         """The triangle pairs ``(a, b)`` that share an edge."""
-        tri = self.triangles
-        e = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
-        e.sort(axis=1)
-        owner = np.tile(np.arange(len(tri)), 3)
-        order = np.lexsort((e[:, 1], e[:, 0]))
-        e, owner = e[order], owner[order]
-        same = (e[1:] == e[:-1]).all(axis=1)
-        return owner[:-1][same], owner[1:][same]
+        first, second, _ = shared_edges(np.asarray(self.triangles, np.int64))
+        return first, second
 
     def _check_metals(self, frequencies: list[float]) -> None:
         """The static admission of a metal: sign crossing to magnetic neighbour.
@@ -503,29 +517,39 @@ class PortSection:
             return
         name = self.port.name
         self._check_sign_crossing(frequencies)
-        eps = {f: self.eps_at(f) for f in frequencies}
-        metal = {f: eps[f][1].real <= 0 for f in frequencies}
+        if not self._any_metal(frequencies):
+            return
+        # one frequency at a time: only the boolean metal masks are kept, so
+        # the memory is that of one permittivity pair, not one per frequency
+        metal = {}
         for f in frequencies:
+            nn = self.eps_at(f)[1].real
+            metal[f] = nn <= 0
             if metal[f].all():
-                nn = eps[f][1].real
                 top = int(np.argmax(nn))
                 raise ValueError(
                     metal_only_message(name, self._region_name(top), nn[top], f)
                 )
-        for f in frequencies:
-            self._check_bound_plasmon(f, eps[f], metal[f])
+        metal = {f: m for f, m in metal.items() if m.any()}
+        for f, mask in metal.items():
+            self._check_bound_plasmon(f, self.eps_at(f), mask)
         self._check_absorbing_metal(frequencies)
-        for f in frequencies:
-            if not metal[f].any():
-                continue
-            m = int(np.flatnonzero(metal[f])[0])
-            em = float(eps[f][1].real[m])
-            where = f"region {self._region_name(m)!r}, Re eps = {em:.3g} at {hertz(f)}"
-            if self.layer is not None and (self.layer & metal[f]).any():
-                k = int(np.flatnonzero(self.layer & metal[f])[0])
+        for f, mask in metal.items():
+
+            def where(f=f, mask=mask) -> str:
+                # read on a raise only: no permittivity array per frequency
+                m = int(np.flatnonzero(mask)[0])
+                em = float(self.eps_at(f)[1].real[m])
+                return (
+                    f"region {self._region_name(m)!r}, Re eps = {em:.3g} at {hertz(f)}"
+                )
+
+            if self.layer is not None and (self.layer & mask).any():
+                k = int(np.flatnonzero(self.layer & mask)[0])
+                ek = float(self.eps_at(f)[1].real[k])
                 raise ValueError(
                     f"WavePort {name!r}: region {self._region_name(k)!r} (Re eps "
-                    f"= {float(eps[f][1].real[k]):.3g} at {hertz(f)}) reaches the "
+                    f"= {ek:.3g} at {hertz(f)}) reaches the "
                     "perfectly matched layer of the port's cross-section; a "
                     "layer over a metal is not supported in a port mode. End "
                     "the metal before the layer, or close the section with a "
@@ -534,7 +558,7 @@ class PortSection:
             if self.bend is not None:
                 raise NotImplementedError(
                     f"WavePort {name!r}: a bent port mode with a metal in its "
-                    f"cross-section ({where}) is not supported in this version "
+                    f"cross-section ({where()}) is not supported in this version "
                     "of gfem. Solve the straight guide's PortMode (no bend), or "
                     "use a LumpedPort."
                 )
@@ -595,7 +619,7 @@ class PortSection:
                         "section with a PEC wall."
                     )
 
-    def _check_magnetic(self, where: str) -> None:
+    def _check_magnetic(self, where: Callable[[], str]) -> None:
         """Raise where a metal shares the section with a mu != 1 region."""
         # a stored mu_r = 1 gives nu exactly 1 up to the rounding of the frame
         # rotation (about 1e-16); 1e-12 leaves four orders of margin
@@ -609,7 +633,7 @@ class PortSection:
         else:
             return
         raise NotImplementedError(
-            magnetic_message(self.port.name, where, region, METAL_REMEDY)
+            magnetic_message(self.port.name, where(), region, METAL_REMEDY)
         )
 
     def _check_blend_frequencies(self, frequencies) -> None:
@@ -723,6 +747,22 @@ def magnetic_message(name: str, where: str, region: str, remedy: str) -> str:
     )
 
 
+def shared_edges(triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The triangle pairs that share an edge, and that edge's nodes.
+
+    Returns ``(first, second, nodes)``: for each interior edge the two
+    triangles beside it (``first`` before ``second`` in the edge's sorted
+    order) and its sorted node pair ``(n, 2)``.
+    """
+    sides = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
+    keys = sides[:, 0] * (int(triangles.max()) + 2) + sides[:, 1]
+    owner = np.repeat(np.arange(len(triangles)), 3)
+    order = np.argsort(keys, kind="stable")
+    keys, sides, owner = keys[order], sides[order], owner[order]
+    shared = np.flatnonzero(keys[1:] == keys[:-1])
+    return owner[shared], owner[shared + 1], sides[shared]
+
+
 def check_blend_frequencies(
     port: WavePort, blends, blend_index, eps_real_at, frequencies, *, line=False
 ) -> None:
@@ -781,7 +821,7 @@ def check_blend_frequencies(
                     "0) in its cross-section is not supported for a blend. Keep "
                     "the design's metal away from the port (give the elements "
                     "beside the port a region of their own with a gfem.Material "
-                    "(a constant one, or a metal's PermittivityLaw), or use a "
+                    "(a constant one, or a metal's PermittivityLaw)), or use a "
                     "LumpedPort."
                 )
 
@@ -813,7 +853,7 @@ def _line_grid_metal(name: str, region: str, eps: float, f: float) -> str:
 def check_law_frequencies(
     port: WavePort, laws, susceptibilities, frequencies, axes=None, *, metals=False
 ) -> None:
-    """Raise where a law of a port's section cannot be solved.
+    r"""Raise where a law of a port's section cannot be solved.
 
     Static: reads the laws and the frequencies only, before any solve.
 
@@ -824,15 +864,17 @@ def check_law_frequencies(
         frequencies: Hz.
         axes: The principal axis of each law (``None`` for an isotropic one),
             named in the messages; ``None`` for no axes.
-        metals: Admit an isotropic law region with Re eps <= 0 (a 3D port
-            section and an Hz line section do, and check it further); a
-            principal axis with Re eps <= 0 still raises. Without it (an Ez
-            line section), any law with Re eps <= 0 raises.
+        metals: Admit an isotropic law region with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` (a 3D port section and an Hz line
+            section do, and check it further); a principal axis with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` still raises. Without it
+            (an Ez line section), any law with
+            :math:`\mathrm{Re}\,\varepsilon \le 0` raises.
 
     Raises:
         ValueError: A frequency lies on a lossless pole of a law, or a
-            law region has Re eps <= 0 there (a metal) where ``metals`` does
-            not admit it.
+            law region has :math:`\mathrm{Re}\,\varepsilon \le 0` there (a
+            metal) where ``metals`` does not admit it.
     """
     axes = axes or (None,) * len(laws)
     for f in frequencies:

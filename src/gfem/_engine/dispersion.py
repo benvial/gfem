@@ -90,7 +90,9 @@ __all__ = [
     "has_loss",
     "high_frequency_eps",
     "high_frequency_mu",
+    "law_eps",
     "law_regions",
+    "metal_laws",
     "mu_at",
     "mu_energy_weight",
     "mu_law_regions",
@@ -817,6 +819,33 @@ def susceptibility(law: PermittivityLaw | PermeabilityLaw, omega: complex) -> co
         return complex(sum(chi for chi, _ in _terms(law, omega)))
     except ZeroDivisionError:
         return complex(math.inf, math.nan)
+
+
+def law_eps(
+    laws: Sequence[tuple[str, PermittivityLaw]], frequency: float
+) -> list[float]:
+    r"""$\mathrm{Re}\,\varepsilon$ of each ``(region, law)`` at ``frequency`` (Hz).
+
+    :math:`\varepsilon_\infty + \mathrm{Re}\,\chi(\omega)` (a conductivity adds
+    to the imaginary part only); non-finite on a lossless pole.
+    """
+    omega = _TWO_PI * frequency
+    return [float(law.eps_inf) + susceptibility(law, omega).real for _, law in laws]
+
+
+def metal_laws(
+    laws: Sequence[tuple[str, PermittivityLaw]], frequency: float
+) -> list[tuple[str, float]]:
+    r"""The ``(region, Re eps)`` of the laws with :math:`\mathrm{Re}\,\varepsilon\le0`.
+
+    At ``frequency`` (Hz), in the order of ``laws``: the metals of a law list
+    (a port section's, or the model's laws restricted to a section's regions).
+    """
+    return [
+        (region, eps)
+        for (region, _), eps in zip(laws, law_eps(laws, frequency), strict=True)
+        if eps <= 0
+    ]
 
 
 def d_susceptibility(law: PermittivityLaw | PermeabilityLaw, omega: complex) -> complex:

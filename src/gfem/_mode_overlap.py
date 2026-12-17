@@ -240,15 +240,18 @@ def refuse_metal_region(
         port: The wave port's name.
         region: The region's name.
         eps: :math:`\mathrm{Re}\,\varepsilon` of the region, ``(n_freq, ...)``;
-            traced values are not checked.
+            a value traced by `jax.grad` is read at its value (a constant of
+            the derivative), so the guard holds under it; one staged by
+            `jax.jit` or batched by `jax.vmap` has no value and is not checked.
         frequency: ``(n_freq,)`` Hz, or ``None`` for a value of every
             frequency.
         carries: What the region carries, as "a Kerr property".
         remedy: The sentence that names the fix.
     """
-    if is_traced(eps):
-        return
-    values = np.asarray(eps, dtype=float)
+    try:
+        values = host_values(eps, "")
+    except TypeError:
+        return  # staged or batched: no value to read
     if values.size == 0 or values.min() > 0:
         return
     where = ""
