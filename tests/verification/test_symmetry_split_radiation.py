@@ -170,7 +170,7 @@ def test_the_beam_coupling_of_a_split_box_is_the_full_boxs(box):
     # solves differ by kappa * eps = 2e-10 at most, and the sum of the four
     # parts adds 2**2 terms. 1e-8 relative with 1e-8 of the coupling as floor
     # is 50 times that bound, far below the O(1) error of a missing sector.
-    # Measured: see the report of the run (a few 1e-15 expected).
+    # Measured: split against full 5.3e-15 of the coupling.
     def coupling(model, result):
         with pytest.warns(UserWarning, match="clips it"):
             c = gfem.beam_coupling(result, "gen", BEAM, model=model)
