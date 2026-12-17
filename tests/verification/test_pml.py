@@ -609,9 +609,6 @@ def test_a_cavity_fed_through_a_port_face_in_the_layer_matches_the_driven_poles(
     roots = np.asarray(eigen.omega) / (2 * np.pi)
     assert len(roots) == 2
     # the guard never fires on the guided pair: measured at most 0.009
-    print(
-        f"max guided layer share {max(guided):.4f}; requested share {eigen.requested_power_share['p1']}"
-    )
     assert max(guided) <= 0.05
     # each root is carried by the requested port: measured 0.97 to 0.99
     assert np.all(np.asarray(eigen.requested_power_share["p1"]) >= 0.9)
@@ -630,5 +627,4 @@ def test_a_cavity_fed_through_a_port_face_in_the_layer_matches_the_driven_poles(
         # window reaches 0.5 of its real part). The gate of 1e-6 is 13 times
         # the worst, for platform differences in AAA's greedy support choice.
         distance = np.min(np.abs(poles - root)) / abs(root)
-        print(f"root {root / 1e12:.6f} THz: pole distance {distance:.2e}")
-        assert distance <= 1e-6
+        assert distance <= 1e-6, f"root {root / 1e12:.6f} THz"
