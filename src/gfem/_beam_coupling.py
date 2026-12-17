@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from gfem import _curved as curved
+from gfem import _split
 from gfem._adjoint.measure import measure
 from gfem._checks import require_fixed_frequency
 from gfem._dim2 import refuse_entry
@@ -50,7 +51,7 @@ from gfem._sources import (
     IncidentField,
     LaguerreGaussianBeam,
 )
-from gfem._symmetry import refuse_planes
+from gfem._symmetry import refuse_split
 from gfem.mesh import Mesh
 
 if TYPE_CHECKING:
@@ -120,6 +121,16 @@ def beam_coupling(
     any beam of which more than a thousandth of the power through the layer
     crosses the truncation where the side's surface meets it.
 
+    With declared symmetry planes the meshed part is one image of the device
+    and the reading is the full device's coupling into ``beam``, which need not
+    be symmetric: the test field is the beam summed over its images with the
+    walls' signs,
+    :math:`W = \sum_g \sigma_g R_g\,w(R_g x + t_g)`, with :math:`R_g` the
+    reflections of the planes, :math:`t_g` their offsets and :math:`\sigma_g`
+    the product of the walls' signs (:math:`-1` for each PEC plane). The 1 W
+    normalization is the sum of the image beams' powers through the layer, and
+    the side is the meshed selection plus its images.
+
     On a result of a distributed solve it is a collective call: every rank
     calls it and gets the same coupling. An `gfem.IncidentField` beam is
     then evaluated on every rank, at that rank's points.
@@ -171,7 +182,8 @@ def beam_coupling(
             `jax.jit`).
         KeyError: ``name`` is neither an excited port nor a source.
         RegionNotFoundError: A named region does not exist.
-        ValueError: No field of ``name`` was kept; the model has no PML
+        ValueError: A kept field was not solved on this model's symmetry
+            planes; no field of ``name`` was kept; the model has no PML
             layer and no `gfem.Absorbing` face, or `gfem.Periodic` pairs;
             the side selects nothing or everything; its layer is not one
             constant, isotropic, lossless medium (the beam's), or holds a
@@ -182,12 +194,10 @@ def beam_coupling(
             mesh.
         NonDifferentiableError: While `jax.grad` traces it, the
             field's ``omega`` or a material of the layer.
-        NotImplementedError: A model with symmetry planes is refused.
+        NotImplementedError: A split model.
     """
-    refuse_planes(
-        (result, model),
-        "gfem.beam_coupling",
-        "beam coupling on a half port section",
+    refuse_split(
+        (result, model), "gfem.beam_coupling", "beam coupling of a split result"
     )
     from gfem.model import Model
     from gfem.results import DrivenResult
@@ -237,6 +247,9 @@ def beam_coupling(
     fields = [unsplit(result.e_field(f, name, part=part)) for f in frequencies]
     out = []
     for field, frequency in zip(fields, frequencies, strict=True):
+        # a field solved on other planes than the model's would read its walls
+        # as the wrong ones: refuse it before any check of the walls
+        _split.character(field, model)
         concrete = concrete_field(field)
         # the kernel rebuilds field and model from one node input: compare here
         importlib.import_module("gfem._engine.power_flow").check_nodes_at_values(

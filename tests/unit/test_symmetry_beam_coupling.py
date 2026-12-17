@@ -363,3 +363,14 @@ def test_b4_a_physical_pec_wall_violated_by_an_image_beam_raises(ground_box):
     _check(with_plane, bump, images=((np.eye(3), np.zeros(3), 1),))
     with pytest.raises(ValueError, match=r"PEC wall.*tangential electric field"):
         _check(with_plane, bump)
+
+
+# --- a split plane is refused ----------------------------------------------------
+
+
+def test_a_split_model_is_refused_naming_beam_coupling_of_a_split_result(tmp_path):
+    # the refusal reads the model alone: no solve, and placeholders for the rest
+    mesh = radiation_box_mesh(tmp_path / "q.msh", half_x=True, half_y=True)
+    split = radiation_box_model(mesh, (gfem.SymmetryPlane("x", "both"),))
+    with pytest.raises(NotImplementedError, match="beam coupling of a split result"):
+        gfem.beam_coupling(None, "x", BEAM, model=split)

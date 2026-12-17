@@ -307,6 +307,7 @@ def source_box_mesh(
     half_y: bool = False,
     block: bool = False,
     shift_x: float = 0.0,
+    lid: bool = False,
 ) -> gfem.Mesh:
     """Air in a perfectly matched layer, full or cut at ``x = 0`` and ``y = 0``.
 
@@ -320,7 +321,8 @@ def source_box_mesh(
     ``x = 0`` and ``y = 0`` inside the air, are tagged ``block``.
 
     ``shift_x`` (um) moves the whole grid and the block along ``x``, so that the
-    mirror plane is ``x = shift_x``.
+    mirror plane is ``x = shift_x``. With ``lid`` (and ``block``) the block's top
+    face is the named surface ``lid``, which a boundary morph can move.
     """
     half = BOX_AIR + BOX_PML
     # a block's stress shell (one cell around it) must stay off the layer's
@@ -352,6 +354,15 @@ def source_box_mesh(
             abs(c[2]) < 1e-9,
             abs(c[2] - height) < 1e-9,
         )
+        on_lid = (
+            lid
+            and block
+            and abs(c[2] - BLOCK_Z[1]) < 1e-9
+            and abs(c[0] - shift_x) < BLOCK_HALF
+            and abs(c[1]) < BLOCK_HALF
+        )
+        if on_lid:
+            return "lid"
         return "outer" if any(on) else ""
 
     mesh = sm.structured(
