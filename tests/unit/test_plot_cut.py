@@ -430,6 +430,59 @@ def test_a_parallel_plane_gives_the_mirror_cut_on_the_far_side(mesh):
     gfem.plot.field(field, ax=ax, z=-0.3 * UM)
 
 
+def test_a_cut_on_a_parallel_plane_is_drawn_once(mesh):
+    # the mirror image of the cut across the plane it lies on is the cut itself
+    plane = gfem.SymmetryPlane("z", "PMC", position=0.0)
+    field = _h1(mesh, ((plane, 1),))
+    bare = _cut_of(_h1(mesh), "z", 0.0)
+    sample = _cut_of(field, "z", 0.0)
+    assert len(sample[1]) == len(bare[1])
+    assert len(sample[0]) == len(bare[0])
+    # the values are the meshed side's
+    tol = _atol(_values(sample))
+    np.testing.assert_allclose(
+        _values(sample), np.asarray(field.at(sample[0])), rtol=0, atol=tol
+    )
+    # the outline and the arrows follow
+    tags = _tags(mesh)
+    outlined = _cut.sample(field, "z", 0.0, 2, tags, outline=True)
+    reference = _cut.sample(_h1(mesh), "z", 0.0, 2, tags, outline=True)
+    assert len(outlined[4]) == len(reference[4])
+    found = _cut.centroids(field, "z", 0.0, tags)
+    assert len(found[0]) == len(_cut.centroids(_h1(mesh), "z", 0.0, tags)[0])
+
+
+def test_a_section_through_a_vertex_averages_its_distinct_corners():
+    # the plane z = 0 through the vertex (0, 0, 0) of a tetrahedron with two
+    # vertices below and one above: the four crossed edges give the corners
+    # v, v, m, m' (v the vertex on the plane), whose distinct mean differs from
+    # the mean with v counted twice
+    from types import SimpleNamespace
+
+    nodes = np.array([[0, 0, 0], [1, 0, -1], [0, 1, -1], [0.0, 0, 1]])
+    tetra = SimpleNamespace(nodes=nodes, tetrahedra=np.array([[0, 1, 2, 3]]))
+    bary = np.array(
+        [
+            [
+                [1, 0, 0, 0],  # edge 1-0 at the vertex
+                [1, 0, 0, 0],  # edge 2-0 at the vertex
+                [0, 0.5, 0, 0.5],  # edge 1-3
+                [0, 0, 0.5, 0.5],  # edge 2-3
+            ]
+        ],
+        float,
+    )
+    located, points, _ = _cut._section_centroids(
+        tetra, bary, np.array([4]), np.array([0]), (np.array([0, 0]), np.ones(2))
+    )
+    # distinct corners: v = e0, m = (e1 + e3) / 2, m' = (e2 + e3) / 2
+    expected = (
+        np.array([1, 0, 0, 0]) + np.array([0, 0.5, 0, 0.5]) + np.array([0, 0, 0.5, 0.5])
+    ) / 3
+    np.testing.assert_allclose(located.barycentric[0], expected, rtol=0, atol=4 * EPS)
+    np.testing.assert_allclose(points[0], expected @ nodes, rtol=0, atol=4 * EPS)
+
+
 def test_two_planes_unfold_in_both_ways(mesh):
     planes = (
         (gfem.SymmetryPlane("x", "PMC", position=0.0), 1),

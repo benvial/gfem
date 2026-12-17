@@ -157,15 +157,29 @@ def _section_centroids(
 ) -> tuple[Any, np.ndarray, np.ndarray]:
     """The vertex centroid of each drawn section, its point in m and its area.
 
-    The centroid is the mean of the barycentrics of the corners of the section
-    (the first ``count`` of its ordered points), as (tetrahedron, barycentrics).
+    The centroid is the mean of the barycentrics of the distinct corners of the
+    section (the first ``count`` of its ordered points, a vertex met by two
+    crossed edges counted once), as (tetrahedron, barycentrics).
     ``sections`` are the section and the area of each triangle of the fan.
     """
     tri_section, tri_area = sections
     nodes = np.asarray(mesh.nodes, float)
     drawn = np.unique(tri_section)
     used = np.arange(4) < count[drawn, None]
-    centroid_bary = (bary[drawn] * used[:, :, None]).sum(axis=1) / count[drawn, None]
+    # a plane through a vertex gives that vertex at the end of each edge it
+    # meets: a corner counts once. The ratios t = s_a / (s_a - s_b) are exactly
+    # 0 or 1 at a vertex and carry a relative error of a few eps elsewhere, so
+    # two corners are one when their barycentrics differ by under 16 eps.
+    close = (
+        np.abs(bary[drawn][:, :, None, :] - bary[drawn][:, None, :, :]).max(axis=3)
+        <= 16 * np.finfo(float).eps
+    )  # (D, 4, 4)
+    earlier = np.tril(np.ones((4, 4), bool), k=-1)  # q < p
+    repeated = (close & earlier & used[:, None, :]).any(axis=2)
+    used &= ~repeated
+    centroid_bary = (bary[drawn] * used[:, :, None]).sum(axis=1) / used.sum(
+        axis=1, keepdims=True
+    )
     centroid_owner = owners[drawn]
     points = np.einsum(
         "pv,pvd->pd",
@@ -355,6 +369,17 @@ def _setting(
     return solved, planes, mask, centres, tolerance
 
 
+def _on_plane(planes: tuple[Any, ...], axis: str, c: float) -> int:
+    """The bits of the planes parallel to the cut and on it.
+
+    The image of a cut across the plane it lies on is the cut itself: its images
+    with these bits set are dropped, so each triangle is drawn once.
+    """
+    return sum(
+        1 << i for i, p in enumerate(planes) if p.axis == axis and p.position == c
+    )
+
+
 def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
     """One leaf's cut of the plane, unfolded across its symmetry planes."""
     solved, planes, mask, centres, tolerance = _setting(leaf, axis, c, tags)
@@ -390,6 +415,11 @@ def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any
         kept = on[sample[1]].all(axis=1)
         segments, source = _unfold_segments(found.segments, planes)
         segment_on = np.abs(segments[..., _AXES.index(axis)] - c) <= tolerance
+        coincident = _on_plane(planes, axis, c)
+        if coincident:
+            kept &= (sample[3]["image"] & coincident) == 0
+            image = np.repeat(np.arange(2 ** len(planes)), len(found.segments))
+            segment_on &= ((image & coincident) == 0)[:, None]
         regions = topology.volume_tags[found.segment_tetrahedra][source]
         pieces.append(
             (
@@ -543,6 +573,9 @@ def _leaf_centroids(leaf: Any, axis: str, c: float, tags: list[int]) -> Any:
             solved.quantity,
         )
         on = np.abs(sample[0][:, _AXES.index(axis)] - c) <= tolerance
+        coincident = _on_plane(planes, axis, c)
+        if coincident:
+            on &= (sample[3]["image"] & coincident) == 0
         pieces.append((sample, on, np.tile(found.polygon_areas, 2 ** len(planes))))
     if not pieces:
         return None
