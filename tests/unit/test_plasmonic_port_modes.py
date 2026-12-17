@@ -93,7 +93,8 @@ def test_the_interface_plasmon_is_mode_1(f):
 
 def test_near_resonance_the_interface_plasmon_is_mode_1():
     f = 700e12
-    # Re eps of gold is about -8.7 here, still below -3 Re eps of glass: the
+    # $\Re \varepsilon$ of gold is about -8.7 here, still below -3 times
+    # that of glass: the
     # plasmon is bound and the mode is slow (n about 2.4)
     assert _gold(f).real <= -3 * pc.GLASS
     (n,) = _n_eff(pc.layered_slab(pc.INTERFACE), f)
@@ -116,7 +117,7 @@ def test_a_film_ranks_short_range_first(f):
     "glass",
     [
         pc.GLASS,
-        # a law that stays a dielectric: Re eps = 2.1 - (1e14/f)^2 > 0 here
+        # a law that stays a dielectric: $\Re \varepsilon$ = 2.1 - (1e14/f)^2 > 0 here
         gfem.PermittivityLaw(
             eps_inf=2.1, terms=(gfem.Drude(plasma_frequency=1e14, damping=1e12),)
         ),
@@ -135,7 +136,7 @@ def test_a_dielectric_section_keeps_its_shift(glass):
         section.max_conductivity * port_mode._Z0 / k0_si, f
     )
     assert got == (k0, math.sqrt(n2_max) * k0, -1.1 * n2_shift * k0**2)
-    # and those are the bulk values of the glass: Re eps to round-off
+    # and those are the bulk values of the glass: $\Re \varepsilon$ to round-off
     eps = pc.eps_of(glass, f)
     assert got[2] == pytest.approx(-1.1 * eps.real * k0**2, rel=1e-14)
     assert got[1] == pytest.approx(abs(eps) ** 0.5 * k0, rel=1e-14)
@@ -169,6 +170,109 @@ def test_a_missing_gap_term_climbs_and_warns(d):
         (n,) = _n_eff(model, f)
     ref = _gap_root(d, f)
     assert abs(n - ref) <= REL * abs(ref)
+
+
+@pytest.mark.usefixtures("surface_plasmon_only")
+def test_a_climb_at_the_cold_start_is_carried_to_the_sweep(exact_solves):
+    # The estimate undershoots the 2 nm gap plasmon (n = 5.2 against 1.0) at
+    # every frequency: the cold start's climb raises the other shifts by the
+    # same ratio, so the tracked frequencies are not exact solves that climb
+    # again. Measured: 4 exact solves of 6 frequencies, 6 of 6 without the carry.
+    frequencies = np.linspace(250e12, 300e12, 6)
+    layers = _gap(0.002)
+    model = pc.layered_slab(layers)
+    with pytest.warns(gfem.SlowPortModeWarning):
+        n = _n_eff(model, frequencies)
+    assert exact_solves[0] < len(frequencies)
+    for f, got in zip(frequencies, n, strict=True):
+        ref = pc.closed_form(layers, f, pc.mim_n(pc.AIR + 0j, _gold(f), 0.002, _k0(f)))
+        assert abs(got - ref) <= REL * abs(ref)
+
+
+@pytest.mark.usefixtures("surface_plasmon_only")
+def test_the_window_check_alone_climbs_to_a_slower_mode(monkeypatch):
+    # The first scan is made blind to the gap plasmon: it returns one pair
+    # only, at n = 1 (the surface plasmon's index, below the gap plasmon),
+    # as a scan whose pairs nearest the shift do not reach the mode would; the
+    # converged-pair-above-the-shift test is off. Only the cold start's second
+    # scan, at the top of the window (n_max = 2.1), can see the 50 nm gap
+    # plasmon (n = 1.37): it must report it, and the climb must reach the mode.
+    monkeypatch.setattr(port_mode._Greedy, "_above", lambda *_: None)
+    widened = port_mode._Greedy._widened
+    blind = [True]
+
+    def first_scan_blind(self, j, pencil, covers=None):
+        factor, scan, ranked = widened(self, j, pencil, covers)
+        if blind[0]:
+            blind[0] = False
+            lam = np.array([-(self.k0[j] ** 2) + 0j])
+            scan = port_mode._Scan(lam, scan.vecs[:, :1], *(a[:1] for a in scan[2:]))
+            ranked = np.array([0])
+        return factor, scan, ranked
+
+    monkeypatch.setattr(port_mode._Greedy, "_widened", first_scan_blind)
+    found = []
+    window = port_mode._Greedy._window
+
+    def spy(self, *args):
+        found.append(window(self, *args))
+        return found[-1]
+
+    monkeypatch.setattr(port_mode._Greedy, "_window", spy)
+    f = 250e12
+    with pytest.warns(gfem.SlowPortModeWarning, match="above the plasmon estimate"):
+        (n,) = _n_eff(pc.layered_slab(_gap(0.05)), f)
+    assert found[0] is not None  # the window scan found the slower mode
+    ref = _gap_root(0.05, f)
+    assert abs(n - ref) <= REL * abs(ref)
+
+
+def test_an_estimate_without_a_plasmon_still_finds_the_mode(monkeypatch):
+    # the safeguard: the geometry gives no n^2 (every candidate left out), the
+    # shift is the bulk one and the search climbs to the gap plasmon
+    estimate = port_mode.plasmon_estimate
+
+    def none(section, f):
+        return dataclasses.replace(estimate(section, f), n2=None)
+
+    monkeypatch.setattr(port_mode, "plasmon_estimate", none)
+    f = 250e12
+    with pytest.warns(gfem.SlowPortModeWarning, match="gives no plasmon estimate"):
+        (n,) = _n_eff(pc.layered_slab(_gap(0.05)), f)
+    ref = _gap_root(0.05, f)
+    assert abs(n - ref) <= REL * abs(ref)
+
+
+@pytest.mark.usefixtures("surface_plasmon_only")
+@pytest.mark.parametrize("run", ["miss", "hit"])
+def test_the_slow_mode_warning_is_replayed_by_the_cache(
+    run,  # noqa: ARG001 - the id of the pair
+    tmp_path_factory,
+):
+    # one directory for the pair of runs, in parameter order: the miss stores
+    # its warning, the hit replays it
+    directory = _CACHE.setdefault("dir", tmp_path_factory.mktemp("cache"))
+    model = pc.layered_slab(_gap(0.05))
+    with pytest.warns(gfem.SlowPortModeWarning, match="above the plasmon estimate"):
+        gfem.solve(model, gfem.PortMode("p1", 250e12), options=OPTIONS, cache=directory)
+
+
+_CACHE: dict = {}
+
+
+def test_the_plasmon_geometry_is_searched_once_for_an_admitted_grid(monkeypatch):
+    # the rays read the mesh and the metal mask only; every frequency of the
+    # grid has the same mask
+    from gfem._sweep import plasmon_estimate as pe
+
+    searches = []
+    search = pe._search_geometry
+    monkeypatch.setattr(
+        pe, "_search_geometry", lambda *a: searches.append(1) or search(*a)
+    )
+    frequencies = np.linspace(250e12, 450e12, 6)
+    _n_eff(pc.layered_slab(_gap(0.05)), frequencies)
+    assert len(searches) == 1
 
 
 @pytest.mark.usefixtures("surface_plasmon_only")
@@ -217,7 +321,7 @@ def test_a_2d_slot_cold_start_finds_the_slowest_mode():
     assert metal
     k0 = 2 * math.pi * f / scipy.constants.c * section.scale
     first = complex(np.sqrt(-lam[0] + 0j) / k0)
-    # Brute force: shifts at 1.5, 3 and 6 times mode 1's Re n^2, 12 pairs
+    # Brute force: shifts at 1.5, 3 and 6 times mode 1's $\Re n^2$, 12 pairs
     # each; the slowest converged propagating pair of all of them is mode 1.
     a, b = space.pencil.at(k0)
     slowest = 0.0
@@ -241,7 +345,7 @@ def test_a_2d_slot_cold_start_finds_the_slowest_mode():
 
 def test_split_sectors_rank_a_metal_by_re_beta():
     shift = -10.0
-    # A lossy mode near the shift: Re beta = Re sqrt(9 - 3i) = 3.04, larger
+    # A lossy mode near the shift: $\Re \beta$ = Re sqrt(9 - 3i) = 3.04, larger
     # than sqrt(8) = 2.83 of the other sector's mode, while its
     # Re 1/(lam - shift) = 0.1 is below the other's 0.5.
     lossy = (np.array([-9.0 + 3.0j]), 1)

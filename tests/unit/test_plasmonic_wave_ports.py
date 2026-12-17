@@ -61,13 +61,26 @@ def _gamma(n: complex, f: float) -> complex:
     return 1j * 2 * math.pi * f / pc.C0 * n
 
 
+@pytest.fixture(scope="module")
+def driven_by_name():
+    """A solver of the 3-frequency run by stack name, cached for the module."""
+    cache: dict[str, object] = {}
+
+    def get(name):
+        if name not in cache:
+            model = pc.layered_slab(STACKS[name][0])
+            cache[name] = gfem.solve(
+                model, gfem.Driven(frequency=FREQUENCIES), options=OPTIONS
+            )
+        return cache[name]
+
+    return get
+
+
 @pytest.fixture(scope="module", params=IDS)
-def driven(request):
+def driven(request, driven_by_name):
     """``(name, result)``: the 3-frequency driven solve of one stack."""
-    name = request.param
-    model = pc.layered_slab(STACKS[name][0])
-    result = gfem.solve(model, gfem.Driven(frequency=FREQUENCIES), options=OPTIONS)
-    return name, result
+    return request.param, driven_by_name(request.param)
 
 
 def _s(result) -> np.ndarray:
@@ -112,9 +125,12 @@ def test_s_is_reciprocal(driven):
 @pytest.mark.parametrize("name", ["MIM_50", "FILM_20"])
 def test_mirror_ports_reflect_alike(name, driven_by_name):
     s = _s(driven_by_name(name))
-    # mirrored mesh, so the two reflections agree to round-off of the direct
-    # solve: 4e-14 measured, 1e-12 ~ 1e3 eps. (Not INTERFACE: the Kuhn split
-    # of the structured mesh is not mirrored along z.)
+    # The stack is symmetric about its centre in x and uniform in z, and the
+    # structured mesh is invariant under the point inversion
+    # (x, y, z) -> (X - x, Y - y, L - z), which swaps the two ports: the two
+    # reflections agree to round-off of the direct solve, 4e-14 measured,
+    # 1e-12 ~ 1e3 eps. (Not INTERFACE: its stack is not symmetric in x, and
+    # the mesh is mirrored by no reflection or inversion.)
     diff = np.abs(np.abs(s[:, 0, 0]) - np.abs(s[:, 1, 1]))
     assert diff.max() <= 1e-12
 
@@ -125,22 +141,6 @@ def test_s_is_passive(driven):
     for matrix in s:
         # strict: measured sigma_max 0.974, 0.9956, 0.9685 (all lossy)
         assert np.linalg.svd(matrix, compute_uv=False).max() <= 1.0
-
-
-@pytest.fixture(scope="module")
-def driven_by_name():
-    """A solver of the 3-frequency run by stack name, cached for the module."""
-    cache: dict[str, object] = {}
-
-    def get(name):
-        if name not in cache:
-            model = pc.layered_slab(STACKS[name][0])
-            cache[name] = gfem.solve(
-                model, gfem.Driven(frequency=FREQUENCIES), options=OPTIONS
-            )
-        return cache[name]
-
-    return get
 
 
 # --- PortMode --------------------------------------------------------------------
@@ -160,6 +160,7 @@ def test_portmode_gamma_at_one_frequency():
 
 def test_a_half_gap_matches_the_full_gap():
     f = 350e12
+    n_cf = _closed_form("MIM_50", f)
     full = gfem.solve(
         pc.layered_slab(pc.MIM_50), gfem.PortMode("p1", f), options=OPTIONS
     )
@@ -170,8 +171,12 @@ def test_a_half_gap_matches_the_full_gap():
     )
     g_full = np.asarray(full.gamma).ravel()[0]
     g_half = np.asarray(half.gamma).ravel()[0]
-    # each of the two is within 1e-6 of the closed form, so 2e-6 apart; the
+    # each of the two is within 1e-6 of the closed form (discretization error
+    # of n at order 3, 4.6e-7 measured), so they are 2e-6 apart; the
     # structured mesh's Kuhn split need not be mirrored, so no round-off match
+    g_cf = _gamma(n_cf, f)
+    assert abs(g_full - g_cf) <= 1e-6 * abs(g_cf)
+    assert abs(g_half - g_cf) <= 1e-6 * abs(g_cf)
     assert abs(g_half - g_full) <= 2e-6 * abs(g_full)
 
 
@@ -205,9 +210,13 @@ def test_a_band_sweep_reproduces_the_three_frequencies(band, driven_by_name):
     for i, f in enumerate(FREQUENCIES):
         j = int(np.argmin(np.abs(np.asarray(BAND) - f)))
         assert BAND[j] == pytest.approx(f, rel=1e-12)
-        # the reduced port-mode sweep is as accurate as the exact solves:
-        # identical in the probe; 1e-10 bounds the reduced-sweep residual
-        assert np.abs(wide[j] - three[i]).max() <= 1e-10
+        # A reduced mode that passes the guard has a backward error below
+        # port_mode_tolerance = 1e-6; the S error it causes is second order
+        # in that error, tol^2 = 1e-12 times the mode's conditioning. Measured
+        # 1e-14, 1e-11 and 2e-15 at the three frequencies (the 350 THz one is
+        # a reduced row: conditioning about 10); 100 tol^2 = 1e-10 is 10 times
+        # the worst measured.
+        assert np.abs(wide[j] - three[i]).max() <= 100 * 1e-6**2
 
 
 def test_adaptive_matches_uniform_on_a_band(band):

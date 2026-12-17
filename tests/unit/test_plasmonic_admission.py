@@ -12,6 +12,7 @@ frequency is read from the law itself (``GOLD(f)``), never hard-coded.
 from __future__ import annotations
 
 import dataclasses
+import tracemalloc
 
 import designed_section_cases as dc
 import numpy as np
@@ -40,6 +41,45 @@ def test_a_mim_section_is_admitted(exact_solves):
     section = _section(pc.layered_slab(pc.MIM_50))
     section.check_frequencies(list(FREQUENCIES))  # returns without raising
     assert exact_solves[0] == 0
+
+
+def _dielectric_law_model():
+    r"""A glass-like law, :math:`2.1 - (10^{14}/f)^2`, positive above 100 THz."""
+    law = gfem.PermittivityLaw(
+        eps_inf=2.1, terms=(gfem.Drude(plasma_frequency=1e14, damping=1e12),)
+    )
+    return pc.layered_slab((pc.Layer("glass", law, 0.3, 3),))
+
+
+def test_a_dielectric_grid_reads_no_permittivity_array(monkeypatch):
+    # the laws' $\Re \varepsilon$ is one scalar per law and frequency: the
+    # triangle arrays (eps_at) are never built for a section with no metal
+    section = _section(_dielectric_law_model())
+    built = []
+    monkeypatch.setattr(
+        type(section), "eps_at", lambda _self, f: built.append(f) or (None, None)
+    )
+    section.check_frequencies(list(np.linspace(250e12, 450e12, 50)))
+    assert built == []
+
+
+def test_a_metal_grid_keeps_no_permittivity_array_per_frequency():
+    # A metal grid keeps one boolean mask per frequency, not the permittivity
+    # pair (a complex tensor and a complex vector per triangle): the peak is
+    # a few pairs, where one pair per frequency (400) was 24 MB. Measured
+    # peak 0.64 MB; 20 pairs bound it, 20 x 60800 B = 1.2 MB for this mesh.
+    model = pc.slot_slab()
+    section = _section(model)
+    eps_tt, eps_nn = section.eps_at(300e12)
+    pair = eps_tt.nbytes + eps_nn.nbytes
+    frequencies = list(np.linspace(250e12, 450e12, 400))
+    tracemalloc.start()
+    try:
+        section.check_frequencies(frequencies)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak <= 20 * pair
 
 
 def test_a_sign_crossing_raises(exact_solves):
@@ -71,7 +111,8 @@ def test_a_metal_only_section_raises(exact_solves):
 
 
 def test_an_unbound_plasmon_raises(exact_solves):
-    # bound only where Re eps_gold < -Re eps_glass = -2.1025: that is below
+    # bound only where $\Re \varepsilon_{Au} < -\Re \varepsilon_{glass}$
+    # = -2.1025: that is below
     # fp / sqrt(1 + 2.1025) = 1.239 PHz, so 1.3 PHz sits on the wrong side
     f = 1.3e15
     em = _re_eps(f)
@@ -89,7 +130,7 @@ def test_an_unbound_plasmon_raises(exact_solves):
 
 
 def test_a_bound_plasmon_just_inside_the_condition_is_admitted():
-    # 1.2 PHz (1200 THz): Re eps_gold about -2.3 < -2.1025
+    # 1.2 PHz (1200 THz): $\Re \varepsilon_{Au}$ about -2.3 < -2.1025
     f = 1.2e15
     assert _re_eps(f) < -pc.GLASS
     _section(pc.layered_slab(pc.INTERFACE)).check_frequencies([f])
@@ -182,7 +223,7 @@ def test_a_metal_blend_names_its_new_remedy(exact_solves):
         ValueError,
         match=r"region 'air', a density blend.*give the elements beside the port "
         r"a region of their own with a gfem\.Material \(a constant one, or a "
-        r"metal's PermittivityLaw\), or use a LumpedPort\.",
+        r"metal's PermittivityLaw\)\), or use a LumpedPort\.",
     ):
         dc.modes(dc.guide_model(field, mesh), 10e9)
     assert exact_solves[0] == 0
@@ -246,3 +287,11 @@ def test_a_line_port_with_a_metal_names_the_3d_remedy(slab, exact_solves):
     with pytest.raises(ValueError, match=_LINE):
         dc.slab_modes(dc.slab_model(field, slab), dc.SLAB_FREQUENCY)
     assert exact_solves[0] == 0
+
+
+def test_a_section_without_regions_names_a_constant_region():
+    # region_index is None when the section has no named region: the message
+    # names a neutral "a constant region", never a law's region
+    section = _section(pc.layered_slab(pc.MIM_50))
+    bare = dataclasses.replace(section, regions=(), region_index=None)
+    assert bare._region_name(0) == "a constant region"
