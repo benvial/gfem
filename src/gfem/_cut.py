@@ -200,7 +200,10 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     takes it from the tetrahedron below it, never twice. When no tetrahedron of
     ``mask`` lies below the face (the lowest face of the support, or a region
     that is drawn alone), the one above it gives the face. A section of area
-    below round-off is dropped.
+    below round-off is dropped. This is the cut of the meshed tetrahedra: the
+    mirror image of a cut across a parallel symmetry plane (`sample`) takes its
+    face from the tetrahedron above the drawn plane, being the image of the cut
+    from below the meshed one.
 
     Args:
         mesh: A 3D mesh.

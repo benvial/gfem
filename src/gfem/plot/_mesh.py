@@ -184,7 +184,7 @@ def _triangle_edges(
 ) -> np.ndarray:
     """The ``(S, 2, 3)`` end points of the edges of the drawn triangles.
 
-    The sample lists each element's lattice contiguously, ``(n + 1)(n + 2) / 2``
+    The sample lists each element's lattice contiguously, :math:`(n + 1)(n + 2) / 2`
     points per element, whose corners are the lattice points ``(0, 0)``,
     ``(n, 0)`` and ``(0, n)``: the first, the ``n + 1``-th and the last.
     """

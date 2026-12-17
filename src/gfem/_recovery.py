@@ -279,7 +279,12 @@ class _RecoveryKernel:
         from gfem._engine import recovery
 
         nodes = np.asarray(values["nodes"])
-        if self._transpose is None or not np.array_equal(nodes, self._transpose_nodes):
+        cached = self._transpose_nodes
+        if (
+            self._transpose is None
+            or cached is None
+            or not np.array_equal(nodes, cached)
+        ):
             self._transpose = recovery.Transpose(self._held(values))
             self._transpose_nodes = nodes.copy()
         ct = np.asarray(cotangents["values"])

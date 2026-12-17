@@ -230,9 +230,11 @@ def _check_field(
 @overload
 def field(sample: gfem.FieldSample, **kwargs: Any) -> AxesImage | Line2D: ...
 @overload
-def field(sample: Field | gfem.RecoveredField, **kwargs: Any) -> TriMesh: ...
 def field(
-    sample: gfem.FieldSample | Field | gfem.RecoveredField,
+    sample: Field | gfem.SplitField | gfem.RecoveredField, **kwargs: Any
+) -> TriMesh: ...
+def field(
+    sample: gfem.FieldSample | Field | gfem.SplitField | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     kind: Literal["signed", "magnitude", "phase", "temperature", "sensitivity"]
@@ -265,7 +267,9 @@ def field(
     plane :math:`x = c`, :math:`y = c` or :math:`z = c` (one keyword). A
     tetrahedron is cut when the signed distances :math:`s_i` of its vertices to
     the plane satisfy :math:`\min s_i < 0 \le \max s_i`, so a plane through a
-    face takes it from the one tetrahedron below it. The section, a triangle or a
+    face takes it from the one tetrahedron below it (on the far side of a parallel
+    symmetry plane the cut is the mirror image of the meshed one, so the face is
+    taken from the tetrahedron above the plane there). The section, a triangle or a
     quadrilateral, is cut into :math:`n^2` sub-triangles per triangle of its fan,
     and the field of order :math:`p` is read at their vertices exactly, in the
     element it belongs to: the values are those of the solved field, not
@@ -498,9 +502,11 @@ def _curve(
 @overload
 def arrows(sample: gfem.FieldSample, **kwargs: Any) -> Quiver: ...
 @overload
-def arrows(sample: Field | gfem.RecoveredField, **kwargs: Any) -> Quiver: ...
 def arrows(
-    sample: gfem.FieldSample | Field | gfem.RecoveredField,
+    sample: Field | gfem.SplitField | gfem.RecoveredField, **kwargs: Any
+) -> Quiver: ...
+def arrows(
+    sample: gfem.FieldSample | Field | gfem.SplitField | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     phase: float = 0.0,

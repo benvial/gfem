@@ -585,7 +585,7 @@ def test_evaluate_of_a_2d_vector_field_pads_a_zero_z(tmp_path):
         on = c[0] < 1e-9 or c[0] > 4 - 1e-9 or c[1] < 1e-9 or c[1] > 3 - 1e-9
         return "outer" if on else ""
 
-    face = sm.z0_face(sm.structured(edges, lambda c: "left", outer))
+    face = sm.z0_face(sm.structured(edges, lambda _c: "left", outer))
     mesh = gfem.Mesh.from_gmsh(sm.write_msh22(tmp_path / "f.msh", face), "um")
     _, fes, _ = engine_fields.fe_space(mesh, ("left",), (), "hcurl", 1)
     field = gfem.Field(
