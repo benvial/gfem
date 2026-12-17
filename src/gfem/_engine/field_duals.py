@@ -32,7 +32,7 @@ import scipy.sparse as sp
 
 from gfem._engine import quadrature
 from gfem._engine.coefficients import coefficient
-from gfem._engine.fields import LENGTH_POWER, fe_space, mean_rows
+from gfem._engine.fields import fe_space, length_power, mean_rows
 from gfem._engine.mesh import EngineMesh
 from gfem.model import Model
 
@@ -47,7 +47,7 @@ def absorbed_weights(model: Model, built: EngineMesh, side: Sequence[str], f: fl
 
     ``w = 1/2 omega eps0 eps'' scale``: eps'' = -Im eps_eff (tan_delta and
     conductivity of an isotropic material), E the field's view in the mesh's
-    length unit (`gfem._engine.fields.LENGTH_POWER`), the integral over the
+    length unit (`gfem._engine.fields.length_power`), the integral over the
     mesh's coordinates; zero off ``side``.
     """
     from gfem._engine.estimate import _eps_eff_values
@@ -60,7 +60,7 @@ def absorbed_weights(model: Model, built: EngineMesh, side: Sequence[str], f: fl
     mask = np.zeros(len(model.mesh.tetrahedra))
     for name in side:
         mask[model.mesh.elements(name)] = 1.0
-    scale = built.scale ** (3 + 2 * LENGTH_POWER["hcurl"])
+    scale = built.scale ** (3 + 2 * length_power("hcurl", 3))
     return 0.5 * omega * scipy.constants.epsilon_0 * scale * (-eps.imag) * mask
 
 
@@ -157,6 +157,6 @@ def load_parts(
     chi = coefficient(built, mean_mask(model, support, regions))
     volume = ngs.Integrate(chi, built.mesh)
     unit = [0.0, 0.0, 0.0]
-    unit[c] = built.scale ** LENGTH_POWER["hcurl"] / volume
+    unit[c] = built.scale ** length_power("hcurl", 3) / volume
     direction = ngs.CF(tuple(unit))
     return [ct.real * chi * direction, ct.imag * chi * direction]

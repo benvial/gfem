@@ -38,7 +38,7 @@ import ngsolve as ngs
 import numpy as np
 
 from gfem import _curved, _mpi
-from gfem._engine.fields import LENGTH_POWER, dof_shape, fe_space
+from gfem._engine.fields import dof_shape, fe_space, length_power
 from gfem._engine.mesh import EngineMesh, inverse_order
 from gfem.mesh import Mesh
 
@@ -381,7 +381,7 @@ class Probe:
         )
         self._built: EngineMesh = built
         self._fes = fes
-        self.factor = built.scale ** LENGTH_POWER[layout.space]
+        self.factor = built.scale ** length_power(layout.space, mesh.dim)
         inverse = inverse_order(built.cell_order, len(mesh.volume_elements))
         self._elements = inverse[located.tetrahedra]
         self.n_points = len(self._elements)

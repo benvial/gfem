@@ -426,7 +426,7 @@ def field_at(field: Field, points: Any) -> jax.Array:
     kernel = _PointKernel(
         mesh._topology,  # noqa: SLF001
         where,
-        (p.shape[0], n_comp),
+        (p.shape[0], n_comp if dim == 3 or n_comp == 1 else dim),
         c.dtype,
         located,
         comm=comm,
@@ -439,6 +439,8 @@ def field_at(field: Field, points: Any) -> jax.Array:
     values = measure(kernel, inputs)["values"]
     if n_comp == 1:
         values = values[:, 0]
+    elif dim == 2:  # the engine reads the in-plane components: pad the zero z
+        values = jnp.pad(values, ((0, 0), (0, 1)))
     if signs is not None:
         values = values * signs
     return values[0] if single else values

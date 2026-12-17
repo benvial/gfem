@@ -13,7 +13,7 @@ import structured_meshes as sm
 
 import gfem
 from gfem._engine import fields as engine
-from gfem._engine.fields import LENGTH_POWER, _triangle_lattice, fe_space
+from gfem._engine.fields import _triangle_lattice, fe_space, length_power
 
 mpl = pytest.importorskip("matplotlib")
 mpl.use("Agg")  # no display; before any pyplot import
@@ -365,7 +365,7 @@ def test_2d_vector_sample_is_in_plane_with_zero_z(mesh):
     inside = np.tile(_interior(n), len(points) // len(ref))
     gf = ngs.GridFunction(fes)
     gf.vec.FV().NumPy()[:] = field.coefficients
-    factor = built.scale ** LENGTH_POWER["hcurl"]
+    factor = built.scale ** length_power("hcurl", 2)
     for k in np.flatnonzero(inside)[:20]:
         x, y = points[k, :2] / built.scale
         expected = np.asarray(gf(built.mesh(x, y))) * factor

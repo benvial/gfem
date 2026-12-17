@@ -3,7 +3,7 @@ r"""Per-region smoothing of a solved field: the engine kernel behind `Field.reco
 Every volume region of the field's support (minus the excluded entities) gets
 its own scalar $H^1$ space of order $q = \max(p, 1)$, defined on that region
 alone, and each Cartesian component of the field (its engine value times
-``scale ** LENGTH_POWER``, the SI value) is projected into it by a global $L^2$
+``scale ** length_power``, the SI value) is projected into it by a global $L^2$
 projection. Nothing couples two regions, so a jump across a region interface
 stays, and the jump between two elements of one region averages out. The mass
 matrix of a region is factorized once and serves every component and both the
@@ -20,7 +20,7 @@ import ngsolve as ngs
 import numpy as np
 
 from gfem._engine import quadrature
-from gfem._engine.fields import LENGTH_POWER, _check_size, fe_space, support_region
+from gfem._engine.fields import _check_size, fe_space, length_power, support_region
 from gfem._engine.runtime import serial_spaces
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ def recover(field: Field) -> tuple[np.ndarray, int, float, tuple[float, float]]:
     q = max(field.order, 1)
     _, target, _ = fe_space(mesh, field.support, excluded, "l2", q)
     count = built.mesh.dim if field.space in ("hcurl", "hdiv") else 1
-    factor = built.scale ** LENGTH_POWER[field.space]
+    factor = built.scale ** length_power(field.space, mesh.dim)
     values = np.asarray(field.coefficients)
     complex_ = np.iscomplexobj(values)
     parts = [values.real] + ([values.imag] if complex_ else [])
