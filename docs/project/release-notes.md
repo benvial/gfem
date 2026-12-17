@@ -5,6 +5,7 @@
 - **2D H(div) fields in SI.** A 2D H(div) field reads in SI units on a mesh whose length unit is not the metre, and `Field.at` reads the vector fields of a 2D mesh (zero $z$ component).
 - **Plane cuts of 3D fields.** `gfem.plot.field(e, z=...)` (or `x=`, `y=`) draws a `Field`, `SplitField` or `RecoveredField` of a 3D mesh on the plane's cut through its elements: exact values, sharp interfaces, symmetry planes unfolded ({doc}`../recipes/plot-results`).
 - **Recovered fields to ParaView.** `RecoveredField.to_meshio` and `to_vtu` write a recovered field as `Field`'s do, with the same sampling, symmetry unfolding and file format.
+- **2D H(div) fields in SI.** A 2D H(div) field reads in SI units on a mesh whose length unit is not the metre, and `Field.at` reads the vector fields of a 2D mesh with a zero z component.
 
 ## 0.5.0 (2026-12-17)
 
