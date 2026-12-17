@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D line ports with a metal still raise ({doc}`../recipes/dispersive-materials`).
+
 ## 0.5.0 (2026-12-17)
 
 - **Heat: radiation and contact resistance.** `gfem.Radiation` radiates an exterior surface to an enclosure, beside a `Convection` if you like; `gfem.ThermalContact` puts a resistance on an interior surface and gives `l2` temperatures. Steady solves, with gradients ({doc}`../recipes/temperature-dependent-properties`).

@@ -288,7 +288,7 @@ class LineSection:
         Raises:
             ValueError: A frequency lies on a lossless pole of a law or of an
                 end of a blend, or a law, law-end grid or blend region has
-                Re eps <= 0 there (a line port admits no metal).
+                Re eps <= 0 there (a line port admits no metal: solve a 3D model).
         """
         from gfem._port_section import check_blend_frequencies, check_law_frequencies
 

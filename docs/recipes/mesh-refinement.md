@@ -1,11 +1,10 @@
 # Adaptive mesh refinement
 
-Get a converged capacitance, S-parameter, resonance, Q or objective value
-without meshing the device finely.
+Get a converged capacitance, S-parameter, resonance, Q or objective
+without meshing finely.
 {py:obj}`gfem.refine_mesh` solves, estimates the error in each tetrahedron,
 subdivides the tetrahedra holding most of it, and solves again until the
-{term}`error estimate` meets a tolerance. It returns a new model on the
-refined mesh, its result and its history. Imported physical groups and
+{term}`error estimate` meets a tolerance. It returns the refined model, its result and its history. Imported physical groups and
 walls stay.
 
 ## Refine a capacitance solve
@@ -32,21 +31,20 @@ for cycle in ref.cycles:  # cycle 0 is the imported mesh
     print(cycle.tetrahedra, cycle.dofs, cycle.estimate)
 ```
 
-- Each {term}`refinement cycle` solves, estimates, and stops at or below
-  `tolerance`; otherwise it splits the tetrahedra holding half the squared
-  error.
+- Each {term}`refinement cycle` solves, estimates and stops at or below
+  `tolerance`, else splits the tetrahedra holding half the squared error.
 - The default {py:obj}`gfem.FieldEstimator` is relative to the field's energy
   norm: `tolerance=1e-2` is a field about 1 % off its value on an infinitely
   fine mesh of the same geometry.
-- On a cap with the estimate above `tolerance`, the loop warns with
-  {py:obj}`gfem.MeshRefinementNotConvergedWarning`, `ref.converged` is `False`
+- On a cap with the estimate above `tolerance`, the loop warns
+  {py:obj}`gfem.MeshRefinementNotConvergedWarning`; `ref.converged` is `False`
   and `ref.stop` names the cause.
 - Uniform driven sweeps and eigenmode problems refine on the worst frequency
   or mode.
 
 ## Read the estimate
 
-`ref.estimate.value` is compared with `tolerance`; it is the largest of
+`ref.estimate.value`, compared with `tolerance`, is the largest of
 `ref.estimate.values`. `ref.estimate.indicators` holds each tetrahedron's
 share. {py:obj}`gfem.error_estimate` does the same for a result you solved:
 
@@ -76,9 +74,9 @@ for f, s, e in zip(ref.result.frequency, s21, ref.estimate.values, strict=True):
 
 `ref.estimate.values[i]` is the error at `ref.result.frequency[i]`: absolute
 for an S entry, relative for a capacitance or a frequency (multiply by `abs(C)`
-or `abs(f)`). It has no sign or phase.
+or `abs(f)`). It has no sign.
 
-The other quantities:
+Others:
 
 ```python
 gfem.QuantityEstimator(capacitance=("top", "top"))  # result.capacitance[0, 0]
@@ -263,10 +261,10 @@ How gfem checks the estimates against known answers:
   adaptive sweep, a port mode, a thermal problem, an eigenmode with a
   {term}`perfectly matched layer` or on a periodic cell, and `order=1`.
   An S or driven objective estimate beside a resistive `Impedance` or `Absorbing`
-  surface is read at `order=2` only.. Periodic cells refine for driven, port-driven fields with the field
-  estimate, on straight-sided meshes. Point dipoles take the
-  field estimate only; line, surface and polarization
-  sources raise. It runs on one process: solve `ref.model` on ranks ({doc}`distributed-solve`).
+  surface is read at `order=2` only. An S or objective estimate raises on a
+  wave port through a metal: use a field estimate. Periodic cells refine with the field estimate, on straight-sided
+  meshes. Point dipoles take the field estimate only; line, surface and
+  polarization sources raise. It runs on one process: solve `ref.model` on ranks ({doc}`distributed-solve`).
 
 ## Next
 

@@ -1,9 +1,9 @@
 # Dispersive materials
 
-Give a region a permittivity of Drude, Lorentz, Debye or
-Djordjevic-Sarkar terms, sweep a band and differentiate. A
+Give a region Drude, Lorentz, Debye or Djordjevic-Sarkar terms, sweep a band
+and differentiate. A
 {term}`dispersive material` is a {py:obj}`gfem.Material` whose `eps_r` is a
-{term}`permittivity law`; each sweep frequency sees the law's own value.
+{term}`permittivity law`.
 
 ## Write a law
 
@@ -55,28 +55,25 @@ static = crystal.eps_r(0.0)  # the static permittivity, eps_inf + delta_eps
 ```
 
 - **The terms** ({py:obj}`gfem.Drude`, {py:obj}`gfem.Lorentz`,
-  {py:obj}`gfem.Debye`, {py:obj}`gfem.DjordjevicSarkar`) take the parameters
-  their docstrings list. Strengths and frequencies must be positive: a gain
-  medium is a constant permittivity.
+  {py:obj}`gfem.Debye`, {py:obj}`gfem.DjordjevicSarkar`) take positive
+  strengths and frequencies: a gain medium is a constant permittivity.
 - **A datasheet.**
   {py:obj}`PermittivityLaw.djordjevic_sarkar <gfem.PermittivityLaw.djordjevic_sarkar>`
-  fits `eps_inf` and one term to a permittivity and a loss tangent at one
-  frequency.
+  fits one term to a permittivity and loss tangent.
 - **A metal at one frequency.**
   {py:obj}`PermittivityLaw.drude <gfem.PermittivityLaw.drude>` equals `eps` at
   `f`, then follows a Drude metal; tabulated $n, k$ give
-  $\varepsilon = (n - ik)^2$ under $e^{+i\omega t}$.
+  $\varepsilon = (n - ik)^2$.
 - **A published fit.** Papers use $e^{-i\omega t}$, gfem
-  $e^{+i\omega t}$: read `−i γ` as `+i γ` ({py:obj}`gfem.conventions`). Convert
-  eV as $f = E / h$ and a relaxation time as $f = 1 / (2\pi \tau)$.
-- **Loss beside a law.** `conductivity` adds to it; a nonzero `tan_delta`
-  raises `ValueError`.
+  $e^{+i\omega t}$: read `−i γ` as `+i γ` ({py:obj}`gfem.conventions`); eV give
+  $f = E / h$, a relaxation time $f = 1 / (2\pi \tau)$.
+- **Loss.** `conductivity` adds to a law; a nonzero `tan_delta` raises.
 - **A crystal** ({doc}`anisotropic-materials`): three laws along `axes`. One
-  law with `axes`, or a tensor `mu_r` or `conductivity`, raises `ValueError`.
+  law with `axes`, or a tensor `mu_r` or `conductivity`, raises.
 
 ## Take a law from cited data
 
-A silicon nitride guide in oxide, with gold electrodes. Each
+A nitride guide in oxide, with gold electrodes. Each
 {term}`library material` in {py:mod}`gfem.materials` is a plain
 {py:obj}`gfem.Material` from one cited source:
 
@@ -91,19 +88,15 @@ electrode = materials.gold()
 oxide_1550 = materials.silica(frequency=c / 1.55e-6)  # a constant, at 1.55 µm
 ```
 
-- **Sources.** The {py:mod}`gfem.materials` page lists each source, specimen,
-  accuracy and range.
-- **The fitted range.** A law holds over its {term}`fitted range`; a solve
-  outside it warns `gfem.FittedRangeWarning` and runs on.
-- **No static or RF values.** Silica's law gives $\varepsilon_r(0) = 3.00$,
-  silicon nitride's 265: for electrostatic or RF models use a constant from
-  your process.
+- **The fitted range.** A solve outside a law's {term}`fitted range` warns
+  `gfem.FittedRangeWarning`.
+- **No static values.** Silicon nitride's law gives $\varepsilon_r(0) = 265$:
+  use a constant from your process.
 - **A constant at one frequency.** `frequency=` gives
-  $\mathrm{Re}\,\varepsilon_r$ there, for the electro-optic and thermo-optic
-  shifts; it carries no fitted range.
-- **Lithium niobate.** {py:obj}`gfem.materials.lithium_niobate` and
-  {py:obj}`gfem.materials.lithium_niobate_static` ({doc}`electro-optic-phase`).
-- **Your data.** {py:obj}`gfem.fit_permittivity` ({doc}`fit-measured-data`).
+  $\mathrm{Re}\,\varepsilon_r$ there, with no fitted range.
+- **Lithium niobate.** {py:obj}`gfem.materials.lithium_niobate`
+  ({doc}`electro-optic-phase`).
+- **Your data.** {doc}`fit-measured-data`.
 
 ## A board over a wide band
 
@@ -141,8 +134,8 @@ value, grad = jax.value_and_grad(passband_loss)(jnp.full(n, 2.0))
 ```
 
 - The adaptive sweep needs no setting for a law or blend
-  ({doc}`adaptive-sweep-gradient`). A weakly damped resonance in the band, such
-  as one of a library or fitted metal law or a blend's end, costs samples.
+  ({doc}`adaptive-sweep-gradient`); a weakly damped resonance, as in a library or fitted metal law, costs
+  samples.
 - A grid frequency on a lossless resonance raises `ValueError`.
 
 ## Metals in a topology optimization
@@ -158,15 +151,31 @@ blended = model.with_material("design", field)
 ```
 
 - **Why the index.** A linear blend crosses
-  $\operatorname{Re} \varepsilon \approx -2 \varepsilon_d$, where a grey
-  element is a lossless plasmonic resonator; `scheme="index"` blends
-  $n - i\kappa$, so a grey element absorbs.
-- **Start from a binary design**: at density 0.5 everywhere the gradient vanishes.
+  $\operatorname{Re} \varepsilon \approx -2 \varepsilon_d$, a lossless plasmonic
+  resonance; `scheme="index"` makes a grey element absorb.
+- **Start from a binary design**: at 0.5 the gradient vanishes.
 - **Driven problem and port mode.** A blend with a law end takes the sweeps
-  and {py:obj}`gfem.PortMode` ($\operatorname{Re} \varepsilon > 0$ per
-  element, Ez on a line). Other problems and `Absorbing` faces raise.
+  and {py:obj}`gfem.PortMode` ($\operatorname{Re} \varepsilon > 0$, Ez on a
+  line). Other problems and `Absorbing` faces raise.
 
 {doc}`../tutorials/metal-bend` optimizes a gold bend this way.
+
+## Plasmonic wave ports
+
+A wave port or {py:obj}`gfem.PortMode` through a metal solves its plasmon,
+bound where the metal's $\operatorname{Re} \varepsilon$ is below minus its
+neighbour's.
+
+- **Mode.** Mode 1 is the slowest bound mode; a thin film's long-range mode is
+  `mode=2`.
+- **Port data.** Put the voltage path across the dielectric gap, the polarity
+  point on the dielectric side.
+- **Walls.** Keep absorbing walls and layers off the metal.
+- **Mesh.** Resolve the decay length.
+- **Slow mode.** `gfem.SlowPortModeWarning`: a corner, edge or gap mode slower
+  than the geometric estimate; check the mesh resolves it.
+- **Overlaps.** Three-wave and photon-pair overlaps hold while attenuation
+  $\alpha \ll \beta$; Kerr or Raman on the metal raises.
 
 ## Which problems take a law
 
@@ -174,7 +183,7 @@ blended = model.with_material("design", field)
 | --- | --- | --- |
 | {py:obj}`gfem.Driven` | both sweeps, metals included | `Absorbing` face on a law region where $\operatorname{Re} \varepsilon \le 0$: move it into a dielectric |
 | {py:obj}`gfem.Eigenmode` | modes nearest the target | target in the {term}`unresolved band`: move or refine; a mode with non-positive {term}`energy permittivity`: use `gfem.Conductor`; `Absorbing` face beside a law: add a dielectric layer |
-| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section` or law blend with $\operatorname{Re} \varepsilon > 0$ | a metal in the section: use lumped ports |
+| {py:obj}`gfem.PortMode`, wave ports | a {term}`dispersive cross-section`, a law blend with $\operatorname{Re} \varepsilon > 0$, or a {term}`plasmonic cross-section` | a sign change in the band: split it; a metal-only section: add a dielectric; an unbound plasmon near the resonance: drop those frequencies; an absorbing edge or layer on the metal: use a PEC wall; a bend or magnetic neighbour: use a straight guide, $\mu_r = 1$; a 2D line port: solve in 3D |
 | {py:obj}`gfem.Electrostatic` | the {term}`static permittivity` `law(0)` | a Drude law has none: use a `PEC` terminal |
 
 {py:obj}`gfem.interface_participation` raises on a side in a law region
@@ -209,21 +218,20 @@ grad = jax.grad(loss)(jnp.array([4.0, 1.0]))  # by the strength and by f0 / f_re
 ```
 
 - A frequency derivative is per hertz, about 1e-11 against order-one
-  strengths: scale by `f_ref` or write `jnp.exp(log_f)`.
+  strengths: scale by `f_ref`.
 - Driven S, kept fields, eigenfrequency and Q differentiate by the law, on both
   sweeps.
 
 What raises ({doc}`../capabilities` lists all):
 
-- An eigenmode's participations, `q_port` and field by a law's numbers, and a
-  periodic eigenmode by a law's numbers, raise `gfem.NonDifferentiableError`:
-  differentiate the eigenfrequency, Q or the plain cell.
-- So does a law built inside the function and passed to `interpolate`.
+- An eigenmode's participations, `q_port` and field by a law's numbers raise
+  `gfem.NonDifferentiableError`, as does a law built inside the function and
+  passed to `interpolate`: differentiate the eigenfrequency or Q.
 
 ## Check your results
 
 - **Against a constant material.** Where $\operatorname{Re} \varepsilon > 0$, a
-  law region solves at one frequency as a constant set to the law's value there:
+  law region solves at one frequency as a constant of the law's value:
 
   ```python
   f0 = 5e9
@@ -235,9 +243,8 @@ What raises ({doc}`../capabilities` lists all):
   # S of `check` at f0 equals S of `model` at f0 to the solver tolerance
   ```
 
-- **Where the power goes.** With every damping at 0, the drop in
-  $1 - |S_{11}|^2 - |S_{21}|^2$ is what the law absorbed.
-- **The gradient.** Compare with a central difference of the scaled inputs.
+- **Where the power goes.** With no damping, $1 - |S_{11}|^2 - |S_{21}|^2$ is
+  the absorbed power.
 
 How gfem itself is checked: {doc}`../verification`.
 
@@ -245,23 +252,18 @@ How gfem itself is checked: {doc}`../verification`.
 
 - **Permeability.** {doc}`dispersive-permeability`: `mu_r` takes a permeability law, not this one.
 - **Measured n and k.** Fit them with {py:obj}`gfem.fit_permittivity`
-  ({doc}`fit-measured-data`).
-- **Outside the {term}`fitted range`** a solve warns `gfem.FittedRangeWarning`
-  with no stated accuracy.
+  ({doc}`fit-measured-data`); outside the {term}`fitted range` a solve warns.
 - **Eigenmodes near a resonance.** Where a lossy region's {term}`modal overlap`
   is above about 10 the first pass stops after 100 restarts and raises
-  `gfem.EigenmodeConvergenceError` naming the region and term: move the
-  target or find resonances from a `gfem.Driven` sweep.
-- **Crowded lossless branches.** A solve can return a mode one step farther
-  than a nearer one: ask for more modes.
-- **The skin depth** is tens of nanometres at optical frequencies: refine at the
-  metal walls.
-- **A law may fill a perfectly matched layer** ({doc}`perfectly-matched-layer`); its stretch stays tuned to the vacuum wavenumber at the reference frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
+  `gfem.EigenmodeConvergenceError`
+  naming the region and term: move the target or use a `gfem.Driven` sweep.
+- **Crowded branches.** A solve can skip a nearer mode: ask for more.
+- **The skin depth** is tens of nanometres at optical frequencies.
+- **A law may fill a perfectly matched layer** ({doc}`perfectly-matched-layer`): its stretch stays tuned to the reference frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
 
 ## Next
 
 {doc}`../tutorials/metal-bend`, {py:obj}`gfem.PermittivityLaw`,
 {doc}`fit-measured-data`, {py:mod}`gfem.materials`,
-{py:obj}`gfem.conventions`, {doc}`../capabilities`,
-{doc}`s-parameter-gradient`, {doc}`eigenmode-gradient`,
-{doc}`adaptive-sweep-gradient`, {doc}`frequency-sweep`.
+{doc}`../capabilities`, {doc}`s-parameter-gradient`,
+{doc}`eigenmode-gradient`, {doc}`frequency-sweep`.
