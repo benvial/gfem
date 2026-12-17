@@ -682,3 +682,85 @@ def strip_model(path: str | Path, pml: object = "default", cladding=None, **kw: 
         pml=pml,
         **kw,
     )
+
+
+# --- a slab cavity whose port face crosses a side layer -----------------------------
+
+#: The slab's half-width (um), the cladding gap that is the cavity's partial
+#: reflector (z, um) and the cavity length (um).
+SLAB_HALF = 0.25
+SLAB_GAP = (0.4, 0.65)
+SLAB_LENGTH = 1.6
+#: The cell along y between the PEC walls (um): the model is quasi-2D and
+#: carries the TE slab mode E_y.
+SLAB_DEPTH = 0.1
+
+
+def slab_cavity(
+    path: str | Path,
+    clearance: float = 0.5,
+    *,
+    thickness: float = STRIP_THICKNESS,
+    cells: float = 10.0,
+):
+    """A slab guide closed by a partial reflector and a PEC end, ported at z = 0.
+
+    The guide runs along z with the slab (`STRIP_CORE` in `STRIP_CLADDING`,
+    half-width `SLAB_HALF`) across x, one cell (`SLAB_DEPTH`) along y between
+    PEC walls. The x = 0 face is natural (the even mode), the cladding reaches
+    ``clearance`` beyond the core and a side layer ("pml", ``thickness``) lies
+    beyond it on +x, so the wave port "p1" at z = 0 crosses the layer. The
+    layer is pinned at `STRIP_F` (`gfem.PML.reference_frequency`), so a driven
+    sweep and an eigen solve share one discrete operator.
+
+    Args:
+        path: The gmsh 2.2 file to write.
+        clearance: Cladding between the core edge and the layer, um.
+        thickness: The layer thickness, um.
+        cells: Cells per um in the core (1.5 times coarser elsewhere).
+
+    Returns:
+        The `gfem.Model`.
+    """
+    import gfem
+
+    h, coarse = 1 / cells, 1.5 / cells
+    x = _segments((SLAB_HALF, h), (clearance, coarse), (thickness, coarse))
+    y = np.array([0.0, SLAB_DEPTH])
+    z = _segments((SLAB_LENGTH, h))
+    eps = 1e-9
+
+    def volume(c):
+        if c[0] > SLAB_HALF + clearance:
+            return "pml"
+        if c[0] < SLAB_HALF and not SLAB_GAP[0] < c[2] < SLAB_GAP[1]:
+            return "core"
+        return "clad"
+
+    def surface(c):
+        if abs(c[2]) < eps:
+            return "p1"
+        if (
+            abs(c[2] - SLAB_LENGTH) < eps
+            or abs(c[0] - x[-1]) < eps
+            or abs(c[1]) < eps
+            or abs(c[1] - SLAB_DEPTH) < eps
+        ):
+            return "pec"
+        return ""
+
+    mesh = gfem.Mesh.from_gmsh(
+        sm.write_msh22(path, sm.structured((x, y, z), volume, surface))
+    )
+    clad = gfem.Material(eps_r=STRIP_CLADDING**2)
+    return gfem.Model(
+        mesh,
+        materials={
+            "core": gfem.Material(eps_r=STRIP_CORE**2),
+            "clad": clad,
+            "pml": clad,
+        },
+        boundaries=[gfem.PEC("pec")],
+        ports=[gfem.WavePort("p1", "p1")],
+        pml=gfem.PML("pml", reference_frequency=STRIP_F),
+    )

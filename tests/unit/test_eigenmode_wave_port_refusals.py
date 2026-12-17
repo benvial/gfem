@@ -10,7 +10,6 @@ section. Field-estimator refinement runs.
 import re
 
 import numpy as np
-import pml_cases
 import pytest
 import structured_meshes as sm
 from wave_port_cases import CASE_A, ROOT_A, ghz, ported_guide, ported_model
@@ -91,28 +90,6 @@ def test_error_estimate_refuses_a_quantity_estimate_naming_the_port(case_a):
     result = gfem.solve(case_a, gfem.Eigenmode(target=11.67e9), options=ORDER_2)
     with pytest.raises(gfem.MeshRefinementUnsupportedError, match="WavePort 'p1'"):
         gfem.error_estimate(result, gfem.QuantityEstimator(omega=0), model=case_a)
-
-
-def test_a_port_face_cutting_a_perfectly_matched_layer_raises(tmp_path):
-    # the port at x = 0 crosses the side layers beyond y = 0 and y = 1
-    def surface(c):
-        return "end" if abs(c[0]) < 1e-9 else ""
-
-    mesh = gfem.Mesh.from_gmsh(
-        pml_cases.box(tmp_path / "box.msh", ("-y", "+y"), surface=surface)
-    )
-    model = gfem.Model(
-        mesh,
-        materials={"air": gfem.Material(), "pml": gfem.Material()},
-        ports=[gfem.WavePort("w", "end")],
-        pml=gfem.PML("pml"),
-    )
-    with pytest.raises(NotImplementedError) as raised:
-        gfem.solve(model, gfem.Eigenmode(target=300e6), options=ORDER_2)
-    message = str(raised.value)
-    assert "WavePort 'w'" in message
-    assert "perfectly matched layer" in message
-    assert "gfem.Driven" in message
 
 
 def test_a_target_below_the_port_cutoff_raises_naming_the_cutoff(case_a):

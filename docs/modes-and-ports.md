@@ -229,6 +229,11 @@ model: its Q is a lower bound on the device's, so move the port away. A share
 from one half to 1 is reported, not warned: a discontinuity close to the port
 lowers both the share and the Q, and moving the port away restores them.
 
+A wave port face may cross a {term}`perfectly matched layer`; the layer's own
+section modes are then told apart from the guided one and dropped. On a model
+with a layer a box or layer mode can still come back, flagged by
+`gfem.UnrequestedPortModeWarning`.
+
 ### A resonance through a Floquet face
 
 A periodic cell with a {term}`Floquet surface` on each open face has leaky
