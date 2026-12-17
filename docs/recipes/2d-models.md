@@ -78,9 +78,9 @@ fig.savefig("bend-ez.png")
 :::{recipe-figure} 2d-models
 :::
 
-- In Hz read $H_z$, A/m, with `result.h_field(f0, excite="p1")`; the other
-  component raises `ValueError` naming the right one.
-- S follows the electric field in both polarizations.
+- In Hz read $H_z$, A/m, with `result.h_field(f0, excite="p1")`; `e_field`
+  raises.
+- S follows the electric field in both.
 
 ## Line ports
 
@@ -92,11 +92,10 @@ mode = gfem.solve(bend, gfem.PortMode("p1", f0, polarization="Ez"))
 print(mode.n_eff)  # the effective index of the port's fundamental mode
 ```
 
-- A port line is straight and on the outside of the mesh.
+- A port line is straight and exterior.
 - `pec_edges` makes the ends of a port line conducting. In Hz such a line must
   be a `PEC`, `Absorbing` or port line: the default PMC raises.
-- A line port needs no reference impedance: `voltage_path` raises and
-  $Z_{PV}$ is NaN.
+- A line port needs no reference impedance: `voltage_path` raises, $Z_{PV}$ is NaN.
 - Lumped ports raise: feed a line with a line port, as the
   {doc}`topology tutorial <../tutorials/topology>` does.
 
@@ -127,7 +126,7 @@ result = gfem.solve(cavity, problem)
 hz = result.h_field(0)  # H_z in A/m; Ez modes are read with e_field
 ```
 
-Each mode carries 1 J/m of total energy. An `Absorbing` wall can add a
+Each mode carries 1 J/m of energy. An `Absorbing` wall can add a
 root with $Q \sim 1$ whose frequency follows the mesh: no resonance.
 
 ## Capacitance per metre
@@ -155,7 +154,7 @@ An exterior line no boundary names is a PMC.
   (`excluded=`), and name its edge `PEC`; an unnamed edge is a wrong PMC wall.
   A `PEC` on an interior line raises (a thin strip would pass the wave): cut
   the mesh along it or exclude the area.
-- A `PMC` on an interior line raises in Ez, for the same reason.
+- A `PMC` on an interior line raises in Ez.
 - {py:obj}`gfem.Conductor` and {py:obj}`gfem.Impedance` surfaces raise.
 
 ## Absorbing boundaries
@@ -164,8 +163,8 @@ An exterior line no boundary names is a PMC.
 
 ## Sources
 
-A scatterer in a uniform background, lit by a plane wave and a line
-dipole, needs `Absorbing` lines all round and no port:
+A scatterer in a uniform background, lit by a plane wave and a line dipole,
+needs `Absorbing` lines all round, no port:
 
 ```python
 scatterer = gfem.Model(
@@ -255,8 +254,8 @@ A 2D model raises `NotImplementedError` for these, naming the alternative
 - oblique incidence (`wave_vector=`) beyond Floquet cells ({doc}`floquet-ports`),
   conical incidence, layered backgrounds, two pairs;
 - lumped ports, conductor and impedance surfaces, sheet designs;
-- line wave ports in eigenmode solves, and Hz mode-field gradients with a
-  permittivity law or conductivity in the model;
+- line wave ports in eigenmode solves, a line port with a metal in its
+  cross-section (solve a 3D model with a `WavePort`), and Hz mode-field gradients with a permittivity law or conductivity in the model;
 - anisotropic materials and PMLs ({doc}`piezoelectric-admittance` takes the
   former);
 - iterative and GPU solvers, multi-process solves;
