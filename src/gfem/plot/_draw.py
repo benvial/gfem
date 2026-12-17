@@ -495,28 +495,58 @@ def _curve(
     return line
 
 
+@overload
+def arrows(sample: gfem.FieldSample, **kwargs: Any) -> Quiver: ...
+@overload
+def arrows(sample: Field | gfem.RecoveredField, **kwargs: Any) -> Quiver: ...
 def arrows(
-    sample: gfem.FieldSample,
+    sample: gfem.FieldSample | Field | gfem.RecoveredField,
     *,
     ax: Axes | None = None,
     phase: float = 0.0,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    regions: str | Sequence[str] | None = None,
     **kwargs: Any,
 ) -> Quiver:
-    r"""Draw the in-plane vectors of a vector `gfem.FieldSample` on a plane.
+    r"""Draw the in-plane vectors of a vector `gfem.FieldSample`, field or plane cut.
 
-    The two in-plane components of :math:`\mathrm{Re}(\mathbf{F} e^{i\phi})`
-    (the real vector for a real sample), one arrow every
-    :math:`\lceil \max(n_u, n_v) / 24 \rceil` samples. The out-of-plane
-    component is not shown. The scale is fixed over a period: the longest
-    possible arrow, :math:`\max\sqrt{|F_u|^2 + |F_v|^2}` (NaN ignored), spans
-    1.6 strides (the smaller of the two grid pitches), so no frame of a loop
-    overshoots. Arrows are drawn in the text colour of the active style.
+    A plane `gfem.FieldSample` gets the two in-plane components of
+    :math:`\mathrm{Re}(\mathbf{F} e^{i\phi})` (the real vector for a real
+    sample), one arrow every :math:`\lceil \max(n_u, n_v) / 24 \rceil` samples.
+
+    A vector `gfem.Field`, `gfem.SplitField` or `gfem.RecoveredField` of a 2D
+    mesh, or of a 3D mesh with one of ``x``, ``y``, ``z`` (the plane cut of
+    `gfem.plot.field`, with the same drawn axes), gets one arrow per drawn
+    element at its centroid: a triangle of a 2D mesh, a triangle or a
+    quadrilateral of the cut, symmetry images included. The vector is read
+    exactly at the centroid, with :math:`(1/3, 1/3, 1/3)` the barycentric
+    coordinates of a triangle of a 2D mesh and the mean of the barycentric
+    coordinates of the corners of a section of the cut, in its tetrahedron (no
+    interpolation of a map). When more than 600 elements are drawn, every
+    :math:`\lceil N / 600 \rceil`-th one, in element order, is kept.
+
+    The out-of-plane component is not shown. The scale is fixed over a period:
+    the longest possible arrow, :math:`\max\sqrt{|F_u|^2 + |F_v|^2}` (NaN
+    ignored), spans 1.6 strides (the smaller of the two grid pitches) for a
+    sample, and 1.6 times the median size :math:`\sqrt{2A}` of the elements
+    (:math:`A` their area) for a field, so no frame of a loop overshoots. Arrows
+    are drawn in the text colour of the active style.
 
     Args:
         sample: A plane sample with vector values, from `gfem.sample` with two
-            coordinate arrays and no ``component``.
+            coordinate arrays and no ``component``; or a vector field.
         ax: The axes; ``None`` is ``matplotlib.pyplot.gca()``.
-        phase: The instant :math:`\phi = \omega t` (rad) of a complex sample.
+        phase: The instant :math:`\phi = \omega t` (rad) of a complex sample or
+            field.
+        x: For a field of a 3D mesh: the position (m) of the plane :math:`x = c`.
+            Exactly one of ``x``, ``y``, ``z`` is given for a field of a 3D mesh;
+            none for a field of a 2D mesh or a sample.
+        y: The plane :math:`y = c`, as ``x``.
+        z: The plane :math:`z = c`, as ``x``.
+        regions: For a field: the region name or names to draw, among the
+            field's support; ``None`` is the whole support. Refused for a sample.
         **kwargs: Passed to ``quiver``, overriding gfem's defaults (``color``,
             ``width``, ``pivot``...).
 
@@ -524,10 +554,30 @@ def arrows(
         The `matplotlib.quiver.Quiver`.
 
     Raises:
-        TypeError: ``sample`` is not a `gfem.FieldSample`.
-        ValueError: Not a vector on a plane, ``phase`` on a real sample,
+        TypeError: ``sample`` is neither a `gfem.FieldSample` nor a field, or a
+            field traced by JAX.
+        gfem.DistributedUnsupportedError: A field that is one rank's piece.
+        gfem.RegionNotFoundError: A name in ``regions`` is not a region of the mesh.
+        gfem.CurvedMeshUnsupportedError: The plane cuts a curved tetrahedron.
+        ValueError: Not a vector on a plane (a scalar field included), a field of
+            a 3D mesh without exactly one of ``x``, ``y``, ``z``, a plane with a
+            field of a 2D mesh or a sample, ``regions`` with a sample, a plane
+            that misses the drawn support, ``phase`` on a real sample or field,
             nothing to draw.
     """
+    if isinstance(sample, (Field, gfem.SplitField, gfem.RecoveredField)):
+        from gfem.plot._mesh import mesh_arrows
+
+        return mesh_arrows(
+            sample, ax=ax, phase=phase, regions=regions, x=x, y=y, z=z, kwargs=kwargs
+        )
+    if any(v is not None for v in (regions, x, y, z)):
+        _need_sample(sample, "arrows")
+        msg = (
+            "regions and x, y, z are for a field on its mesh; a FieldSample "
+            "already chose its points"
+        )
+        raise ValueError(msg)
     _need_sample(sample, "arrows")
     values = sample.values
     if len(sample.dims) != 2 or values.ndim != 3:

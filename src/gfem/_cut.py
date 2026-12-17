@@ -48,6 +48,11 @@ class Cut:
             outline of each triangle or quadrilateral, never the diagonal that
             cuts a quadrilateral in two).
         segment_tetrahedra: ``(S,)`` gfem tetrahedron of each segment.
+        polygons: the vertex centroid of each section (a triangle or a
+            quadrilateral, drawn in part at least), as (gfem tetrahedron,
+            barycentric coordinates): the mean of the barycentrics of its corners.
+        polygon_points: ``(Q, 3)`` those centroids in m.
+        polygon_areas: ``(Q,)`` the areas of the sections in square metres.
     """
 
     points: np.ndarray
@@ -56,6 +61,9 @@ class Cut:
     tetrahedra: np.ndarray
     segments: np.ndarray
     segment_tetrahedra: np.ndarray
+    polygons: Any = None
+    polygon_points: Any = None
+    polygon_areas: Any = None
 
 
 #: The edges of a fan triangle, as pairs of its corners.
@@ -68,14 +76,15 @@ def _fan(
     count: np.ndarray,
     owners: np.ndarray,
     size: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, ...]:
     """The sections as triangles: one, and a second for a quadrilateral.
 
     Returns the corner barycentrics ``(T, 3, 4)``, the tetrahedron of each
-    triangle, its corners ``(T, 3, 3)`` and which of its three edges
+    triangle, its corners ``(T, 3, 3)``, which of its three edges
     ``(0, 1)``, ``(1, 2)``, ``(2, 0)`` are edges of the section (not the
-    diagonal between the two triangles of a quadrilateral), those triangles of
-    an area below round-off dropped. A diagonal whose partner is dropped is an
+    diagonal between the two triangles of a quadrilateral), the section (row
+    of ``bary``) each triangle belongs to and its area, those triangles of an
+    area below round-off dropped. A diagonal whose partner is dropped is an
     edge of the section.
     """
     fan = (((0, 1, 2), np.ones(len(owners), bool)), ((0, 2, 3), count == 4))
@@ -84,6 +93,7 @@ def _fan(
     tri_corner = np.concatenate([corners[u][:, f] for f, u in parts])
     tri_owner = np.concatenate([owners[u] for _, u in parts])
     tri_size = np.concatenate([size[u] for _, u in parts])
+    tri_section = np.concatenate([u for _, u in parts])
     d1, d2 = tri_corner[:, 1] - tri_corner[:, 0], tri_corner[:, 2] - tri_corner[:, 0]
     area = 0.5 * np.linalg.norm(np.cross(d1, d2), axis=1)
     alive = area > _DEGENERATE * tri_size**2
@@ -99,7 +109,14 @@ def _fan(
             np.stack([diagonal_second, *[yes(len(quads), bool)] * 2], axis=1),
         ]
     )
-    return tri_bary[alive], tri_owner[alive], tri_corner[alive], outline[alive]
+    return (
+        tri_bary[alive],
+        tri_owner[alive],
+        tri_corner[alive],
+        outline[alive],
+        tri_section[alive],
+        area[alive],
+    )
 
 
 def _from_above(
@@ -129,6 +146,36 @@ def _lift(s: np.ndarray) -> np.ndarray:
     on = np.argsort(s != 0, axis=1, kind="stable")[:, :3]
     lift[np.arange(len(s))[:, None], np.arange(3), on] = 1.0
     return lift
+
+
+def _section_centroids(
+    mesh: Mesh,
+    bary: np.ndarray,
+    count: np.ndarray,
+    owners: np.ndarray,
+    sections: tuple[np.ndarray, np.ndarray],
+) -> tuple[Any, np.ndarray, np.ndarray]:
+    """The vertex centroid of each drawn section, its point in m and its area.
+
+    The centroid is the mean of the barycentrics of the corners of the section
+    (the first ``count`` of its ordered points), as (tetrahedron, barycentrics).
+    ``sections`` are the section and the area of each triangle of the fan.
+    """
+    tri_section, tri_area = sections
+    nodes = np.asarray(mesh.nodes, float)
+    drawn = np.unique(tri_section)
+    used = np.arange(4) < count[drawn, None]
+    centroid_bary = (bary[drawn] * used[:, :, None]).sum(axis=1) / count[drawn, None]
+    centroid_owner = owners[drawn]
+    points = np.einsum(
+        "pv,pvd->pd",
+        centroid_bary,
+        nodes[np.asarray(mesh.tetrahedra)[centroid_owner, :4]],
+    )
+    area = np.bincount(
+        np.searchsorted(drawn, tri_section), weights=tri_area, minlength=len(drawn)
+    )
+    return _probe.engine().Located(centroid_owner, centroid_bary), points, area
 
 
 def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
@@ -197,7 +244,9 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
     corners = np.take_along_axis(corners, order[:, :, None], axis=1)
 
     size = np.ptp(xyz, axis=1).max(axis=1)  # of each tetrahedron
-    tri_bary, tri_owner, tri_corner, outline = _fan(bary, corners, count, owners, size)
+    tri_bary, tri_owner, tri_corner, outline, tri_section, tri_area = _fan(
+        bary, corners, count, owners, size
+    )
 
     weights = np.stack([1 - ref.sum(axis=1), ref[:, 0], ref[:, 1]], axis=1)
     lattice = np.einsum("pw,twv->tpv", weights, tri_bary)  # (T, P, 4)
@@ -217,6 +266,7 @@ def geometry(mesh: Mesh, mask: np.ndarray, axis: str, c: float, n: int) -> Cut:
         np.repeat(tri_owner, len(sub)),
         tri_corner[:, _FAN_EDGES][outline],  # (T, 3, 2, 3) -> (S, 2, 3)
         np.broadcast_to(tri_owner[:, None], outline.shape)[outline],
+        *_section_centroids(mesh, bary, count, owners, (tri_section, tri_area)),
     )
 
 
@@ -279,8 +329,15 @@ def _unfold_segments(
     return np.concatenate(out), np.tile(np.arange(len(segments)), 2 ** len(planes))
 
 
-def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
-    """One leaf's cut of the plane, unfolded across its symmetry planes."""
+def _setting(
+    leaf: Any, axis: str, c: float, tags: list[int]
+) -> tuple[Any, Any, np.ndarray, list[float], float]:
+    """What a leaf's cut of the plane needs: its meshed planes, tetrahedra and sizes.
+
+    Returns the solved field, its sorted symmetry planes, the tetrahedra to cut,
+    the positions of the planes cut (the drawn one and the mirror images of the
+    meshed cuts) and the length within which a point lies on the drawn plane.
+    """
     solved = _solved(leaf)
     mesh = solved.mesh
     size = float(np.ptp(np.asarray(mesh.nodes, float), axis=0).max())
@@ -292,6 +349,17 @@ def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any
     # a drawn plane on the far side of a parallel plane is the mirror image of
     # the meshed cut at 2 s - c; one at s itself is its own image
     centres = [c] + [2.0 * s - c for s in parallel if s != c]
+    tolerance = _ON_PLANE * (
+        size + abs(c) + max((abs(s) for s in parallel), default=0.0)
+    )
+    return solved, planes, mask, centres, tolerance
+
+
+def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any:
+    """One leaf's cut of the plane, unfolded across its symmetry planes."""
+    solved, planes, mask, centres, tolerance = _setting(leaf, axis, c, tags)
+    mesh = solved.mesh
+    topology = mesh._topology  # noqa: SLF001
     pieces = []
     for centre in centres:
         found = geometry(mesh, mask, axis, centre, n)
@@ -318,14 +386,10 @@ def _leaf_sample(leaf: Any, axis: str, c: float, n: int, tags: list[int]) -> Any
         sample = _symmetry.unfold_sample(
             (found.points, found.cells, data, cell_data), planes, solved.quantity
         )
-        on = np.abs(sample[0][:, _AXES.index(axis)] - c) <= _ON_PLANE * (
-            size + abs(c) + max((abs(s) for s in parallel), default=0.0)
-        )
+        on = np.abs(sample[0][:, _AXES.index(axis)] - c) <= tolerance
         kept = on[sample[1]].all(axis=1)
         segments, source = _unfold_segments(found.segments, planes)
-        segment_on = np.abs(segments[..., _AXES.index(axis)] - c) <= _ON_PLANE * (
-            size + abs(c) + max((abs(s) for s in parallel), default=0.0)
-        )
+        segment_on = np.abs(segments[..., _AXES.index(axis)] - c) <= tolerance
         regions = topology.volume_tags[found.segment_tetrahedra][source]
         pieces.append(
             (
@@ -380,6 +444,15 @@ def _span(obj: Any, axis: str, tags: list[int]) -> tuple[float, float]:
     return lo, hi
 
 
+def _miss(obj: Any, axis: str, c: float, tags: list[int]) -> None:
+    lo, hi = _span(obj, axis, tags)
+    msg = (
+        f"nothing to draw: the plane {axis}={c:g} m misses the drawn support, "
+        f"which spans [{lo:g}, {hi:g}] m along {axis}"
+    )
+    raise ValueError(msg)
+
+
 def sample(
     obj: Any, axis: str, c: float, n: int, tags: list[int], *, outline: bool = False
 ) -> Any:
@@ -413,12 +486,7 @@ def sample(
     samples = [_leaf_sample(leaf, axis, c, n, tags) for leaf in _leaves(obj)]
     head = samples[0]
     if head is None or len(head[1]) == 0:
-        lo, hi = _span(obj, axis, tags)
-        msg = (
-            f"nothing to draw: the plane {axis}={c:g} m misses the drawn support, "
-            f"which spans [{lo:g}, {hi:g}] m along {axis}"
-        )
-        raise ValueError(msg)
+        _miss(obj, axis, c, tags)
     points, cells, data, cell_data = head[:4]
     data = dict(data)
     for other in samples[1:]:
@@ -433,3 +501,98 @@ def sample(
     if outline:
         return points, cells, data, cell_data, head[4], head[5]
     return points, cells, data, cell_data
+
+
+def _leaf_centroids(leaf: Any, axis: str, c: float, tags: list[int]) -> Any:
+    """One leaf's section centroids, unfolded across its symmetry planes."""
+    solved, planes, mask, centres, tolerance = _setting(leaf, axis, c, tags)
+    mesh = solved.mesh
+    topology = mesh._topology  # noqa: SLF001
+    pieces = []
+    for centre in centres:
+        found = geometry(mesh, mask, axis, centre, 1)
+        if len(found.cells) == 0:
+            continue
+        where = found.polygons
+        _curved.refuse_tets(
+            mesh,
+            "point_read",
+            np.unique(where.tetrahedra),
+            f"A plane cut at {axis}={centre:g} m",
+        )
+        values = _read(leaf, where)
+        if np.iscomplexobj(values):
+            data = {
+                f"{solved.quantity}_real": values.real,
+                f"{solved.quantity}_imag": values.imag,
+            }
+        else:
+            data = {solved.quantity: values}
+        cell_data = {"region": topology.volume_tags[where.tetrahedra]}
+        # the unfolding reflects points and signs; a point is a degenerate cell
+        # of two equal indices, whose order an odd reflection may swap
+        index = np.arange(len(found.polygon_points))
+        sample = _symmetry.unfold_sample(
+            (
+                found.polygon_points,
+                np.stack([index, index], axis=1),
+                data,
+                cell_data,
+            ),
+            planes,
+            solved.quantity,
+        )
+        on = np.abs(sample[0][:, _AXES.index(axis)] - c) <= tolerance
+        pieces.append((sample, on, np.tile(found.polygon_areas, 2 ** len(planes))))
+    if not pieces:
+        return None
+    return (
+        np.concatenate([p[0][0][p[1]] for p in pieces]),
+        {
+            key: np.concatenate([p[0][2][key][p[1]] for p in pieces])
+            for key in pieces[0][0][2]
+        },
+        np.concatenate([p[0][3]["region"][p[1]] for p in pieces]),
+        np.concatenate([p[2][p[1]] for p in pieces]),
+    )
+
+
+def centroids(obj: Any, axis: str, c: float, tags: list[int]) -> Any:
+    r"""The field read at the centroid of each section of the plane ``axis = c``.
+
+    A section is the triangle or quadrilateral where the plane cuts a
+    tetrahedron, as in `sample`; its centroid is the mean of the barycentric
+    coordinates of its corners, and the field is read there exactly, in its
+    tetrahedron. The model's symmetry planes are unfolded as in `sample`.
+
+    Args:
+        obj: As for `sample`.
+        axis: ``"x"``, ``"y"`` or ``"z"``.
+        c: The position of the plane in m.
+        tags: The region tags to cut.
+
+    Returns:
+        ``(points (E, 3), point_data, regions (E,), areas (E,))``: the centroids
+        in m, the values in the engine's sample format, the region tag and the
+        area (:math:`\mathrm{m}^2`) of each section.
+
+    Raises:
+        ValueError: The plane misses the drawn support.
+        gfem.CurvedMeshUnsupportedError: The plane cuts a curved tetrahedron.
+    """
+    found = [_leaf_centroids(leaf, axis, c, tags) for leaf in _leaves(obj)]
+    head = found[0]
+    if head is None or len(head[0]) == 0:
+        _miss(obj, axis, c, tags)
+    points, data, regions, areas = head
+    data = dict(data)
+    for other in found[1:]:
+        if other is None or other[0].shape != points.shape:
+            msg = (
+                "the parts of a field were cut at different points; this is a "
+                "bug in gfem, please report it"
+            )
+            raise RuntimeError(msg)
+        for key, values in other[1].items():
+            data[key] = data[key] + values
+    return points, data, regions, areas

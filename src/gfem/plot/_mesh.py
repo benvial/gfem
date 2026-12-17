@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -15,6 +16,7 @@ from gfem._checks import is_traced
 from gfem._field import Field
 from gfem.plot._colormaps import ramp_name
 from gfem.plot._draw import (
+    ARROW_LENGTH,
     LENGTH_SCALES,
     PI_LABELS,
     PI_TICKS,
@@ -36,8 +38,11 @@ from gfem.plot._scene import _regions
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.collections import TriMesh
+    from matplotlib.quiver import Quiver
 
 AXES = ("x", "y", "z")
+#: Most arrows drawn on a mesh; above, every k-th element is kept.
+MAX_ARROWS = 600
 #: The edges of a triangle, as pairs of its corners.
 _TRIANGLE_EDGES = np.array([(0, 1), (1, 2), (2, 0)])
 
@@ -73,7 +78,9 @@ def _pick(values: np.ndarray, component: str | None) -> np.ndarray:
     return values[:, AXES.index(component)]
 
 
-def _plane(source: Field, x: Any, y: Any, z: Any) -> tuple[str, float] | None:
+def _plane(
+    source: Field, x: Any, y: Any, z: Any, name: str = "field"
+) -> tuple[str, float] | None:
     """The cut plane ``(axis, position)`` of a 3D mesh's field, ``None`` on a 2D one."""
     given = {name: v for name, v in (("x", x), ("y", y), ("z", z)) if v is not None}
     if source.mesh.dim == 2:
@@ -86,7 +93,7 @@ def _plane(source: Field, x: Any, y: Any, z: Any) -> tuple[str, float] | None:
         return None
     if len(given) != 1:
         msg = (
-            "gfem.plot.field draws a field of a 3D mesh on a plane cut: pass "
+            f"gfem.plot.{name} draws a field of a 3D mesh on a plane cut: pass "
             f"exactly one of x=, y= or z= (metres), got {len(given)}"
         )
         raise ValueError(msg)
@@ -332,3 +339,117 @@ def mesh_field(
         registered.update = update
     REGISTRY[artist] = registered
     return artist
+
+
+def _thin(count: int) -> np.ndarray:
+    """The elements kept of ``count``: every ``ceil(count / MAX_ARROWS)``-th."""
+    return np.arange(0, count, max(1, math.ceil(count / MAX_ARROWS)))
+
+
+def _elements(
+    obj: Any, plane: tuple[str, float] | None, tags: list[int]
+) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray] | None, tuple[int, int]]:
+    """The centroids ``(E, 3)``, areas, point data and drawn axes of the elements.
+
+    The data are ``None`` for a 2D mesh, whose values ``obj.at`` reads.
+    """
+    if plane is None:
+        points, cells, _, cell_data = obj._sampled(True, 1)  # noqa: SLF001
+        cells = cells[np.isin(cell_data["region"], tags)]
+        corner = points[cells]  # (E, 3, 3)
+        area = 0.5 * np.abs(
+            np.cross(corner[:, 1] - corner[:, 0], corner[:, 2] - corner[:, 0])[:, 2]
+        )
+        return corner.mean(axis=1), area, None, (0, 1)
+    points, data, _, area = _cut.centroids(obj, *plane, tags)
+    first, second = (k for k in range(3) if AXES[k] != plane[0])
+    return points, area, data, (first, second)
+
+
+def mesh_arrows(
+    obj: Any,
+    *,
+    ax: Axes | None,
+    phase: float,
+    regions: Any,
+    x: Any = None,
+    y: Any = None,
+    z: Any = None,
+    kwargs: dict[str, Any],
+) -> Quiver:
+    """Draw the in-plane vectors of ``obj`` at its elements' centroids."""
+    import matplotlib as mpl
+
+    source = obj.field if isinstance(obj, gfem.RecoveredField) else obj
+    plane = _plane(source, x, y, z, "arrows")
+    source._refuse_export()  # noqa: SLF001
+    if is_traced(source):
+        msg = (
+            "gfem.plot.arrows needs concrete values and cannot run under "
+            "jax.jit, jax.grad or jax.vmap; draw the field outside the "
+            "transformed function."
+        )
+        raise TypeError(msg)
+    if _probe.COMPONENTS[source.space] != 3:
+        msg = (
+            f"{source.quantity} is a scalar field; gfem.plot.arrows draws a vector "
+            "field (draw a scalar with gfem.plot.field)"
+        )
+        raise ValueError(msg)
+    is_complex = bool(source.is_complex)
+    if phase != 0.0 and not is_complex:
+        msg = "a real field has no phase: it is static or time-averaged"
+        raise ValueError(msg)
+    tags = [source.mesh.region(name).tag for name in _regions(source, regions)]
+    centroid, area, data, columns = _elements(obj, plane, tags)
+    if not len(centroid):
+        msg = "nothing to draw: no element in the drawn regions"
+        raise ValueError(msg)
+    if data is None:
+        values = np.asarray(obj.at(centroid[:, :2]))
+    else:
+        values = _values(source, data)
+    # the size of an element is the side of the right isosceles triangle of its area
+    size = float(np.median(np.sqrt(2.0 * area)))
+    keep = _thin(len(centroid))
+    centroid, values = centroid[keep], values[keep]
+    fu, fv = values[:, columns[0]], values[:, columns[1]]
+    if not (np.isfinite(fu) & np.isfinite(fv)).any():
+        msg = (
+            "nothing to draw: no sample point lies where the field is defined (all NaN)"
+        )
+        raise ValueError(msg)
+    longest = float(np.nanmax(np.hypot(np.abs(fu), np.abs(fv))))
+    if longest == 0.0:
+        msg = "nothing to draw: every arrow is zero"
+        raise ValueError(msg)
+    ax = _axes(ax)
+    options: dict[str, Any] = {
+        "angles": "xy",
+        "scale_units": "xy",
+        "scale": longest / (ARROW_LENGTH * size),
+        "pivot": "mid",
+        "width": 0.004,
+        "color": mpl.rcParams["text.color"],
+        **kwargs,
+    }
+    quiver = ax.quiver(
+        centroid[:, columns[0]],
+        centroid[:, columns[1]],
+        _turn(fu, phase),
+        _turn(fv, phase),
+        **options,
+    )
+    ax.set_aspect("equal")
+    ax.grid(visible=False)
+    peak = float(np.max(np.abs(centroid[:, columns])))
+    _scaled_axis(ax.xaxis, AXES[columns[0]], peak, LENGTH_SCALES)
+    _scaled_axis(ax.yaxis, AXES[columns[1]], peak, LENGTH_SCALES)
+
+    def update(artist: Any, angle: float) -> None:
+        artist.set_UVC(_turn(fu, angle), _turn(fv, angle))
+
+    REGISTRY[quiver] = Drawn(
+        "signed", is_complex, phase, update if is_complex else None
+    )
+    return quiver
