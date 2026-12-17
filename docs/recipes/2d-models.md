@@ -93,8 +93,8 @@ print(mode.n_eff)  # the effective index of the port's fundamental mode
 ```
 
 - A port line is straight and exterior.
-- `pec_edges` makes the ends of a port line conducting. In Hz such a line must
-  be a `PEC`, `Absorbing` or port line: the default PMC raises.
+- `pec_edges` makes port line ends conducting; in Hz they must touch a `PEC`,
+  `Absorbing` or port line, not the default PMC.
 - A line port needs no reference impedance: `voltage_path` raises and
   $Z_{PV}$ is NaN. `gfem.characteristic_impedance` reads an Hz line
   port's mode in $\Omega\cdot\mathrm{m}$ ($Z'/w$ for a depth $w$); Ez raises.
@@ -155,11 +155,10 @@ An exterior line no boundary names is a PMC.
 - **Ez.** A metal is a `PEC` line, interior or exterior, or an area with a
   conducting or Drude {py:obj}`gfem.Material`.
 - **Hz.** A metal is a hole: leave it out of the mesh or exclude its area
-  (`excluded=`), and name its edge `PEC`; an unnamed edge is a wrong PMC wall.
-  A `PEC` on an interior line raises (a thin strip would pass the wave): cut
-  the mesh along it or exclude the area.
-- A `PMC` on an interior line raises in Ez.
-- {py:obj}`gfem.Conductor` and {py:obj}`gfem.Impedance` surfaces raise.
+  (`excluded=`), and name its edge `PEC` (unnamed is PMC). A `PEC` on an
+  interior line raises (a thin strip would pass the wave): cut the mesh there.
+- An interior `PMC` line (Ez), {py:obj}`gfem.Conductor` and
+  {py:obj}`gfem.Impedance` raise.
 
 ## Absorbing boundaries
 
