@@ -1,6 +1,6 @@
 name: CI
 # Every push and pull request runs the fast jobs. The slow ones (verification,
-# the tutorial notebooks: hours on a runner) run nightly and on demand
+# the tutorial notebooks: hours on a runner) run on demand
 # (`gh workflow run CI --ref main`); release.yml publishes a tag only after a run
 # of all of them passed on its commit. Push and pull-request runs also leave out
 # the tests marked `slow` (30 s or more in tests/durations.json), and run only
@@ -10,9 +10,6 @@ on:
   push:
     branches:
     - main
-  schedule:
-  # nightly, 02:17 UTC: the slow jobs, and licence changes in new dependency releases
-  - cron: "17 2 * * *"
   workflow_dispatch:
     inputs:
       # Set `tests` to run only those tests in one job, nothing else:

@@ -3,14 +3,10 @@ name: PETSc
 # tools/petsc_wheelhouse.sh builds (the script users run): one job without MPI,
 # and one with --mpi, which also runs the launched direct cases. Their cold builds
 # are long, so each wheelhouse is cached on the script's hash, and the jobs run
-# only on demand, twice a week and on pull requests that touch the PETSc
+# only on demand and on pull requests that touch the PETSc
 # paths. Informational: no merge waits on them.
 on:
   workflow_dispatch:
-  schedule:
-  # Monday and Thursday: the cache is read within GitHub's 7-day eviction,
-  # and a run on main makes the entry pull requests can restore.
-  - cron: "0 5 * * 1,4"
   pull_request:
     paths:
     - src/gfem/_petsc.py
