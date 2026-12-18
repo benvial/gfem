@@ -21,7 +21,8 @@ eta0 / R``, ``mu0 scale / L`` and ``-k0^2 C / (eps0 scale)`` for an
 impedance. A region whose eps_r is a permittivity law holds eps_inf in
 ``eps_tt`` and ``eps_nn`` and adds its susceptibility as one more piece,
 ``-k0^2 chi(omega) ((e_t, v_t) + (e_n, v_n))`` on its triangles, and an
-absorbing edge beside it ``i k0 sqrt(Re eps(omega) / Re mu)`` on both blocks.
+absorbing edge beside it ``i k0 sqrt(Re eps(omega) / Re mu)`` on both blocks
+(on non-metal triangles only: a metal under an absorbing edge is refused).
 A density blend with a permittivity-law end holds its eps_inf limit there and
 adds one piece per susceptibility part, the part's coefficient per triangle
 times ``-k0^2 X_p(omega)`` (`BlendPartScalar`).

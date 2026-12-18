@@ -713,10 +713,14 @@ Regions whose permittivity follows a {term}`permittivity law`
 | Drude metal block in the field estimator | Effectivity range ([below](#verification-mesh-refinement)) | {gfem-test}`tests/verification/test_field_estimate.py` | Every change |
 | S and its gradient by a law on two ranks; `"petsc"` cells | One process; `"direct"` | {gfem-test}`tests/mpi/test_dispersive.py` | Twice a week |
 | Sign of a law's loss under $e^{+i\omega t}$ | Executed check on the page | {doc}`phasors-and-power-waves` | Every change |
+| Plasmonic wave ports (gap, film and interface plasmons of a layered metal and dielectric guide between PEC walls): index, S21, reflection, reciprocity, passivity, group index, a symmetric half | Transfer-matrix root of the layer stack | {gfem-test}`tests/unit/test_plasmonic_wave_ports.py`, {gfem-test}`tests/unit/test_plasmonic_port_modes.py` | Every change |
+| Plasmonic 2D Hz line ports (the same stacks along a line): index, S21, reflection | Transfer-matrix root of the layer stack | {gfem-test}`tests/unit/test_plasmonic_line_ports.py` | Every change |
+| Gradients of a plasmonic wave port's S by the law, the gap permittivity and the interface nodes | Fourth-order finite differences | {gfem-test}`tests/verification/test_plasmonic_port_gradients.py` | Every change |
 
-Not checked: port modes of plasmonic guides (refused), absorbed power in a
-dispersive region, agreement with measured metal data, eigenmodes inside a
-crowded resonance band, convergence of an unresolved skin depth, library
+Not checked: frequencies near the
+surface plasmon resonance, refused cases (bends, layers and magnetic
+neighbours), absorbed power in a dispersive region, agreement with measured
+metal data, eigenmodes inside a crowded resonance band, convergence of an unresolved skin depth, library
 values against sources other than their own, and the fit's repeatability
 across platforms.
 

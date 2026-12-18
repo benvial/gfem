@@ -9,6 +9,7 @@
 - **Gradients through recovered fields.** `Field.recovered` and `SplitField.recovered` work under `jax.grad`, `jax.jit` and `jax.vmap`, with gradients in the coefficients; `error_indicator` is NaN under tracing.
 - **Arrows on meshes and cuts.** `gfem.plot.arrows` draws the in-plane vectors of a vector field of a 2D mesh or of a plane cut, one arrow per element, with a phase loop ({doc}`../recipes/plot-results`).
 - **Participations and impedance in 2D.** `gfem.interface_participation` reads 2D eigenmode results (Ez, where MA and MS are 0, and Hz), and `gfem.characteristic_impedance` takes the mode of an Hz line port, in Ω·m ({doc}`../recipes/2d-models`).
+- **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D Hz line ports give modes and S; Ez raise ({doc}`../recipes/dispersive-materials`).
 
 ## 0.5.0 (2026-12-17)
 

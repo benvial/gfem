@@ -84,7 +84,10 @@ __all__ = [
 ]
 
 # The band [max(_CUTOFF f_c, _LOW f_t), _HIGH f_t] with _POINTS frequencies.
-_CUTOFF, _LOW, _HIGH, _POINTS = 1.05, 0.7, 1.4, 9
+_CUTOFF = 1.05
+_LOW = 0.7
+_HIGH = 1.4
+_POINTS = 9
 # The cutoff is bracketed to this relative width.
 _CUTOFF_RTOL = 1e-3
 # Doublings of the target that bracket a cutoff above it, for its error.

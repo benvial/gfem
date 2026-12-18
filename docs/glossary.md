@@ -1482,8 +1482,16 @@ Line port
 
 Dispersive cross-section
   A wave port's cross-section that contains a region with a
-  {term}`permittivity law`. It is supported where $\mathrm{Re}\,\varepsilon(f) > 0$ throughout, at
-  every frequency of the sweep; a metal in it raises. See {doc}`recipes/dispersive-materials`.
+  {term}`permittivity law`. Where $\mathrm{Re}\,\varepsilon(f) > 0$ throughout, at
+  every frequency of the sweep, it is solved as is; a metal makes it a
+  {term}`plasmonic cross-section`. See {doc}`recipes/dispersive-materials`.
+
+Plasmonic cross-section
+  A wave port's cross-section where a {term}`permittivity law` region has
+  $\mathrm{Re}\,\varepsilon(f) \le 0$ at a frequency of the solve, so the port
+  mode may be a surface plasmon bound to a metal-dielectric interface: it is
+  bound where the metal's $\mathrm{Re}\,\varepsilon$ is below minus that of
+  each dielectric it borders. See {doc}`recipes/dispersive-materials`.
 
 Principal participation
   The fraction of a mode's electric energy stored in one

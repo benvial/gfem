@@ -23,6 +23,7 @@ from gfem._checks import is_traced
 from gfem._domain import physics_of
 from gfem._materials import Blend, Material, MaterialField, PermittivityLaw
 from gfem._temperature_law import refuse_temperature_law
+from gfem._text import hertz
 from gfem.errors import PortGeometryError
 from gfem.mesh import LENGTH_UNITS
 from gfem.model import Model
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
 #: The conditions a line port's end takes, by precedence: the first that a
 #: line meeting the end carries wins, and an end that meets none is PMC.
 END_KINDS = ("pec", "absorbing", "pmc")
+#: The remedy a refusal of an Hz line with a metal ends on: a 2D model has no
+#: lumped port.
+LINE_REMEDY = "solve the guide as a 3D model with a WavePort"
 
 
 @dataclasses.dataclass(frozen=True, eq=False)
@@ -102,6 +106,9 @@ class LineSection:
             ``outward`` is ``(+-1, 0)`` along ``t`` and its ``offset`` the
             reference arc's coordinate along ``outward``, its ``t`` times the
             sign of ``outward``), or ``None``.
+        regions: The names of the regions behind the segments, in
+            region-tag order, for messages.
+        region_index: ``(n_seg,)`` each segment's index in ``regions``.
     """
 
     port: WavePort
@@ -128,6 +135,8 @@ class LineSection:
     grid_index: np.ndarray | None = None
     grid_rho: np.ndarray | None = None
     bend: SectionBend | None = None
+    regions: tuple[str, ...] = ()
+    region_index: np.ndarray | None = None
 
     #: A line port has no impedance edges (the sweep's slow-wave bound).
     impedance_terms = ()
@@ -282,16 +291,38 @@ class LineSection:
         omega = 2 * math.pi * frequency
         return [susceptibility(law, omega) for _, law in self.laws]
 
-    def check_frequencies(self, frequencies) -> None:
-        """Raise where a law of the section cannot be solved (see `PortSection`).
+    def check_frequencies(self, frequencies, polarization: str = "Ez") -> None:
+        r"""Raise where a law of the section cannot be solved (see `PortSection`).
+
+        Static: reads the laws, the frequencies, the line's segments and its
+        ends only, before any solve. In Hz a metal (a law segment with
+        :math:`\mathrm{Re}\,\varepsilon\le0`) is admitted where it can bind a
+        surface plasmon, as on a 3D port section: see the checks below. In Ez
+        a metal raises: with :math:`E` along :math:`z`, parallel to the
+        metal's surface, the line binds no surface plasmon.
+
+        Args:
+            frequencies: Hz.
+            polarization: ``"Ez"`` or ``"Hz"``, the line mode's field.
 
         Raises:
             ValueError: A frequency lies on a lossless pole of a law or of an
-                end of a blend, or a law or blend region has Re eps <= 0 there.
+                end of a blend; a blend or law-end grid region has
+                :math:`\mathrm{Re}\,\varepsilon \le 0` there; in Ez, a law
+                region has :math:`\mathrm{Re}\,\varepsilon \le 0` there; in Hz,
+                a law region changes the sign of :math:`\mathrm{Re}\,\varepsilon`
+                inside the grid, every
+                segment is a metal, a metal borders a dielectric where no
+                surface plasmon is bound, or an absorbing end meets a metal.
+            NotImplementedError: In Hz, a metal in a bent line, or beside a
+                magnetic region.
         """
         from gfem._port_section import check_blend_frequencies, check_law_frequencies
 
-        check_law_frequencies(self.port, self.laws, self.susceptibilities, frequencies)
+        hz = polarization == "Hz"
+        check_law_frequencies(
+            self.port, self.laws, self.susceptibilities, frequencies, metals=hz
+        )
         check_blend_frequencies(
             self.port,
             self.blends,
@@ -301,6 +332,129 @@ class LineSection:
         )
         if self.law_grids:
             self._check_grid_frequencies(frequencies)
+        if hz:
+            self._check_metals([float(f) for f in frequencies])
+
+    def _law_eps(self, frequency: float) -> list[float]:
+        r"""Each law's :math:`\mathrm{Re}\,\varepsilon` at ``frequency`` (Hz)."""
+        from gfem._engine.dispersion import law_eps  # lazy: no engine at import
+
+        return law_eps(self.laws, frequency)
+
+    def _region_name(self, segment: int) -> str:
+        """The region of the area element behind ``segment``, for messages."""
+        if self.regions and self.region_index is not None:
+            return self.regions[int(np.asarray(self.region_index)[segment])]
+        return "a constant region"
+
+    def _check_metals(self, frequencies: list[float]) -> None:
+        """The static admission of a metal in an Hz line, as a 3D section's.
+
+        Segments play the triangles, the nodes they share the edges. A line
+        has no perfectly matched layer, and a 2D model no permeability law.
+
+        Raises:
+            ValueError: See `check_frequencies`.
+            NotImplementedError: See `check_frequencies`.
+        """
+        from gfem._engine.dispersion import metal_laws  # lazy: no engine at import
+        from gfem._port_section import (
+            check_sign_crossing,
+            magnetic_message,
+            metal_only_message,
+        )
+
+        if not self.laws:
+            return
+        name = self.port.name
+        check_sign_crossing(self.port, self.laws, self._law_eps, frequencies)
+        # cheap and exact for the laws; a stored Re eps <= 0 off them counts too
+        if not (
+            (np.asarray(self.eps).real <= 0).any()
+            or any(metal_laws(self.laws, f) for f in frequencies)
+        ):
+            return
+        # one frequency at a time: only the boolean metal masks are kept
+        metal = {}
+        for f in frequencies:
+            re = self.eps_at(f).real
+            metal[f] = re <= 0
+            if metal[f].all():
+                top = int(np.argmax(re))
+                raise ValueError(
+                    metal_only_message(name, self._region_name(top), re[top], f)
+                )
+        metal = {f: m for f, m in metal.items() if m.any()}
+        for f in metal:
+            self._check_bound_plasmon(f, self.eps_at(f).real)
+        for f, mask in metal.items():
+            for kind, seg in zip(self.end_kinds, self.end_segments, strict=True):
+                if kind == "absorbing" and mask[seg]:
+                    raise ValueError(
+                        f"WavePort {name!r}: an absorbing end of the line "
+                        f"{self.port.surface!r} meets region "
+                        f"{self._region_name(int(seg))!r}, which has Re eps = "
+                        f"{self.eps_at(f).real[seg]:.3g} at {hertz(f)}: an "
+                        "absorbing end needs a propagating medium beside it "
+                        "(Re eps > 0). Put a dielectric layer between the metal "
+                        "and the boundary, or close the line with a PEC end."
+                    )
+        for f, mask in metal.items():
+            # read on a raise only: no permittivity array per frequency
+            m = int(np.flatnonzero(mask)[0])
+            where = (
+                f"region {self._region_name(m)!r}, Re eps = "
+                f"{self.eps_at(f).real[m]:.3g} at {hertz(f)}"
+            )
+            if self.bend is not None:
+                raise NotImplementedError(
+                    f"WavePort {name!r}: a bent line port with a metal in its "
+                    f"cross-section ({where}) is not supported in this version "
+                    "of gfem. Solve the straight line's mode (no bend)."
+                )
+            # a stored mu_r = 1 is exactly 1: no frame rotation on a line
+            off = np.flatnonzero(self.mu != 1)
+            if len(off):
+                region = self._region_name(int(off[0]))
+                raise NotImplementedError(
+                    magnetic_message(name, where, region, LINE_REMEDY)
+                )
+
+    def _check_bound_plasmon(self, f: float, eps: np.ndarray) -> None:
+        """Raise where a metal segment beside a dielectric binds no surface plasmon."""
+        from gfem._port_section import unbound_plasmon_message
+
+        metal = eps <= 0
+        a, b = self._neighbours
+        pick = metal[a] != metal[b]
+        if not pick.any():
+            return
+        a, b = a[pick], b[pick]
+        m = np.where(metal[a], a, b)
+        d = np.where(metal[a], b, a)
+        em, ed = eps[m], eps[d]
+        bad = em >= -ed
+        if bad.any():
+            k = int(np.flatnonzero(bad)[np.argmax((em + ed)[bad])])
+            raise ValueError(
+                unbound_plasmon_message(
+                    self.port.name,
+                    (self._region_name(int(m[k])), em[k]),
+                    (self._region_name(int(d[k])), ed[k]),
+                    f,
+                    LINE_REMEDY,
+                )
+            )
+
+    @functools.cached_property
+    def _neighbours(self) -> tuple[np.ndarray, np.ndarray]:
+        """The segment pairs ``(a, b)`` that share a node."""
+        nodes = self.segments.ravel()
+        owner = np.repeat(np.arange(len(self.segments)), 2)
+        order = np.argsort(nodes, kind="stable")
+        nodes, owner = nodes[order], owner[order]
+        same = nodes[1:] == nodes[:-1]
+        return owner[:-1][same], owner[1:][same]
 
     def _check_grid_frequencies(self, frequencies) -> None:
         """Poles of the law-end grids' ends, and Re eps <= 0 at their samples."""
@@ -318,7 +472,7 @@ class LineSection:
                 out[rows] = self.grid_eps_at(g, rows, 2 * math.pi * f).real.min(axis=1)
             return out
 
-        check_blend_frequencies(self.port, grids, index, lowest, frequencies)
+        check_blend_frequencies(self.port, grids, index, lowest, frequencies, line=True)
 
     def to_local(self, points_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Coordinates along ``t`` ``(n,)`` and distances along ``n`` of points (m)."""
@@ -445,6 +599,8 @@ def line_section(
     _check_blend_ends(port, end_kinds, end_segments, blends, blend_index)
     _check_grid_ends(port, end_kinds, end_segments, grids, grid_index)
     planes = _symmetry.cutting(model, port.surface)
+    tags, region_index = np.unique(topology.volume_tags[cells], return_inverse=True)
+    names = _region_names(model)
     section_bend = (
         None
         if bend is None
@@ -475,6 +631,8 @@ def line_section(
         grid_index=grid_index if grids else None,
         grid_rho=grid_rho if grids else None,
         bend=section_bend,
+        regions=tuple(names[int(t)] for t in tags),
+        region_index=region_index.ravel(),
     )
 
 

@@ -135,7 +135,7 @@ def mode_pass(  # noqa: PLR0912, PLR0915
         PortModeError: An adjoint solve missed (`gfem._engine.port_mode_adjoint`).
     """
     # imported here: port_mode imports this module
-    from gfem._sweep.port_mode import _branch_gamma
+    from gfem._sweep.port_mode import _branch_gamma, _k0
 
     n = len(frequency)
     scale = space.section.scale
@@ -150,10 +150,13 @@ def mode_pass(  # noqa: PLR0912, PLR0915
         if ct_gamma is None
         else np.asarray(ct_gamma, complex)[order] / scale
     )
-    waves = [wavenumbers(float(fi)) for fi in f]
-    k0 = np.array([w[0] for w in waves])
-    shift = np.array([w[2] for w in waves])
     exact = np.flatnonzero(solved_s)
+    # the shift (a search, and on a metal the plasmon estimate) only where a
+    # factor is built: the exact samples; every frequency needs k0 only
+    k0 = np.array([_k0(space.section, float(fi)) for fi in f])
+    shift = np.full(n, np.nan)
+    for j in exact:
+        shift[j] = wavenumbers(float(f[j]))[2]
     bent = getattr(space.section, "bend", None)
     factors: dict[int, Any] = {}
 

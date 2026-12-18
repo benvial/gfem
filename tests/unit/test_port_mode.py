@@ -639,22 +639,6 @@ def _air_law(mesh, law, walls=None):
     return model.with_material("air", gfem.Material(eps_r=law))
 
 
-@pytest.fixture
-def exact_solves(monkeypatch):
-    """The number of exact port mode solves run so far."""
-    from gfem._sweep import port_mode
-
-    count = [0]
-    solve = port_mode._Greedy._solve
-
-    def counted(self, j):
-        count[0] += 1
-        return solve(self, j)
-
-    monkeypatch.setattr(port_mode._Greedy, "_solve", counted)
-    return count
-
-
 def test_a_dispersive_section_solves_where_it_is_a_dielectric(guide_mesh):
     result = gfem.solve(_air_law(guide_mesh, BAND_LORENTZ), gfem.PortMode("p1", 8e9))
     eps = complex(BAND_LORENTZ(8e9))
@@ -674,8 +658,9 @@ def test_a_metal_at_one_grid_frequency_raises_before_any_exact_solve(
     problem = gfem.PortMode("p1", grid) if problem == "port_mode" else gfem.Driven(grid)
     with pytest.raises(
         ValueError,
-        match=r"WavePort 'p1': region 'air' has Re eps = -[\d.]+ at 14 GHz in the "
-        r"port's cross-section; a port mode with a metal \(Re eps <= 0\)",
+        match=r"WavePort 'p1': region 'air' has Re eps = [\d.]+ at 10 GHz and "
+        r"-[\d.]+ at 14 GHz in the port's cross-section: a port mode sweep does "
+        r"not follow a mode across Re eps = 0",
     ):
         gfem.solve(model, problem)
     assert exact_solves[0] == 0
@@ -686,7 +671,11 @@ def test_a_drude_metal_in_the_section_raises(guide_mesh, exact_solves):
         eps_inf=1.0,
         terms=[gfem.Drude(plasma_frequency=2.183e15, damping=1.28e13)],
     )
-    with pytest.raises(ValueError, match=r"region 'air' has Re eps = -.*LumpedPort"):
+    with pytest.raises(
+        ValueError,
+        match=r"every region of the port's cross-section has Re eps <= 0 at "
+        r"10 GHz \(region 'air': -[\d.e+]+\).*no bound mode",
+    ):
         gfem.solve(_air_law(guide_mesh, gold), gfem.PortMode("p1", 10e9))
     assert exact_solves[0] == 0
 
