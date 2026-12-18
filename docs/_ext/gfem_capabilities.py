@@ -733,13 +733,13 @@ RAISES_LABELS = {
         "Eigenmode participations, port Q and mode fields, with respect to node "
         "coordinates on a port surface"
     ),
-    "eigenmode x material on a wave port face": (
-        "Eigenmode results, with respect to the material of a region with "
-        "elements on a wave port's face"
+    "eigenmode x q_port by a material on a wave port face": (
+        "Eigenmode port Q (`q_port`), with respect to the material of a region "
+        "with elements on a wave port's face"
     ),
-    "eigenmode x law parameter of a region on a wave port face": (
-        "Eigenmode results, with respect to the parameters of a permittivity "
-        "law in a region with elements on a wave port's face"
+    "eigenmode x q_port by the law parameter of a region on a wave port face": (
+        "Eigenmode port Q (`q_port`), with respect to the parameters of a "
+        "permittivity law in a region with elements on a wave port's face"
     ),
     "eigenmode x Impedance value beside a wave port": (
         "Eigenmode results, with respect to the resistance, inductance or "
