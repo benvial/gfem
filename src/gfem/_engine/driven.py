@@ -6248,9 +6248,10 @@ class PortDesign:
     materials of the regions on its face, a permittivity law's parameters, and
     a sheet field or `Impedance` sharing an edge with the face. `reading` is the
     map of those inputs: the driven rule differentiates them through the
-    port pass (`gfem._engine.port_pass`) and only gates on it, while the
-    eigenmode rule, whose wave port term holds its mode, refuses them with
-    `check`.
+    port pass (`gfem._engine.port_pass`); the eigenmode rule differentiates
+    the materials and laws the same way at the complex eigenvalue
+    (`gfem._eigen.port_pass`) and refuses the sheets and `Impedance` values
+    with `check`.
     """
 
     #: Per wave port, the volume regions with an element on its face: the
@@ -6307,17 +6308,19 @@ class PortDesign:
     def check(self, kind: tuple) -> None:
         """Raise when input ``kind`` is one a wave port's mode reads.
 
-        The eigenmode rule's refusal: its wave port term at a complex
-        eigenfrequency holds the mode, so the mode's own derivative is
-        missing.
+        The eigenmode rule's refusal of the sheets and `Impedance` values
+        beside a port face: the port mode's derivative by them at the
+        complex eigenvalue is not carried. Materials and law parameters are
+        not refused here (`gfem._eigen.port_pass`).
 
         Raises:
-            PortGeometryError: ``kind`` is the material, or a law parameter,
-                of a region that touches a wave port face, or the fill of a
-                sheet or a lumped value of an `Impedance` beside one.
+            PortGeometryError: ``kind`` is the fill of a sheet or a lumped
+                value of an `Impedance` beside a wave port face.
         """
         ports = self.reading(kind)
-        if not ports:
+        if not ports or not (
+            is_sheet(kind) or (is_lumped(kind) and kind[0] == "boundary")
+        ):
             return
         who = "an Eigenmode solve"
         why = "the wave port's term at a complex eigenfrequency holds its mode"
@@ -6342,19 +6345,6 @@ class PortDesign:
                 "touching the port is a boundary of its own without fill), or "
                 "wrap the fill in jax.lax.stop_gradient."
             )
-        region = kind[1]
-        leaf = (
-            f"the {'permittivity' if kind[0] == 'law' else 'permeability'} law of "
-            f"model.materials[{region!r}]"
-            if kind[0] in ("law", "mu_law")
-            else f"model.materials[{region!r}].{kind[2]}"
-        )
-        raise PortGeometryError(
-            f"{label}: region {region!r} has elements on the port face, so {who} "
-            f"cannot differentiate with respect to {leaf}: {why}. {keep} (give "
-            "the elements beside the port a region of their own with a constant "
-            "gfem.Material), or wrap the value in jax.lax.stop_gradient."
-        )
 
     def _label(self, port: str) -> str:
         """``WavePort 'p1'``, or a shared port surface's ports and surface."""

@@ -630,6 +630,7 @@ of the same model ({doc}`recipes/solve-a-device`).
 | Requested power share, trapped modes, partly filled guide | Shares near one on exact resonances, near zero when trapped; warning | {gfem-test}`tests/unit/test_eigenmode_wave_ports.py` | Every change |
 | Pole fitted to a driven sweep through the same ports | Eigenfrequency | {gfem-test}`tests/verification/test_eigenmode_wave_ports.py` | Every change |
 | Line open at one end with a wave port at the other | Roots of $Z_\mathrm{in}(f) + Z_0 = 0$; `q` and `q_port` | {gfem-test}`tests/verification/test_eigenmode_wave_ports.py` | Every change |
+| Slab cavity whose port face crosses a side layer | Poles of the driven $S_{11}$ (both roots within $10^{-6}$) | {gfem-test}`tests/verification/test_pml.py` | Every change |
 | Eigenfrequency and port coupling $Q$ gradients | Finite differences | {gfem-test}`tests/unit/test_eigenmode_wave_ports.py` | Every change |
 | Target below cutoff; unsupported combinations; neighbour's port reach | Named error; warning; other modes kept | {gfem-test}`tests/unit/test_eigenmode_wave_port_refusals.py` | Every change |
 | Recipe's line | Its printed values | {gfem-test}`tests/unit/test_docs_solve_recipe.py` | Every change |

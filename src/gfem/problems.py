@@ -2778,10 +2778,9 @@ class Eigenmode:
     targets. A target or a mode in a law region's unresolved band, where its
     wavelength is shorter than two of its longest edges, raises ValueError. A
     ``target`` below the cutoff of a requested port mode raises
-    `gfem.PortModeError` naming the port, the mode and the cutoff. A wave
-    port face crossing a `gfem.PML`, an
+    `gfem.PortModeError` naming the port, the mode and the cutoff. An
     absorbing edge beside a `gfem.PermittivityLaw` in a port's
-    cross-section raise NotImplementedError: use a `gfem.Driven` sweep. So
+    cross-section raises NotImplementedError: use a `gfem.Driven` sweep. So
     does a Floquet face looking into a layered, absorbing, anisotropic or
     dispersive half-space, a model with both Floquet ports and wave ports,
     and the PETSc or GPU solvers with Floquet ports; a target on a diffracted

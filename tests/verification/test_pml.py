@@ -573,3 +573,58 @@ def test_a_tilted_cladding_port_section_through_side_layers(tmp_path):
         warnings.simplefilter("error", gfem.LayerClearanceWarning)
         measured = _port_n_eff(layered)
     assert abs(measured - reference) <= 1e-2 * math.exp(-2 * gamma_t * STRIP_CLEARANCE)
+
+
+@pytest.mark.slow
+def test_a_cavity_fed_through_a_port_face_in_the_layer_matches_the_driven_poles(
+    tmp_path, monkeypatch
+):
+    # the eigen roots of a slab cavity whose wave port face crosses a side
+    # layer against the poles of the driven S11 on the same mesh and order,
+    # the layer pinned at the target in both (one discrete operator)
+    from scipy.interpolate import AAA
+
+    from gfem._engine import port_term
+
+    model = pc.slab_cavity(tmp_path / "slab.msh", clearance=0.5)
+    options = gfem.SolverOptions(order=2, linear_solver="direct")
+    guided = []  # layer energy share of every reduced pair the port term returns
+    at = port_term.PortTerm.at
+
+    def recording(self, k):
+        value = at(self, k)
+        for m in range(value.y.shape[1]):
+            vec = self._reduced.lift(value.y[:, m])[:, None]
+            lam = np.array([value.gamma[m] ** 2])
+            guided.append(float(self.modes.layer_share(vec, lam)[0]))
+        return value
+
+    monkeypatch.setattr(port_term.PortTerm, "at", recording)
+    with warnings.catch_warnings():
+        # the clearance of 0.5 um lets the guided mode hold ~1 % in the layer
+        warnings.simplefilter("ignore", gfem.LayerClearanceWarning)
+        eigen = gfem.solve(
+            model, gfem.Eigenmode(target=pc.STRIP_F, n_modes=2), options=options
+        )
+    roots = np.asarray(eigen.omega) / (2 * np.pi)
+    assert len(roots) == 2
+    # the guard never fires on the guided pair: measured at most 0.009
+    assert max(guided) <= 0.05
+    # each root is carried by the requested port: measured 0.97 to 0.99
+    assert np.all(np.asarray(eigen.requested_power_share["p1"]) >= 0.9)
+    for root in roots:
+        centre, width = root.real, abs(root.imag)
+        freqs = centre + np.linspace(-3.0, 3.0, 25) * width
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", gfem.LayerClearanceWarning)
+            driven = gfem.solve(model, gfem.Driven(tuple(freqs)), options=options)
+        s11 = np.asarray(driven.s.values)[:, 0, 0]
+        poles = centre + width * AAA((freqs - centre) / width, s11, rtol=1e-11).poles()
+        # The AAA pole of a resonance 3 widths inside the window is accurate to
+        # a few times its rtol of 1e-11 times the conditioning of the pole
+        # fit, the eigen root to the eigen tolerance of 1e-10; measured
+        # distances 1.6e-11 and 7.5e-8 (the lower, broader resonance, whose
+        # window reaches 0.5 of its real part). The gate of 1e-6 is 13 times
+        # the worst, for platform differences in AAA's greedy support choice.
+        distance = np.min(np.abs(poles - root)) / abs(root)
+        assert distance <= 1e-6, f"root {root / 1e12:.6f} THz"

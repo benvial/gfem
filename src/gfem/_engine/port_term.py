@@ -49,6 +49,7 @@ import ngsolve as ngs
 import numpy as np
 import scipy.constants
 import scipy.linalg
+import scipy.sparse as sp
 
 from gfem._boundaries import WavePort, lead_port, wave_port_label, wave_port_surfaces
 from gfem._engine import terms
@@ -56,13 +57,15 @@ from gfem._engine.dispersion import d_susceptibility, mu_at, nu_shift
 from gfem._engine.line_mode import mode_space
 from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_mode import PortModeSpace
-from gfem._engine.wave_ports import face_vectors
+from gfem._engine.port_mode_adjoint import Factor, polish, shift_invert_factor
+from gfem._engine.wave_ports import FaceTrace, face_trace
 from gfem._linalg.superlu import shift_invert_eigs
 from gfem._materials import PermeabilityLaw
 from gfem._pml import Stretch
 from gfem._port_section import port_section
 from gfem._sweep.port_mode import (
     _AMBIGUOUS,
+    _PML_SHARE,
     PortModeSweep,
     _overlaps,
     _Reduced,
@@ -104,6 +107,8 @@ _NEV = 6
 _CACHE = 64
 # exp(i pi / 4) of the outgoing branch with its cut rotated.
 _ROTATION = cmath.exp(0.25j * math.pi)
+# The relative offset of the shift-invert factor from the polished eigenvalue.
+_POLISH_SHIFT = 1e-3
 # The step of the power's k-difference, relative to |k|.
 _POWER_STEP = 1e-3
 
@@ -277,6 +282,7 @@ class PortTerm:
         tolerance: ``port_mode_tolerance``.
         version: How many times an exact solve has enriched the basis.
         enrichments: The wavenumbers at which it did, in order.
+        trace: The face trace maps of the 2D DOFs in the 3D space.
     """
 
     def __init__(
@@ -286,9 +292,9 @@ class PortTerm:
         sweeps: list[PortModeSweep],
         *,
         tolerance: float,
-        lift: Callable[[np.ndarray], np.ndarray],
+        trace: FaceTrace,
     ) -> None:
-        """Hold the sweep's reduced model; ``lift`` maps 2D columns to 3D."""
+        """Hold the sweep's reduced model; ``trace`` maps 2D columns to 3D."""
         self.ports = ports
         self.modes = modes
         self.sweeps = sweeps
@@ -296,7 +302,8 @@ class PortTerm:
         self.tolerance = tolerance
         self.version = 0
         self.enrichments: list[complex] = []
-        self._lift = lift
+        self.trace = trace
+        self._lift = trace.lift
         self._lead = list(ports).index(lead_port(list(ports)))
         basis = sweeps[0].basis
         m = basis.shape[1] // 2
@@ -345,8 +352,12 @@ class PortTerm:
 
     # --- evaluation -------------------------------------------------------------
 
-    def at(self, k: complex) -> PortTermValue:
+    def at(self, k: complex, *, enrich: bool = True) -> PortTermValue:
         """The term at the complex wavenumber ``k`` (per file unit).
+
+        With ``enrich=False`` the basis is never changed (the gradient's
+        read-only evaluation at a wavenumber the forward did not visit): a
+        pair over the guard is refused instead of enriched.
 
         Raises:
             NotImplementedError: The cross-section has an absorbing edge
@@ -368,22 +379,57 @@ class PortTerm:
             if not bad:
                 break
             self._refuse_ambiguous(k, pairs, bad, floor)
-            if attempt == _ENRICHMENTS:
+            if attempt == _ENRICHMENTS or not enrich:
                 raise PortTermRefusalError(
                     self.label,
                     k,
                     f"{self.label}: the port mode at the complex wavenumber "
                     f"{k:.6g} per file unit has a backward error "
                     f"{max(pairs[i][2] for i in bad):.1e} above the port mode "
-                    f"tolerance {self.tolerance:.1e} after {_ENRICHMENTS} exact "
-                    "solves.",
+                    f"tolerance {self.tolerance:.1e} after "
+                    f"{_ENRICHMENTS if enrich else 0} exact solves.",
                 )
             self._enrich(k, pairs, bad)
+        self._refuse_layer_pairs(k, pairs)
         value = self._value(k, pairs, d_theta)
         if len(self._cache) >= _CACHE:
             self._cache.clear()
         self._cache[k] = value
         return value
+
+    def exact_modes(
+        self, k: complex, pencil: tuple[sp.spmatrix, sp.spmatrix] | None = None
+    ) -> list[tuple[np.ndarray, complex, complex, Factor]]:
+        r"""Each port's mode at ``k`` on the full pencil, as the forward tracked it.
+
+        The reduced pair of `at` (the one the forward used, so the same mode
+        is followed) is lifted to the section's free DOFs and polished by one
+        Newton step on the pencil at the complex ``k``
+        (`gfem._engine.port_mode_adjoint.polish`), preconditioned by a
+        shift-invert factor kept for the mode's adjoint. The evaluation is
+        read-only (`at` with ``enrich=False``).
+
+        Args:
+            k: The complex wavenumber per file unit.
+            pencil: The section's pencil ``(A, B)`` at ``k`` when the caller
+                has it already.
+
+        Returns:
+            Per port, ``(x, lam, gamma, factor)``: the pencil vector
+            :math:`x` (field :math:`(x_t/\gamma, x_n)`), its eigenvalue
+            :math:`\lambda`, :math:`\gamma` on the outgoing branch
+            (`outgoing`), and the factor of :math:`A - \sigma B` near it.
+        """
+        value = self.at(k, enrich=False)
+        a, b = pencil or self.modes.pencil.at(complex(k))  # ty: ignore[invalid-argument-type]
+        out = []
+        for m in range(len(self.ports)):
+            lam = complex(value.gamma[m] ** 2)
+            x = self._reduced.lift(value.y[:, m]).astype(complex)
+            factor = shift_invert_factor(a, b, lam * (1 + _POLISH_SHIFT))
+            lam, x = polish(a, b, lam, x, factor=factor)
+            out.append((x, lam, outgoing(lam), factor))
+        return out
 
     def _refuse_ambiguous(
         self, k: complex, pairs: list, bad: list[int], floor: list[float]
@@ -486,6 +532,21 @@ class PortTerm:
             return np.ones(len(self.modes.free))
         return np.where(self._tangential, 1.0, abs(k))
 
+    def _refuse_layer_pairs(self, k: complex, pairs: list) -> None:
+        """Raise when a reduced pair holds most of its energy in the layer."""
+        if self.modes.section.layer is None:
+            return
+        vecs = np.stack([self._reduced.lift(y) for _, y, _ in pairs], axis=1)
+        share = self.modes.layer_share(vecs, np.array([lam for lam, _, _ in pairs]))
+        if np.any(share > _PML_SHARE):
+            raise PortTermRefusalError(
+                self.label,
+                k,
+                f"{self.label}: the port mode at the complex wavenumber "
+                f"{k:.6g} per file unit holds {share.max():.0%} of its energy in "
+                "the perfectly matched layer.",
+            )
+
     def _enrich(self, k: complex, pairs: list, bad: list[int]) -> None:
         """Exact solves at ``k`` for modes ``bad``, added to the basis."""
         a, b = self.modes.pencil.at(k)  # ty: ignore[invalid-argument-type]
@@ -497,21 +558,26 @@ class PortTerm:
             if not np.isfinite(lam):  # no reduced pair: start from the band
                 g = self.sweeps[i].gamma[j] * self.modes.section.scale
                 lam, y = g**2 * (k / self._k[j]) ** 2, self._ref(i, j)
-            _, vecs = shift_invert_eigs(a, b, lam, min(_NEV, n - 2))
+            lams, vecs = shift_invert_eigs(a, b, lam, min(_NEV, n - 2))
             ref = self._reduced.lift(y)
             weight = self._weights(k)
-            found.append(
-                vecs[
-                    :,
-                    int(
-                        np.argmax(
-                            _overlaps(
-                                self.modes.mass, ref * weight, vecs * weight[:, None]
-                            )
-                        )
-                    ),
-                ]
+            overlap = _overlaps(self.modes.mass, ref * weight, vecs * weight[:, None])
+            # A section cut by the layer has the layer's own modes beside the
+            # guided one: only a candidate with most of its energy outside the
+            # layer can continue the port mode.
+            overlap = np.where(
+                self.modes.layer_share(vecs, lams) <= _PML_SHARE, overlap, -np.inf
             )
+            best = int(np.argmax(overlap))
+            if not np.isfinite(overlap[best]):
+                raise PortTermRefusalError(
+                    self.label,
+                    k,
+                    f"{self.label}: every section mode near the port mode at the "
+                    f"complex wavenumber {k:.6g} per file unit holds more than "
+                    f"{_PML_SHARE:.0%} of its energy in the perfectly matched layer.",
+                )
+            found.append(vecs[:, best])
         self._reduced.add(np.stack(found, axis=1))
         self._columns()
         self._cache.clear()
@@ -937,6 +1003,6 @@ def port_terms(
         sweeps = port_mode_sweep(
             modes, band, [p.mode for p in ports], tolerance=tolerance, ports=unsigned
         )
-        lift = face_vectors(model, modes, built, space)
-        out.append(PortTerm(ports, modes, sweeps, tolerance=tolerance, lift=lift))
+        trace = face_trace(model, modes, built, space)
+        out.append(PortTerm(ports, modes, sweeps, tolerance=tolerance, trace=trace))
     return out

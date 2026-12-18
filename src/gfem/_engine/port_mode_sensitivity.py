@@ -198,14 +198,15 @@ class SectionKernel:
 
     Args:
         space: The port mode problem.
-        k0: The wavenumber per local unit of the pairs' frequency.
+        k0: The wavenumber per local unit of the pairs' frequency (complex at an
+            eigenfrequency).
     """
 
-    def __init__(self, space: PortModeSpace, k0: float) -> None:
+    def __init__(self, space: PortModeSpace, k0: complex) -> None:
         self.space = space
-        self.k0 = float(k0)
+        self.k0 = k0 if isinstance(k0, complex) else float(k0)
         section = space.section
-        self.theta = space.pencil.theta(self.k0)
+        self.theta = space.pencil.theta(self.k0)  # ty: ignore[invalid-argument-type]
         self._dx = space._dx()  # noqa: SLF001
         # the metric of a layer or a bend (the masks stay layer-only)
         stretched = (
@@ -230,11 +231,11 @@ class SectionKernel:
             a, b = sorted(v.nr for v in el.vertices)
             self._edge_dof[a, b] = self._surface.GetDofNrs(el)[0]
 
-    def at(self, k0: float) -> SectionKernel:
+    def at(self, k0: complex) -> SectionKernel:
         """A copy of this kernel at another wavenumber (the forms are shared)."""
         out = copy.copy(self)
-        out.k0 = float(k0)
-        out.theta = self.space.pencil.theta(out.k0)
+        out.k0 = k0 if isinstance(k0, complex) else float(k0)
+        out.theta = self.space.pencil.theta(out.k0)  # ty: ignore[invalid-argument-type]
         return out
 
     # --- integrals -------------------------------------------------------------
@@ -688,7 +689,7 @@ def _iso(
 
 
 def law_cotangents(
-    section: PortSection, cot: SectionCotangents, omega: float
+    section: PortSection, cot: SectionCotangents, omega: complex
 ) -> dict[tuple, float]:
     r"""The gradient by each permittivity-law parameter of the section.
 
@@ -740,7 +741,7 @@ def law_cotangents(
 
 
 def mu_law_cotangents(
-    section: PortSection, cot: SectionCotangents, omega: float
+    section: PortSection, cot: SectionCotangents, omega: complex
 ) -> dict[tuple, float]:
     r"""The gradient by each permeability-law parameter of the section.
 
@@ -792,7 +793,7 @@ def mu_law_cotangents(
     return out
 
 
-def _chi_real(law: Any, omega: float) -> float:
+def _chi_real(law: Any, omega: complex) -> float:
     from gfem._engine.dispersion import susceptibility
 
     return float(susceptibility(law, omega).real)

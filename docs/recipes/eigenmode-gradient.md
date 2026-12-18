@@ -1,7 +1,7 @@
 # Eigenfrequency and Q gradients
 
-Tune a resonator's frequency and Q by differentiating them with respect to the
-material in each element. `jax.grad` of an objective built from
+Tune a resonator's frequency and Q by differentiating them by the material in
+each element. `jax.grad` of an objective built from
 `result.omega`, and so from `result.frequency` and `result.q`, reaches the
 per-element `eps_r`, `mu_r`, `tan_delta` and `conductivity` of every
 {py:obj}`gfem.MaterialField`; so do the participation ratios and port Q of a
@@ -95,17 +95,17 @@ plt.show()
 ```
 :::
 
-- Prefer `1 / q` to `q` in objectives: `q` is infinite for a lossless mode,
-  and `|Im omega|` has a kink at zero loss.
+- Prefer `1 / q` to `q` (and `1 / q_port`): they are infinite for a lossless
+  mode, and `|Im omega|` has a kink at zero loss.
 - Run gradient-based design at `eigen_tolerance` 1e-10 or below: frequencies
-  are only as smooth in the design as the eigensolve is converged.
+  are as smooth as the eigensolve is converged.
 - An eigenfrequency gradient needs no solve: for a mode `x` with wavenumber
   `k` of the operator `T(k)`, `dk/dp = -xᵀ (∂T/∂p) x / xᵀ T'(k) x`, one
   element-wise integral per mode your objective uses; `T'(k)` includes the
   frequency dependence of conductor surface impedance and of the
   second-order absorbing term.
-- For a field with `axes` the gradient has the field's shape, one value per
-  principal axis ({doc}`anisotropic-materials`).
+- For a field with `axes` the gradient has one value per principal axis
+  ({doc}`anisotropic-materials`).
 
 ## Differentiate a degenerate pair
 
@@ -123,14 +123,13 @@ soft_max = jax.nn.logsumexp(10 * pair / 1e9) / 10  # differentiable
 first = pair[0]  # its gradient raises DegenerateModeError
 ```
 
-- gfem accepts the gradient when the derivative of your objective with respect
-  to each member's frequency is the same on every member of a cluster, to 1e-3
-  relative; the gradient is then that value times the derivative of the
-  cluster's sum.
+- gfem accepts the gradient when your objective's derivative by each member's
+  frequency is the same on every member of a cluster, to 1e-3 relative; the
+  gradient is then that value times the derivative of the cluster's sum.
 - Otherwise it raises {py:obj}`gfem.DegenerateModeError`: make the objective
   symmetric in the cluster, or break the symmetry in the design (see
-  {ref}`gradient-errors`). A cluster cut by `n_modes` also raises, but gfem
-  cannot always detect it: ask for enough modes.
+  {ref}`gradient-errors`). A cluster cut by `n_modes` also raises, though not
+  always detected: ask for enough modes.
 
 ## Follow one mode across iterations
 
@@ -189,13 +188,10 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
   `e_field`, `field.at` and `gfem.interface_participation`, with respect to
   the materials, the sheet fill and the lumped values.
 - Each mode read through its field costs one extra linear solve, on the
-  eigensolve's factorization. The default `eigen_tolerance` is enough: gfem
-  polishes each such mode, and above 1e-10 the gradient raises
-  `gfem.NonDifferentiableError`.
-- Prefer `1 / q_port` to `q_port`, which is infinite for a lossless mode and
-  then raises under `jax.grad`.
-- The dressed modes of a junction (anharmonicity, dispersive shift) build on
-  the junction participation: see {doc}`quantum-metrics`.
+  eigensolve's factorization. gfem polishes each such mode; above 1e-10 the
+  gradient raises `gfem.NonDifferentiableError`.
+- Dressed modes of a junction build on its participation: see
+  {doc}`quantum-metrics`.
 
 ## Other inputs
 
@@ -207,7 +203,7 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
 - The {term}`lumped values <lumped value>` that enter only the operator
   differentiate (a `LumpedPort`'s `inductance` and `capacitance`, an
   `Impedance`'s `resistance`, `inductance` and `capacitance`): build the port
-  or the sheet inside the differentiated function. `principal_participation`
+  or sheet inside the differentiated function. `principal_participation`
   differentiates by them too.
 - Periodic and Bloch mode fields differentiate too ({doc}`periodic-cell`).
 - The numbers of a permittivity law differentiate the eigenfrequency and Q; by
@@ -217,7 +213,7 @@ g = jax.grad(loss)(jnp.full(n, 11.45))
 ## Check your results
 
 - Compare the gradient with a central difference of your objective along a
-  random direction, at the default `eigen_tolerance`.
+  random direction.
 - For a junction port with a field uniform across it, the participation is
   `-2 d ln(omega) / d ln(L)`: two solves with the port's inductance changed by
   1 % check it.
@@ -231,16 +227,20 @@ How gfem itself is checked: {doc}`../verification`.
   mode, those beyond `n_modes` included. A degenerate member, a cut cluster, a
   nearer pair, or a mode whose polishing did not converge raises
   `gfem.DegenerateModeError`, also for a symmetric objective: separate the
-  modes in the design, or build the objective from frequencies.
+  modes in the design, or use frequencies.
 - **Mode-field exceptions.** `linear_solver` other than `"direct"`,
   `device="cuda"`, `result.error` and MPI ranks raise for a mode-field
   gradient, curved meshes for one by node coordinates; the frequencies still
   differentiate ({doc}`../capabilities`). On a periodic or Bloch model a
   lumped value and a wave port's `q_port` also raise.
-- **Wave ports.** A design region touching a wave port face raises
-  `gfem.PortGeometryError`; a driven solve differentiates it. A wave port's
-  `q_port` raises `gfem.NonDifferentiableError` for a mode with no amplitude
-  on the port or degenerate port modes: differentiate `omega` there.
+- **Wave ports.** Materials and permittivity or permeability laws of a region
+  on a wave port face differentiate in `omega`, and the materials in the
+  mode-field ratios; a law's parameters there stay refused, as above. `q_port`
+  by a face region, or of a mode with no amplitude on the port or degenerate
+  port modes, raises `gfem.NonDifferentiableError`: differentiate `omega`. A
+  sheet's fill or an `Impedance` value beside a port face raises
+  `gfem.PortGeometryError` (a driven solve differentiates it); a periodic or
+  Bloch model still refuses a port-face material or law.
 - `Eigenmode.target`, a lumped port's resistance and a `Conductor`'s values
   are not differentiable: keep them constant inside the differentiated function.
 
