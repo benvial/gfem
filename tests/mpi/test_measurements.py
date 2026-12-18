@@ -1350,14 +1350,14 @@ def _mean_square(bundle, coefficients, names=None):
     import ngsolve as ngs
 
     from gfem._engine import quadrature
-    from gfem._engine.fields import LENGTH_POWER, fe_space, support_region
+    from gfem._engine.fields import fe_space, length_power, support_region
     from gfem._engine.mesh import inverse_order
 
     field = bundle.one
     built, fes, _ = fe_space(
         field.mesh, field.support, field._excluded, field.space, field.order
     )
-    factor = built.scale ** LENGTH_POWER[field.space]
+    factor = built.scale ** length_power(field.space, field.mesh.dim)
     gf = ngs.GridFunction(fes)
     c = np.asarray(coefficients)
     parts = [c.real] + ([c.imag] if np.iscomplexobj(c) else [])

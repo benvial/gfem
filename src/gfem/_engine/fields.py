@@ -1,12 +1,13 @@
-"""Engine kernels behind `gfem.Field`: its NGSolve space, sampling, curl.
+r"""Engine kernels behind `gfem.Field`: its NGSolve space, sampling, curl.
 
 A field's coefficients are DOF values of a compressed NGSolve space on the
 mesh in its file length unit, ``definedon`` the support minus the excluded
 volume entities. That numbering depends only on the mesh topology, the
 support, the space and the order, so the space can be rebuilt from the
-field alone. The engine value of a field times ``scale ** LENGTH_POWER``
+field alone. The engine value of a field times ``scale ** length_power``
 (``scale`` in metres per file unit) is the SI value: H(curl) values are
-covariant (1/length), H(div) values contravariant (1/area).
+covariant (1/length), H(div) values contravariant ($1/\text{length}^{d-1}$ on a
+mesh of dimension $d$: a flux per area in 3D, per length in 2D).
 """
 
 from __future__ import annotations
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
     from gfem._field import Field
 
 __all__ = [
-    "LENGTH_POWER",
     "curl_matrix",
     "dirichlet_h1",
     "dof_shape",
@@ -41,6 +41,7 @@ __all__ = [
     "face_keys",
     "fe_space",
     "h1_key",
+    "length_power",
     "mean_rows",
     "one_process_column",
     "one_process_dofs",
@@ -52,7 +53,21 @@ __all__ = [
     "vertex_dofs",
 ]
 
-LENGTH_POWER = {"h1": 0, "l2": 0, "hcurl": -1, "hdiv": -2}
+_LENGTH_POWER = {"h1": 0, "l2": 0, "hcurl": -1}
+
+
+def length_power(space: str, dim: int) -> int:
+    r"""Exponent $k$ of the engine-to-SI factor $s^{k}$ of a field's values.
+
+    $s$ is the mesh's length unit in metres. A coefficient of a field has a
+    unit independent of that length unit (circulation for H(curl), flux for
+    H(div)), so the value is $0$ for H$^1$ and $L^2$, $-1$ for H(curl) (the
+    covariant map) and $1-d$ for H(div) on a mesh of dimension $d$ (the
+    contravariant map $v = J\hat v/\det J$): $-2$ in 3D, $-1$ in 2D.
+    """
+    if space == "hdiv":
+        return 1 - dim
+    return _LENGTH_POWER[space]
 
 
 def support_region(
@@ -676,7 +691,7 @@ def sample(
     ).astype(np.int64)
 
     coefficients = np.asarray(field.coefficients)[: fes.ndof]
-    factor = built.scale ** LENGTH_POWER[field.space]
+    factor = built.scale ** length_power(field.space, mesh.dim)
     components = mesh.dim if field.space in ("hcurl", "hdiv") else 1
     parts = (
         {f"{field.quantity}_real": coefficients.real}
@@ -849,7 +864,7 @@ def mean_rows(
     """``(components, ndof)``: a field's mean over ``regions`` is ``rows @ c``.
 
     Row ``k`` is |R|^-1 int_R phi_j . e_k over the regions' elements in the
-    support (``R``), in SI units (``scale ** LENGTH_POWER``): exact for
+    support (``R``), in SI units (``scale ** length_power``): exact for
     the discrete field, since the integrand is a polynomial of the space's
     order on each straight-sided element. It depends on the node positions,
     which ``mesh`` holds as numbers. ``layout`` is the field's (support,
@@ -893,7 +908,7 @@ def mean_rows(
         form += part * dx
         form.Assemble()
         rows[k] = form.vec.FV().NumPy()
-    rows *= built.scale ** LENGTH_POWER[space] / volume
+    rows *= built.scale ** length_power(space, mesh.dim) / volume
     _MEANS[key] = (topology, rows)
     while len(_MEANS) > _MAX_MEANS:
         _MEANS.popitem(last=False)

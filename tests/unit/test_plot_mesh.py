@@ -13,7 +13,7 @@ import structured_meshes as sm
 
 import gfem
 from gfem._engine import fields as engine
-from gfem._engine.fields import LENGTH_POWER, _triangle_lattice, fe_space
+from gfem._engine.fields import _triangle_lattice, fe_space, length_power
 
 mpl = pytest.importorskip("matplotlib")
 mpl.use("Agg")  # no display; before any pyplot import
@@ -309,15 +309,16 @@ def test_a_field_sample_refuses_the_mesh_keywords(mesh):
         ("component", "x"),
         ("regions", "left"),
         ("subdivisions", 2),
+        ("z", 1e-6),
     ):
         with pytest.raises(ValueError, match="already chose its component and points"):
             gfem.plot.field(sample, ax=ax, **{keyword: value})
 
 
-def test_3d_field_is_refused_naming_sample_and_field3d():
+def test_3d_field_without_a_plane_is_refused_naming_the_choices():
     fake = gfem.Field.__new__(gfem.Field)
     object.__setattr__(fake, "mesh", type("M", (), {"dim": 3})())
-    with pytest.raises(TypeError, match=r"gfem\.sample.*field3d"):
+    with pytest.raises(ValueError, match=r"exactly one of x=, y= or z="):
         gfem.plot.field(fake, ax=plt.figure().subplots())
 
 
@@ -365,7 +366,7 @@ def test_2d_vector_sample_is_in_plane_with_zero_z(mesh):
     inside = np.tile(_interior(n), len(points) // len(ref))
     gf = ngs.GridFunction(fes)
     gf.vec.FV().NumPy()[:] = field.coefficients
-    factor = built.scale ** LENGTH_POWER["hcurl"]
+    factor = built.scale ** length_power("hcurl", 2)
     for k in np.flatnonzero(inside)[:20]:
         x, y = points[k, :2] / built.scale
         expected = np.asarray(gf(built.mesh(x, y))) * factor
@@ -447,11 +448,102 @@ def test_scalar_with_component_z_says_drop_component(mesh):
         gfem.plot.field(_field(mesh), ax=plt.figure().subplots(), component="z")
 
 
-def test_3d_recovered_field_is_not_pointed_to_field3d():
+def test_3d_recovered_field_without_a_plane_is_refused():
     fake = gfem.RecoveredField.__new__(gfem.RecoveredField)
     inner = gfem.Field.__new__(gfem.Field)
     object.__setattr__(inner, "mesh", type("M", (), {"dim": 3})())
     object.__setattr__(fake, "field", inner)
-    with pytest.raises(TypeError, match=r"gfem\.sample") as caught:
+    with pytest.raises(ValueError, match=r"exactly one of x=, y= or z="):
         gfem.plot.field(fake, ax=plt.figure().subplots())
-    assert "field3d" not in str(caught.value)
+
+
+# 11. element edge overlay
+
+
+def _mesh_edges(mesh, names):
+    """The node pairs of the edges of the triangles of ``names``, each once."""
+    tags = [mesh.region(name).tag for name in names]
+    tri = np.asarray(mesh.volume_elements)[:, :3]
+    tri = tri[np.isin(mesh._topology.volume_tags, tags)]
+    pairs = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    return np.unique(np.sort(pairs, axis=1), axis=0)
+
+
+def _lines(ax):
+    from matplotlib.collections import LineCollection
+
+    last = ax.collections[-1]
+    assert isinstance(last, LineCollection)
+    return last
+
+
+def test_default_adds_no_collection_and_edges_adds_one_line_collection(mesh):
+    field = _field(mesh)
+    ax = plt.figure().subplots()
+    gfem.plot.field(field, ax=ax)
+    assert len(ax.collections) == 1
+    ax = plt.figure().subplots()
+    artist = gfem.plot.field(field, ax=ax, edges=True)
+    # the returned artist is still the map, the lines come after it
+    assert isinstance(artist, mpl.collections.TriMesh)
+    assert ax.collections[0] is artist
+    assert len(ax.collections) == 2
+    lines = _lines(ax)
+    assert lines.get_zorder() > artist.get_zorder()
+    np.testing.assert_array_equal(lines.get_linewidth(), [0.3])
+
+
+def test_segments_are_the_unique_element_edges(mesh):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True)
+    segments = np.asarray(_lines(ax).get_segments())
+    expected = _mesh_edges(mesh, ("left", "right"))
+    assert len(segments) == len(expected) == 43  # 16 + 15 + 12 on the 4 x 3 grid
+    nodes = np.asarray(mesh.nodes)[:, :2]
+    # the same edges, compared by their midpoints in nm (a lattice multiple of
+    # 0.5 um, so the rounding is far from a tie); the drawn corners come through
+    # a reference map, off the nodes by a few round-off errors of 4 um
+    got = np.round(segments.mean(axis=1) / UM * 1e3).astype(int)
+    want = np.round(nodes[expected].mean(axis=1) / UM * 1e3).astype(int)
+    order = lambda a: a[np.lexsort(a.T)]  # noqa: E731
+    np.testing.assert_array_equal(order(got), order(want))
+
+
+@pytest.mark.parametrize("subdivisions", [1, 3])
+def test_segments_do_not_depend_on_the_lattice(mesh, subdivisions):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True, subdivisions=subdivisions)
+    assert len(_lines(ax).get_segments()) == 43
+
+
+def test_segments_of_a_region_are_the_edges_of_its_triangles(mesh):
+    ax = plt.figure().subplots()
+    gfem.plot.field(_field(mesh), ax=ax, edges=True, regions="left")
+    expected = _mesh_edges(mesh, ("left",))
+    assert len(_lines(ax).get_segments()) == len(expected) < 43
+
+
+def test_symmetry_images_are_outlined_and_the_plane_edges_drawn_once(mesh):
+    plane = gfem.SymmetryPlane("x", "PMC", position=0.0)
+    field = _field(mesh, _symmetry_planes=((plane, 1),))
+    ax = plt.figure().subplots()
+    gfem.plot.field(field, ax=ax, edges=True)
+    nodes = np.asarray(mesh.nodes)[:, :2]
+    expected = _mesh_edges(mesh, ("left", "right"))
+    # an edge with both nodes on x = 0 is its own image; "on" is exact: the
+    # structured fixture puts those nodes at 0.0
+    shared = int(np.sum(np.all(nodes[expected, 0] == 0.0, axis=1)))
+    assert shared == 3
+    assert len(_lines(ax).get_segments()) == 2 * len(expected) - shared
+
+
+def test_colour_is_the_text_colour_at_low_alpha(mesh):
+    with plt.rc_context({"text.color": "#ff0000"}):
+        ax = plt.figure().subplots()
+        gfem.plot.field(_field(mesh), ax=ax, edges=True)
+    np.testing.assert_array_equal(_lines(ax).get_colors(), [[1.0, 0.0, 0.0, 0.35]])
+
+
+def test_a_field_sample_refuses_edges(mesh):
+    with pytest.raises(ValueError, match="edges"):
+        gfem.plot.field(_sample(_field(mesh)), ax=plt.figure().subplots(), edges=True)

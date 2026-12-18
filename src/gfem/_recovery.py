@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -13,6 +14,10 @@ from gfem import _symmetry
 from gfem._checks import is_traced
 from gfem._field import Field, SplitField
 from gfem._probe import COMPONENTS
+from gfem.mesh import Mesh, _at_imported_nodes
+
+if TYPE_CHECKING:
+    import meshio
 
 __all__ = ["RecoveredField"]
 
@@ -35,7 +40,9 @@ class RecoveredField:
             :math:`\|F^\ast - F_h\|/\|F_h\|` between the recovered field
             :math:`F^\ast` and the solved one :math:`F_h`, over the field's
             support (all components, real and imaginary parts); 0 for a zero
-            field. A Zienkiewicz-Zhu style indicator, not a bound on the error.
+            field. A Zienkiewicz-Zhu style indicator, not a bound on the error. NaN
+            under `jax.jit`, `jax.grad` and `jax.vmap`: it is a diagnostic of
+            concrete fields.
         quantity: The quantity of the field, e.g. ``"E"``.
         unit: Its SI unit.
         order: The polynomial order :math:`q = \max(p, 1)` of the recovered
@@ -59,9 +66,48 @@ class RecoveredField:
     def _vector(self) -> bool:
         return COMPONENTS[self.field.space] == 3
 
-    def _sampled(self, unfold: bool, subdivisions: int) -> Any:
+    def _sampled(self, unfold: bool, subdivisions: int | None = None) -> Any:
         """The engine's sample of the recovered field (see `Field._sampled`)."""
         return _sampled(self, unfold, subdivisions)
+
+    def to_meshio(self, *, unfold: bool = True) -> meshio.Mesh:
+        r"""The recovered field sampled for visualization, as a `meshio.Mesh`.
+
+        The sampling, the point and cell data and the unfolding are those of
+        `Field.to_meshio`, with the recovered field's values: continuous across
+        the element faces of a region, jumping between regions. The parts of a
+        `gfem.SplitField` are summed.
+
+        Args:
+            unfold: As for `Field.to_meshio`: append the images across the
+                model's symmetry planes, each with its own signs; ``False``
+                keeps the solved part alone.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+        """
+        from gfem._field import _meshio_mesh
+
+        self.field._refuse_export()  # noqa: SLF001
+        self.field._check_concrete("to_meshio")  # noqa: SLF001
+        return _meshio_mesh(self._sampled(unfold))
+
+    def to_vtu(self, path: str | Path, *, unfold: bool = True) -> None:
+        """Write the recovered field to a VTU file for ParaView (see `to_meshio`).
+
+        Args:
+            path: The file to write.
+            unfold: As for `to_meshio`.
+
+        Raises:
+            TypeError: The field holds JAX tracers: export concrete values,
+                outside `jax.jit` / `jax.grad`.
+            gfem.DistributedUnsupportedError: The field is a piece across ranks.
+            OSError: The file cannot be written.
+        """
+        self.to_meshio(unfold=unfold).write(Path(path), file_format="vtu")
 
     def at(self, points: Any) -> jax.Array:
         r"""The recovered field's values at points, in SI units.
@@ -122,7 +168,7 @@ class RecoveredField:
         return values[0] if single else values
 
 
-def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
+def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int | None) -> Any:
     """What `Field._sampled` gives for the solved field, for a recovered one.
 
     Each component field is sampled with the same cuts (same support, so the same
@@ -170,11 +216,101 @@ def _sampled(recovered: RecoveredField, unfold: bool, subdivisions: int) -> Any:
     return _symmetry.unfold_sample(sampled, planes, source.quantity)
 
 
+class _RecoveryKernel:
+    r"""The recovered coefficients $L c$ and the transpose $L^\mathsf{T}$.
+
+    $L$ is real and linear, applied to the real and the imaginary part of a
+    complex field alike. A real linear map has the cotangent $L^\mathsf{T}\bar y$
+    in JAX's convention, without conjugation. Only the coefficients are read:
+    the mesh nodes are not differentiated.
+    """
+
+    name = "a field recovery"
+    pieces = frozenset[str]()
+    comm = None
+
+    def __init__(self, field: Field, shape: tuple[int, ...], dtype: Any) -> None:
+        # the nodes of a traced field are tracers: the kernel holds the field at
+        # its imported nodes and rebuilds the mesh from the nodes it is given
+        self.field = dataclasses.replace(field, mesh=_at_imported_nodes(field.mesh))
+        self.output_specs = {"values": jax.ShapeDtypeStruct(shape, dtype)}
+        self._transpose: Any = None
+        self._transpose_nodes: np.ndarray | None = None
+
+    def _held(self, values: dict[str, np.ndarray]) -> Field:
+        """The field with the coefficients and the nodes it is given."""
+        mesh = Mesh(values["nodes"], self.field.mesh._topology)  # noqa: SLF001
+        return dataclasses.replace(
+            self.field, coefficients=values["coefficients"], mesh=mesh
+        )
+
+    def role(self, name: str) -> str:
+        del name
+        return "read"
+
+    def unsupported(self, name: str) -> str | None:
+        if name == "nodes":
+            return (
+                "the recovered coefficients are a projection on the mesh "
+                "elements and this version has no gradient with respect to the "
+                "node coordinates through recovery"
+            )
+        return None
+
+    def describe(self, name: str) -> str:
+        if name == "nodes":
+            return "the mesh node coordinates (field.mesh.nodes)"
+        return f"the field {name}"
+
+    def forward(self, values: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        from gfem._engine import recovery
+
+        held = self._held(values)
+        return {"values": recovery.recover(held, diagnostics=False)[0]}
+
+    def backward(
+        self,
+        values: dict[str, np.ndarray],
+        cotangents: dict[str, np.ndarray],
+        wanted: tuple[str, ...],
+    ) -> dict[str, np.ndarray]:
+        if wanted != ("coefficients",):
+            raise NotImplementedError(f"no field recovery gradient for {wanted}")
+        from gfem._engine import recovery
+
+        nodes = np.asarray(values["nodes"])
+        cached = self._transpose_nodes
+        if (
+            self._transpose is None
+            or cached is None
+            or not np.array_equal(nodes, cached)
+        ):
+            self._transpose = recovery.Transpose(self._held(values))
+            self._transpose_nodes = nodes.copy()
+        ct = np.asarray(cotangents["values"])
+        grad = self._transpose(ct.real)
+        if np.iscomplexobj(values["coefficients"]):
+            grad = grad + 1j * self._transpose(ct.imag)
+        return {"coefficients": grad}
+
+
 def recovered(field: Field) -> RecoveredField:
-    """The `RecoveredField` of a concrete field on one process."""
+    """The `RecoveredField` of a field on one process, concrete or traced."""
     from gfem._engine import recovery
 
-    coefficients, order, indicator, squares = recovery.recover(field)
+    if is_traced((field.coefficients, field.mesh.nodes)):
+        from gfem._adjoint.measure import measure
+
+        c = jnp.asarray(field.coefficients)
+        count = field.mesh.dim if field.space in ("hcurl", "hdiv") else 1
+        order = max(field.order, 1)
+        ndof = recovery.target_ndof(field)
+        kernel = _RecoveryKernel(field, (count, ndof), c.dtype)
+        inputs = {"coefficients": c, "nodes": field.mesh.nodes}
+        coefficients = measure(kernel, inputs)["values"]
+        indicator, squares = float("nan"), None
+    else:
+        coefficients, order, indicator, squares = recovery.recover(field)
     vector = COMPONENTS[field.space] == 3
     names = (
         [f"{field.quantity}{_AXES[k]}" for k in range(len(coefficients))]

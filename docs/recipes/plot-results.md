@@ -10,7 +10,7 @@ pip install "gfem[plot]"
 | To | Write |
 | --- | --- |
 | a plane or line of a field | `gfem.sample(e, x=..., y=..., z=...)` |
-| a 2D mesh's field | `gfem.plot.field(ez, ax=ax)` |
+| a mesh's field, a 3D cut | `gfem.plot.field(ez, ax=ax)`, `(e, z=...)` |
 | a map, a curve | `gfem.plot.field(sample, ax=ax)` |
 | in-plane vectors | `gfem.plot.arrows(sample, ax=ax)` |
 | S against frequency | `gfem.plot.spectrum(s, ax=ax)` |
@@ -106,8 +106,8 @@ off that plane raises `ValueError`.
 
 `gfem.plot.field` draws a scalar sample on `ax=`, an image on a plane and a
 curve on a line; `gfem.plot.arrows` draws the in-plane vectors of a vector
-sample. Both return the artist, and neither opens a figure or changes
-`rcParams`: you own the axes.
+sample. Both return the artist and never open a figure or change
+`rcParams`.
 
 ```python
 plt.style.use("gfem.plot.light")

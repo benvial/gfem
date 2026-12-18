@@ -309,12 +309,18 @@ class Field:
         :math:`F_h`. Read the result with `RecoveredField.at`, or hand it to
         `gfem.sample`.
 
+        The recovery is a real linear map :math:`L = C M^{-1} B` of the
+        coefficients (the same for the real and the imaginary part), so it works
+        under `jax.jit`, `jax.grad` and `jax.vmap`: the gradient with respect to
+        the coefficients applies :math:`L^\mathsf{T} = B^\mathsf{T} M^{-1}
+        C^\mathsf{T}` on the host, with the same projection. The mesh node
+        coordinates are not differentiated. Under tracing the
+        ``error_indicator`` is NaN: it is a diagnostic of concrete fields.
+
         Returns:
             A `RecoveredField` of order :math:`q`.
 
         Raises:
-            TypeError: The field holds JAX tracers: recover outside
-                `jax.jit`, `jax.grad` and `jax.vmap`.
             gfem.DistributedUnsupportedError: The field is a piece across ranks.
 
         Examples:
@@ -324,7 +330,6 @@ class Field:
                 values = e_s.at(points)  # (n, 3), V/m
                 print(e_s.error_indicator)
         """
-        self._check_concrete("recovered")
         if self._comm is not None:
             _mpi.refuse_feature("field_export")
         from gfem._recovery import recovered
@@ -742,19 +747,29 @@ class SplitField:
         itself (an even and an odd part have no overlap), so the squared
         errors and the squared norms of the parts add up to those of their sum.
 
+        Under `jax.jit`, `jax.grad` and `jax.vmap` the parts recover as in
+        `Field.recovered`, and the ``error_indicator`` is NaN.
+
         Returns:
             A `RecoveredField` of the parts' common order :math:`q`.
 
         Raises:
-            TypeError: The field holds JAX tracers: recover outside
-                `jax.jit`, `jax.grad` and `jax.vmap`.
             gfem.DistributedUnsupportedError: The field is a piece across ranks.
         """
         from gfem._recovery import RecoveredField
 
-        # the first part raises the refusals (traced values, ranks)
+        # the first part raises the refusal (ranks)
         done = tuple(part.recovered() for part in self.parts)
         squares = [r._squares for r in done]  # noqa: SLF001
+        if any(is_traced(part) for part in self.parts):
+            return RecoveredField(
+                field=self,
+                error_indicator=float("nan"),
+                quantity=self.quantity,
+                unit=self.unit,
+                order=done[0].order,
+                _parts=done,
+            )
         if any(q is None for q in squares):
             # `recover` sets the squares of every recovery: a part without them
             # would drop out of the indicator, not count as an exact part

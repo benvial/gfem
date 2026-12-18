@@ -1277,14 +1277,14 @@ def _poynting_power(field):
     """Time-averaged power along +x, (1/2) Re ∫ E x H* . x dV / length, W."""
     import ngsolve as ngs
 
-    from gfem._engine.fields import LENGTH_POWER, fe_space
+    from gfem._engine.fields import fe_space, length_power
 
     b = field.b()
     excluded = field._excluded
     parts = {}
     for f in (field, b):
         built, fes, region = fe_space(f.mesh, f.support, excluded, f.space, f.order)
-        factor = built.scale ** LENGTH_POWER[f.space]
+        factor = built.scale ** length_power(f.space, f.mesh.dim)
         for part, values in (("re", f.coefficients.real), ("im", f.coefficients.imag)):
             gf = ngs.GridFunction(fes)
             gf.vec.FV().NumPy()[:] = np.asarray(values) * factor

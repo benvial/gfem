@@ -103,8 +103,11 @@ def theme(name: Literal["light", "dark"]) -> pyvista.plotting.themes.DocumentThe
     if name not in SCENE_THEMES:
         msg = f"theme is 'light' or 'dark', got {name!r}"
         raise ValueError(msg)
-    pv = _pyvista()
-    scene = pv.plotting.themes.DocumentTheme()
+    _pyvista()
+    # pyvista loads its plotting subpackage lazily: import it rather than read an
+    # attribute that exists only once another import has loaded it.
+    themes = importlib.import_module("pyvista.plotting.themes")
+    scene = themes.DocumentTheme()
     scene.background = SCENE_THEMES[name]["background"]
     scene.font.color = SCENE_THEMES[name]["ink"]
     return scene

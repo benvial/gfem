@@ -258,14 +258,22 @@ def test_far_side_point_reads_the_signed_image(stack):
 # 6. refusals ---------------------------------------------------------------------
 
 
-def test_traced_field_is_refused(stack):
+def test_traced_field_recovers_with_a_nan_indicator(stack):
     field = _smooth_hcurl(stack)
+    box = {}
 
     def recover(c):
-        return dataclasses.replace(field, coefficients=c).recovered().error_indicator
+        done = dataclasses.replace(field, coefficients=c).recovered()
+        box["done"] = done
+        return done.at(_POINTS3)
 
-    with pytest.raises(TypeError, match="concrete"):
-        jax.jit(recover)(field.coefficients)
+    out = jax.jit(recover)(field.coefficients)
+    assert np.isnan(box["done"].error_indicator)
+    assert box["done"]._squares is None
+    # the same host recovery: equal to the concrete one to round-off (the reads
+    # differ by XLA fusion only, a few ulp of values of order 1)
+    expected = field.recovered().at(_POINTS3)
+    np.testing.assert_allclose(out, expected, rtol=0, atol=1e-13)
 
 
 def test_a_piece_across_ranks_is_refused(stack):
@@ -386,3 +394,238 @@ def test_recovering_an_h1_field_on_a_curved_mesh_returns_it():
     # matrix stays below ~1e4, times eps = 2.2e-16 gives ~2e-12 relative; 1e-10
     # leaves a factor 50. A copy not exact on curved elements measured 5e-7 here.
     assert recovered.error_indicator < 1e-10
+
+
+# 8. export to ParaView -------------------------------------------------------------
+
+
+def _off_interface(points):
+    """Mask of sampled points off the plate stack's interface z = 0.5 um.
+
+    A sample on the interface carries the value of its own element's region, and
+    `at` there picks one side, so those points are left out.
+    """
+    return np.abs(points[:, 2] - 0.5 * UM) > 1e-9 * UM
+
+
+def test_recovered_to_meshio_point_data_equals_at_in_2d(mesh2d):
+    recovered = _scalar2d(mesh2d).recovered()
+    out = recovered.to_meshio()
+    points = out.points
+    assert out.cells[0].type == "triangle"
+    # off the interface x = 2 um between the two areas, where `at` picks a side
+    keep = np.abs(points[:, 0] - 2 * UM) > 1e-9 * UM
+    expected = np.asarray(recovered.at(points[keep, :2]))
+    # Both read the same recovered coefficients at the same points through the same
+    # basis; the points differ by the round-off of barycentric weights (a few ulp
+    # of coordinates of 1e-6 m, i.e. ~1e-22 m) and the values, of order 10, by
+    # a few ulp: 1e-12 absolute is ~100 ulp of slack.
+    np.testing.assert_allclose(
+        out.point_data["Ez_real"][keep], expected.real, rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        out.point_data["Ez_imag"][keep], expected.imag, rtol=0, atol=1e-12
+    )
+    assert set(out.cell_data) >= {"region", "entity"}
+
+
+def test_recovered_to_meshio_vector_3d_equals_at(stack):
+    recovered = _smooth_hcurl(stack).recovered()
+    out = recovered.to_meshio()
+    assert out.cells[0].type == "tetra"
+    keep = _off_interface(out.points)
+    expected = np.asarray(recovered.at(out.points[keep]))
+    # The field has unit amplitude (V/m); same reasoning as in 2D: 1e-11 absolute
+    # is ~1e5 ulp of slack for order-1 values read through different point sets.
+    np.testing.assert_allclose(out.point_data["E"][keep], expected, rtol=0, atol=1e-11)
+    assert out.point_data["E"].shape[1] == 3
+
+
+def test_recovered_to_meshio_unfold_appends_signed_images(stack):
+    field = _smooth_hcurl(stack)
+    plane = gfem.SymmetryPlane("x", "PEC", position=0.0)
+    recovered = dataclasses.replace(field, _symmetry_planes=((plane, 1),)).recovered()
+    folded = recovered.to_meshio(unfold=False)
+    full = recovered.to_meshio()
+    assert len(full.points) == 2 * len(folded.points)
+    assert "image" not in folded.cell_data
+    assert set(np.unique(full.cell_data["image"][0])) == {0, 1}
+    # nodes on the plane are duplicated, each copy carrying its own side's value, so
+    # they are left out as well as the interface
+    keep = _off_interface(full.points) & (np.abs(full.points[:, 0]) > 1e-9 * UM)
+    assert (full.points[keep, 0] < 0).any()
+    expected = np.asarray(recovered.at(full.points[keep]))
+    np.testing.assert_allclose(full.point_data["E"][keep], expected, rtol=0, atol=1e-11)
+
+
+def test_recovered_split_field_exports_the_sum_of_its_parts(stack):
+    field = _smooth_hcurl(stack)
+    plane = gfem.SymmetryPlane("x", "PEC", position=0.0)
+    carried = dataclasses.replace(field, _symmetry_planes=((plane, 1),))
+    recovered = gfem.SplitField((carried, carried)).recovered()
+    out = recovered.to_meshio()
+    single = carried.recovered().to_meshio()
+    # the two parts are recovered by separate solves of the same local systems, each
+    # accurate to ~1e-15 on values of order 1 (observed 1.3e-15): 1e-12 absolute
+    np.testing.assert_allclose(
+        out.point_data["E"], 2 * single.point_data["E"], rtol=0, atol=1e-12
+    )
+
+
+def test_recovered_to_vtu_round_trips(stack, tmp_path):
+    import meshio
+
+    recovered = _smooth_hcurl(stack).recovered()
+    path = tmp_path / "recovered.vtu"
+    recovered.to_vtu(path)
+    back = meshio.read(path)
+    expected = recovered.to_meshio()
+    # the writer keeps float64 with 17 significant digits (or raw bytes): the
+    # round trip is exact to 1 ulp, 2.2e-16 relative; allow 1e-15
+    np.testing.assert_allclose(back.points, expected.points, rtol=1e-15, atol=0)
+    np.testing.assert_allclose(
+        back.point_data["E"], expected.point_data["E"], rtol=1e-15, atol=1e-300
+    )
+    np.testing.assert_array_equal(back.cells[0].data, expected.cells[0].data)
+
+
+def test_recovered_export_refuses_a_piece_across_ranks(stack, tmp_path):
+    from gfem import _mpi
+
+    recovered = _smooth_hcurl(stack).recovered()
+    piece = dataclasses.replace(
+        recovered,
+        field=dataclasses.replace(recovered.field, _comm=_mpi.StaticComm(1, object())),
+    )
+    with pytest.raises(gfem.DistributedUnsupportedError) as caught:
+        piece.to_meshio()
+    assert caught.value.feature == "field_export"
+    with pytest.raises(gfem.DistributedUnsupportedError):
+        piece.to_vtu(tmp_path / "x.vtu")
+
+
+# 9. gradients ----------------------------------------------------------------------
+
+_POINTS3 = np.array([[1.1, 0.9, 0.2], [2.3, 1.7, 0.6], [3.2, 0.4, 0.4]]) * UM
+_POINTS2 = np.array([[0.5, 0.5], [3.1, 2.2], [1.7, 1.1]]) * UM
+# The recovery solves mass systems with cond(M) < 1e3 (see the identity test) and
+# sums a few hundred terms: its relative round-off is below this.
+_RECOVERY_EPS = 1e3 * np.finfo(float).eps
+
+
+def _loss(field, points):
+    """Sum of squared moduli of the recovered values, of real a and b: c = a + ib."""
+
+    def loss(a, b):
+        c = a + 1j * b if field.is_complex else a
+        values = dataclasses.replace(field, coefficients=c).recovered().at(points)
+        return (jax.numpy.abs(values) ** 2).sum()
+
+    return loss
+
+
+@pytest.mark.parametrize("which", ["scalar2d", "hcurl3d"])
+def test_recovery_transpose_passes_the_dot_product_test(which, mesh2d, stack):
+    field = _scalar2d(mesh2d) if which == "scalar2d" else _smooth_hcurl(stack)
+    rng = np.random.default_rng(5)
+    u = rng.standard_normal(field.coefficients.shape)
+
+    def raw(c):
+        """The stacked component coefficients of the recovery of c."""
+        done = dataclasses.replace(field, coefficients=c).recovered()
+        return jax.numpy.stack([k.coefficients for k in done._components])
+
+    lu, pullback = jax.vjp(raw, jax.numpy.asarray(u))
+    w = rng.standard_normal(lu.shape)
+    (ltw,) = pullback(jax.numpy.asarray(w))
+    left, right = float(np.sum(np.asarray(lu) * w)), float(np.dot(u, np.asarray(ltw)))
+    # <Lu, w> and <u, L^T w> run the same sparse products in two orders of
+    # summation: they differ by the recovery's round-off times |Lu| |w|.
+    scale = np.linalg.norm(lu) * np.linalg.norm(w)
+    assert abs(left - right) <= 50 * _RECOVERY_EPS * scale
+
+
+@pytest.mark.parametrize("which", ["scalar2d", "hcurl3d", "split"])
+def test_grad_matches_a_central_finite_difference(which, mesh2d, stack):
+    if which == "scalar2d":
+        field, points = _scalar2d(mesh2d), _POINTS2  # complex
+    else:
+        field, points = _smooth_hcurl(stack), _POINTS3
+    if which == "split":
+        plane = gfem.SymmetryPlane("x", "PEC", position=0.0)
+        base = dataclasses.replace(field, _symmetry_planes=((plane, 1),))
+
+        def loss(a, b):
+            del b  # a real field
+            parts = (
+                dataclasses.replace(base, coefficients=a),
+                dataclasses.replace(base, coefficients=2.0 * a + 0.5),
+            )
+            values = gfem.SplitField(parts).recovered().at(points)
+            return (values**2).sum()
+    else:
+        loss = _loss(field, points)
+    a0 = jax.numpy.asarray(np.real(field.coefficients))
+    b0 = jax.numpy.asarray(np.imag(field.coefficients))
+    ga, gb = jax.grad(loss, argnums=(0, 1))(a0, b0)
+    rng = np.random.default_rng(7)
+    da = rng.standard_normal(a0.shape)
+    db = rng.standard_normal(b0.shape)
+    # the loss is a quadratic form (or an affine map squared) of (a, b), so the
+    # central difference is exact for any step: only round-off remains. The
+    # difference f+ - f- of values of size f carries (f+ + f-) * eps_L, divided by
+    # 2h; a large step shrinks that, so h scales the direction to |c|: the step
+    # is 1 on a direction normalized to the norm of c.
+    norm = np.linalg.norm(np.concatenate([np.real(a0), np.imag(b0)]))
+    scale = norm / np.linalg.norm(np.concatenate([da, db]))
+    da, db = da * scale, db * scale
+    h = 1.0
+    fp = float(loss(a0 + h * da, b0 + h * db))
+    fm = float(loss(a0 - h * da, b0 - h * db))
+    fd = (fp - fm) / (2 * h)
+    exact = float(np.dot(np.asarray(ga), da) + np.dot(np.asarray(gb), db))
+    bound = 50 * _RECOVERY_EPS * (fp + fm) / (2 * h)
+    assert abs(fd - exact) <= bound
+
+
+def test_jit_grad_equals_eager_grad_and_vmap_works(stack):
+    field = _smooth_hcurl(stack)
+    loss = _loss(field, _POINTS3)
+    a0 = jax.numpy.asarray(field.coefficients)
+    eager = jax.grad(loss)(a0, a0)
+    jitted = jax.jit(jax.grad(loss))(a0, a0)
+    # one host kernel, two XLA programs: they differ by the fusion of the reads
+    # (a few ulp of the gradient's size)
+    np.testing.assert_allclose(
+        jitted, eager, rtol=0, atol=100 * np.finfo(float).eps * np.abs(eager).max()
+    )
+    batch = jax.numpy.stack([a0, 2 * a0])
+    mapped = jax.vmap(lambda a: loss(a, a))(batch)
+    # the loss is quadratic: the doubled coefficients give four times the value,
+    # up to the round-off of the recovery
+    np.testing.assert_allclose(mapped[1], 4 * mapped[0], rtol=50 * _RECOVERY_EPS)
+
+
+def test_a_field_passed_through_jit_is_recovered_like_a_concrete_one(stack):
+    # the mesh nodes are a traced leaf of the jitted field: the recovery reads
+    # the topology and the imported nodes for its sizes, and the nodes as input
+    field = _smooth_hcurl(stack)
+    jitted = jax.jit(lambda g: g.recovered().at(_POINTS3))(field)
+    expected = field.recovered().at(_POINTS3)
+    # one host recovery, two XLA programs for the reads (as the test above)
+    np.testing.assert_allclose(jitted, expected, rtol=0, atol=1e-13)
+
+
+def test_recovery_has_no_gradient_with_respect_to_the_nodes(stack):
+    field = _smooth_hcurl(stack)
+    topology = field.mesh._topology
+
+    def loss(nodes):
+        moved = dataclasses.replace(
+            field, mesh=gfem.Mesh.tree_unflatten(topology, (nodes,))
+        )
+        return jax.numpy.abs(moved.recovered().at(_POINTS3)).sum()
+
+    with pytest.raises(gfem.NonDifferentiableError, match="field recovery") as caught:
+        jax.grad(loss)(jax.numpy.asarray(field.mesh.nodes))
+    assert "node" in str(caught.value)
