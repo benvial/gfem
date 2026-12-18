@@ -10,6 +10,7 @@
 - **Arrows on meshes and cuts.** `gfem.plot.arrows` draws the in-plane vectors of a vector field of a 2D mesh or of a plane cut, one arrow per element, with a phase loop ({doc}`../recipes/plot-results`).
 - **Participations and impedance in 2D.** `gfem.interface_participation` reads 2D eigenmode results (Ez, where MA and MS are 0, and Hz), and `gfem.characteristic_impedance` takes the mode of an Hz line port, in Ω·m ({doc}`../recipes/2d-models`).
 - **Plasmonic wave ports.** A 3D wave port or `gfem.PortMode` through a metal permittivity law solves its bound plasmonic mode (gap, film or interface plasmon), with driven S and gradients; 2D Hz line ports give modes and S; Ez raise ({doc}`../recipes/dispersive-materials`).
+- **Readers on symmetry planes.** `gfem.multipoles`, `gfem.current_moments` and `gfem.beam_coupling` read the full device from a model cut by `gfem.SymmetryPlane`s, and `gfem.far_field` does over a layered background ({doc}`../recipes/cross-sections`).
 
 ## 0.5.0 (2026-12-17)
 
