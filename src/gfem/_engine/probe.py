@@ -319,6 +319,47 @@ def face_points(
     return Located(np.repeat(tetrahedra, len(rule)), bary.reshape(-1, 4))
 
 
+def edge_points(
+    mesh: Mesh, segments: np.ndarray, triangles: np.ndarray, rule: np.ndarray
+) -> Located:
+    """Quadrature points on the segments of a 2D mesh, seen from ``triangles``.
+
+    Args:
+        mesh: A 2D mesh.
+        segments: ``(n,)`` gfem segment indices (rows of ``surface_elements``).
+        triangles: ``(n,)`` the triangle on the side to evaluate, one of the
+            segment's neighbours.
+        rule: ``(q, 2)`` barycentric points on the segment (its two vertices in
+            gfem order).
+
+    Returns:
+        ``n * q`` points, segment-major.
+    """
+    ends = mesh.surface_elements[segments]  # (n, 2) node ids
+    tris = mesh.volume_elements[triangles]  # (n, 3)
+    # position of each segment end in its triangle's vertex list
+    where = (ends[:, :, None] == tris[:, None, :]).argmax(axis=2)  # (n, 2)
+    n, q = len(ends), len(rule)
+    bary = np.zeros((n, q, 3))
+    rows, cols = np.arange(n)[:, None], np.arange(q)[None, :]
+    for j in range(2):
+        bary[rows, cols, where[:, j : j + 1]] = rule[None, :, j]
+    return Located(np.repeat(triangles, len(rule)), bary.reshape(-1, 3))
+
+
+def segment_rule(degree: int) -> tuple[np.ndarray, np.ndarray]:
+    """NGSolve's segment rule exact to ``degree``.
+
+    Returns:
+        Barycentric points ``(q, 2)`` and weights ``(q,)`` summing to 1
+        (multiply by the segment's length).
+    """
+    rule = ngs.IntegrationRule(ngs.SEGM, degree)
+    xi = np.array([p.point[0] for p in rule])
+    weights = np.array([p.weight for p in rule])
+    return np.column_stack([1.0 - xi, xi]), weights / weights.sum()
+
+
 def triangle_rule(degree: int) -> tuple[np.ndarray, np.ndarray]:
     """NGSolve's triangle rule exact to ``degree``.
 

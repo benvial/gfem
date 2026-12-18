@@ -286,7 +286,7 @@ ENTRIES = {
             frequency=F,
             incident_power=1.0,
         ),
-        r"electromagnetic_heating.*from_gmsh_cross_section.*incident_power_per",
+        r"electromagnetic_heating.*from_gmsh_cross_section.*incident_power_per.*dissipated_power",
     ),
     "electro_optic_shift": (
         lambda model: gfem.electro_optic_shift(
@@ -294,25 +294,11 @@ ENTRIES = {
         ),
         rf"electro_optic_shift.*{SLAB}",
     ),
-    "interface_participation": (
-        lambda model: gfem.interface_participation(
-            gfem.EigenmodeResult(
-                omega=jnp.array([2j * np.pi * F]),
-                error=jnp.zeros(1),
-                e_fields=(field_on(model.mesh),),
-                materials=model.materials,
-            ),
-            "ab",
-            1e-9,
-            4.0,
-        ),
-        rf"interface_participation.*{SLAB}",
-    ),
     "characteristic_impedance": (
         lambda _model: gfem.characteristic_impedance(
             line_port_mode(), voltage_path=((0, 0, 0), (1, 0, 0))
         ),
-        r"characteristic_impedance.*1 W/m.*no reference impedance",
+        r"characteristic_impedance.*Ez.*Hz",
     ),
     "refine_mesh": (
         lambda model: gfem.refine_mesh(model, gfem.Driven(F)),
@@ -337,6 +323,19 @@ ENTRIES = {
 def test_an_entry_on_a_2d_mesh_refuses_by_name(model, entry):
     call, remedy = ENTRIES[entry]
     _raises(remedy, lambda: call(model))
+
+
+def test_interface_participation_reads_a_2d_eigenmode_result(model):
+    # the entry has a 2D path: a line surface and an Ez result give a number
+    # (zero here: the field's coefficients are zero), not a refusal
+    result = gfem.EigenmodeResult(
+        omega=jnp.array([2j * np.pi * F]),
+        error=jnp.zeros(1),
+        e_fields=(field_on(model.mesh),),
+        materials=model.materials,
+    )
+    out = gfem.interface_participation(result, "ab", 1e-9, 4.0)
+    np.testing.assert_array_equal(np.asarray(out.participation), np.zeros(1))
 
 
 # --- backstops behind the solve entry --------------------------------------------

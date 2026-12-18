@@ -368,19 +368,24 @@ def evaluate(
     layout: Any,
     located: Any,
     comm: Any = None,
+    *,
+    gradient: bool = False,
 ) -> jax.Array:
     """``(m, n_points, components)`` values of ``(m, ndof)`` coefficients.
 
     The points are fixed (gfem volume elements and barycentric coordinates); a
     JAX function of the coefficients and the node coordinates. Under ``comm`` it is
-    collective, and the coefficients are a rank's piece.
+    collective, and the coefficients are a rank's piece. With ``gradient`` the
+    components are the gradient of a scalar H1 field (``mesh.dim`` per point), per
+    metre.
     """
     c = jnp.asarray(field_coefficients)
-    n_comp = COMPONENTS[layout.space]
+    n_comp = mesh.dim if gradient else COMPONENTS[layout.space]
     # the engine reads the in-plane components of a 2D vector field
-    read = n_comp if mesh.dim == 3 or n_comp == 1 else mesh.dim
+    read = n_comp if gradient or mesh.dim == 3 or n_comp == 1 else mesh.dim
     shape = (c.shape[0], len(located.tetrahedra), read)
-    kernel = _PointKernel(mesh._topology, layout, shape, c.dtype, located, comm=comm)  # noqa: SLF001
+    kernel_type = _GradientKernel if gradient else _PointKernel
+    kernel = kernel_type(mesh._topology, layout, shape, c.dtype, located, comm=comm)  # noqa: SLF001
     values = measure(kernel, {"coefficients": c, "nodes": mesh.nodes})["values"]
     if read < n_comp:  # pad the zero z
         values = jnp.pad(values, ((0, 0), (0, 0), (0, n_comp - read)))

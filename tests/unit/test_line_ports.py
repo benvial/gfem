@@ -11,14 +11,13 @@ reverse.
 """
 
 import math
-import types
 from pathlib import Path
 
 import jax.numpy as jnp
 import ngsolve as ngs
 import numpy as np
 import pytest
-from scipy.constants import c, epsilon_0
+from scipy.constants import c, epsilon_0, mu_0
 from strip2d import write_strip
 
 import gfem
@@ -208,19 +207,20 @@ def test_the_section_key_tells_line_materials_apart(mesh):
     assert port_section_key(a, a.ports[0]) != port_section_key(b, b.ports[0])
 
 
-def test_an_hz_line_mode_is_refused_by_characteristic_impedance():
-    mode = gfem.PortModeResult(
-        port="p",
-        mode=1,
-        frequency=jnp.array([F]),
-        gamma=jnp.array([1j]),
-        Z_PV=jnp.array([np.nan]),
-        residual=jnp.zeros(1),
-        solved=jnp.array([True]),
-        h_field=types.SimpleNamespace(normal=(1.0, 0.0)),
+def test_an_hz_line_mode_is_admitted_by_characteristic_impedance(mesh):
+    """The uniform Hz mode between PEC ends reads $\\eta_0 d/\\sqrt{\\varepsilon}$ (m).
+
+    rtol 1e-8: the constant mode is in the space and the rules are exact, so only
+    round-off and the eigensolver remain.
+    """
+    model = line(mesh, boundaries=(gfem.PEC("side"),))
+    mode = gfem.solve(model, gfem.PortMode("p1", F, polarization="Hz"), options=OPTIONS)
+    z = gfem.characteristic_impedance(
+        mode, voltage_path=((0.0, 0.0), (0.0, LENGTH * 1e-3))
     )
-    with pytest.raises(NotImplementedError, match="1 W/m"):
-        gfem.characteristic_impedance(mode, voltage_path=((0, 0, 0), (1, 0, 0)))
+    assert complex(np.asarray(z)[0]) == pytest.approx(
+        mu_0 * c * LENGTH * 1e-3 / math.sqrt(EPS), rel=1e-8
+    )
 
 
 # --- the trace of the 2D space on the line ------------------------------------------
