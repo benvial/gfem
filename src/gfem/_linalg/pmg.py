@@ -562,6 +562,11 @@ class PmgHandle(KrylovHandle):
         "Use linear_solver='direct' if it fits, or a looser tolerance, and check "
         "the mesh for layers of thin cells."
     )
+    residual_remedy = (
+        "The mesh is probably too coarse for the order-1 level of the preconditioner, "
+        "which then has a resonance of its own near this frequency. Refine the mesh, "
+        "or use linear_solver='bddc_gmres' or 'direct'."
+    )
 
     def __init__(
         self,

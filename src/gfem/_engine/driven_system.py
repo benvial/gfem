@@ -194,6 +194,10 @@ class DrivenSystemBuilder:
                 comm=self.comm,
                 swept=self.swept_spaces,
             )
+        gauge = gauge_basis(op) if self.gauge else None
+        # the floor is the driven rule's, which imports this module
+        from gfem._engine.driven import LowFrequencyFloor
+
         system = SystemOperator(
             op,
             [*couplings, *kept.floquet],
@@ -202,7 +206,12 @@ class DrivenSystemBuilder:
             adjoint_tolerance=self.adjoint_tolerance,
             transposed=transposed,
             pool_budget=retain_budget(self.retain_memory),
-            gauge=gauge_basis(op) if self.gauge else None,
+            gauge=gauge,
+            # an ungauged operator below the mesh's low-frequency floor is
+            # nearly singular by construction, and warns of it
+            near_null_below=(
+                None if gauge is not None else LowFrequencyFloor.of(model).frequency
+            ),
         )
         network_key = (
             tuple(columns),

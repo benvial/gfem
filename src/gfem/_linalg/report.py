@@ -20,6 +20,10 @@ Resolving ``linear_solver="auto"`` logs one record of the choice
 (`gauge_choice`), and each tree-cotree gauge basis built logs its sizes and
 setup times (`gauge_basis`).
 
+A GMRES solve whose true residual was far above its tolerance, and which was solved
+on until it was not, logs one record (`krylov_correction`): ``columns``, ``before``,
+``after`` and ``iterations``.
+
 A port mode sweep logs one record when every output frequency passes its
 guard and every reduced row has its dispersion (`port_mode_sweep`):
 ``ports``, ``frequencies``, ``exact_solves``, ``rounds`` and
@@ -363,6 +367,35 @@ def seed_solve(
             "modes": modes,
             "wanted": wanted,
             "bound": bound,
+        },
+    )
+
+
+def krylov_correction(
+    solver: str, *, columns: int, before: float, after: float, iterations: int
+) -> None:
+    """Log that a GMRES solve was corrected on its true residual.
+
+    GMRES met its tolerance on the preconditioned residual while the relative residual
+    of the system was far above it. ``columns`` were corrected, the largest of their
+    relative residuals went from ``before`` to ``after``, and it took ``iterations``
+    more of them in all. Attributes ``solver`` (the preconditioner's name) and the same
+    names.
+    """
+    LOGGER.info(
+        "%s + GMRES corrected %d column(s) on the true residual: %.1e to %.1e in "
+        "%d more iterations",
+        solver,
+        columns,
+        before,
+        after,
+        iterations,
+        extra={
+            "solver": solver,
+            "columns": columns,
+            "before": before,
+            "after": after,
+            "iterations": iterations,
         },
     )
 

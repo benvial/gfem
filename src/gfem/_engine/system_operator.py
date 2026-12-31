@@ -305,6 +305,7 @@ class SystemOperator:
         transposed: Callable[[], DrivenOperator] | None = None,
         pool_budget: int | None = None,
         gauge: GaugeBasis | None = None,
+        near_null_below: float | None = None,
     ) -> None:
         """Add each port surface's Robin piece to ``operator``.
 
@@ -325,6 +326,10 @@ class SystemOperator:
                 solve through it: a serial CPU direct or ``pmg_gmres`` solve of
                 a complex symmetric operator, decided by the driven rule;
                 ``None`` solves ungauged.
+            near_null_below: The frequency in Hz below which an ungauged
+                operator is nearly singular by construction (the mesh's
+                low-frequency floor): `operator_at` marks it
+                `gfem._linalg.Operator.near_null`. ``None``: never.
         """
         if surfaces:
             operator = dataclasses.replace(
@@ -339,6 +344,7 @@ class SystemOperator:
         self._width = width
         self._adjoint_tolerance = adjoint_tolerance
         self._gauge = gauge
+        self._near_null_below = near_null_below
         # assembled at the first direct prepare (the piece sum); a backward
         # pass reuses them, `free` drops them
         self._pieces: Pieces = self._build_pieces()
@@ -633,6 +639,7 @@ class SystemOperator:
                 self._linear,
                 width=self._width,
                 adjoint_tolerance=self._adjoint_tolerance,
+                near_null_below=self._near_null_below,
             )
             budget = self._pool_budget
             slot = None if budget is None else system._plan_slot(budget)
@@ -658,6 +665,7 @@ class SystemOperator:
         """
         op = self.operator
         free = op.space.FreeDofs() if self._gauge is None else self._gauge.free
+        below = self._near_null_below
         return Operator(
             op.form(omega),
             free,
@@ -665,6 +673,9 @@ class SystemOperator:
             layout=op.layout,
             cells=op.cells,
             frequency=omega / (2 * math.pi),
+            near_null=self._gauge is None
+            and below is not None
+            and omega / (2 * math.pi) < below,
         )
 
     def _weights(self, omega: float) -> tuple[complex, ...]:

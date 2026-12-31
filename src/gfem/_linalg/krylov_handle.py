@@ -8,7 +8,9 @@ rules. A subclass builds and holds one preconditioner (`KrylovHandle._set_up`).
 
 The Krylov method follows the operator: conjugate gradients for a Hermitian
 (real symmetric positive definite) operator, NGSolve's on one process,
-otherwise gfem's GMRES (`gfem._linalg.gmres`).
+otherwise gfem's GMRES (`gfem._linalg.gmres`). GMRES stops on the preconditioned
+residual, so every GMRES solve is then held to its true one, corrected above it and
+refused where that fails (`KrylovHandle._corrected`).
 
 Across a sweep the handle keeps its preconditioner (`KrylovHandle.refactorize`)
 once a solve on it measured a reference iteration count, solves on the reused
@@ -42,14 +44,14 @@ from __future__ import annotations
 
 import contextlib
 import math
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import ngsolve as ngs
 import numpy as np
 
 from gfem import _timing
-from gfem._linalg import Operator, Symmetry
+from gfem._linalg import Operator, Symmetry, report
 from gfem._linalg.base import NgsHandle, host_bytes, local_matrix
 from gfem._linalg.cg import Cg
 from gfem._linalg.gmres import Gmres, StopNorm
@@ -76,6 +78,24 @@ REUSED_TOLERANCE = 0.1
 #: serves both an electrically small and a large model; two to three
 #: wavelengths of change cost about 4x a fresh solve at the factor 2.
 OCTAVE = 2.0
+#: How far above the tolerance the true relative residual
+#: :math:`\lVert b - A x \rVert / \lVert b \rVert` of a GMRES solve may lie. GMRES
+#: stops on the preconditioned residual, and the two differ by what the preconditioner
+#: does to the load: sound solves end up to about 10 tolerances away.
+TRUE_RESIDUAL = 100.0
+#: The true relative residual that no solve is corrected below, however tight its
+#: tolerance: an S-parameter is off by about that much.
+TRUE_RESIDUAL_FLOOR = 1e-8
+#: Corrections of a solve above that bound, each one more solve.
+CORRECTIONS = 5
+#: How far a correction may move the state, relative to it, where the residual above
+#: that bound is round-off (`KrylovHandle._at_roundoff`). A state that round-off alone
+#: moves further is not determined by the system, as at a lossless resonance.
+ROUNDOFF_CHANGE = 1e-2
+#: The largest residual, relative to :math:`a \lVert x \rVert + \lVert b \rVert`, that
+#: is round-off (`KrylovHandle._at_roundoff`): four orders above the :math:`10^{-16}` of
+#: a stable solve.
+BACKWARD_ERROR = 1e-12
 
 
 def _slack(columns: int) -> int:
@@ -148,6 +168,12 @@ class KrylovHandle(NgsHandle):
     convergence_remedy: ClassVar[str] = (
         "Use linear_solver='direct', or a looser tolerance."
     )
+    #: The remedies of an error on the true residual (`_corrected`), where a looser
+    #: tolerance would only hide the wrong solution.
+    residual_remedy: ClassVar[str] = (
+        "The frequency may lie on a resonance of a lossless model. Use "
+        "linear_solver='direct', or refine the mesh."
+    )
 
     def __init__(
         self,
@@ -176,6 +202,7 @@ class KrylovHandle(NgsHandle):
         self.symmetry = symmetry
         # the held operator's frequency (Hz), which a setup may log
         self._frequency = operator.frequency
+        self._near_null = operator.near_null
         preconditioner = self._set_up(form)
         is_complex = bool(form.space.is_complex)
         super().__init__(form.mat, operator.freedofs, symmetry, is_complex=is_complex)
@@ -452,6 +479,7 @@ class KrylovHandle(NgsHandle):
             if solves is not None:
                 self._expected_columns = self._columns_per_setup(solves)
             self._frequency = operator.frequency
+            self._near_null = operator.near_null
             self._close_step()
             reason = None
             if self._rebuild or not self.reuse or self._reference_iterations is None:
@@ -573,44 +601,237 @@ class KrylovHandle(NgsHandle):
     def _inverse_map(
         self, B: np.ndarray, tolerance: float | None, x0: np.ndarray | None = None
     ) -> tuple[np.ndarray, tuple[int, ...]]:
-        _, _, form = self._held()
+        """The Krylov solve of each column, its true residual checked (`_corrected`)."""
         with self._lock, self.layout.blas_threads(1):  # reentrant: _map, _warm
-            if self._reused and (
-                self.symmetry == "hermitian" or (x0 is None and not self._swept)
-            ):
-                # CG has no warm path, and an eigen reshift's shift-invert
-                # solves run on a preconditioner set up at the new shift
-                self._build(form)
-                self.last_action, self.last_reason = "factorized", "cold solve"
-            elif self._reused and x0 is None:
-                # GMRES on the reused preconditioner from zero
-                x0 = np.zeros(B.shape, dtype=np.complex128 if self._complex else float)
-            solver = self._solver
-            if self._update is not None:
-                # the held solver is on the matrix alone
-                solver = self._krylov(*self._held()[:2])
-            prepared = self.tolerance
-            # only a solve at the prepared tolerance measures n_ref
-            measure = tolerance is None or tolerance == prepared
-            if tolerance is not None:
-                # NGSolve's Krylov solvers read .tol on every Solve
-                solver.tol = self.tolerance = tolerance
-            try:
-                if x0 is not None and self.symmetry != "hermitian":
-                    return self._warm(B, x0, measure=measure, prepared=prepared)
-                counts: list[int] = []
-                out = self._map(
-                    lambda _: solver,
-                    B,
-                    after=lambda *column: counts.append(self._finish(*column)),
+            X, counts = self._iterated(B, tolerance, x0)
+            # CG's preconditioner is positive definite; where the matrix is expected
+            # to be nearly singular, a sound solve has a large residual too
+            if self.symmetry == "hermitian" or self._near_null:
+                return X, counts
+            return self._corrected(B, X, counts, tolerance)
+
+    def _products(self, matrix: ngs.BaseMatrix) -> Callable[[np.ndarray], np.ndarray]:
+        """The product of ``matrix`` on blocks of columns."""
+        x, y = matrix.CreateRowVector(), matrix.CreateColVector()
+
+        def apply(states: np.ndarray) -> np.ndarray:
+            dtype = np.complex128 if self._complex else np.float64
+            loads = np.empty(states.shape, dtype=dtype)
+            for i in range(states.shape[1]):
+                x.FV().NumPy()[:] = states[:, i]
+                self.layout.mark_state(x)
+                y.data = matrix * x
+                if self.layout.comm is not None:
+                    y.Distribute()
+                loads[:, i] = y.FV().NumPy()
+            return loads
+
+        return apply
+
+    def _residuals(
+        self, B: np.ndarray, X: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``B - A X`` on the free DOFs, its columns' norms and those of ``B``.
+
+        ``A`` is the matrix that is solved, an update included (`_held`). The norms
+        agree on every rank.
+        """
+        R = self._products(self._held()[0])(X)
+        np.subtract(B, R, out=R)
+        R[~self._free] = 0
+        columns = range(B.shape[1])
+        return (
+            R,
+            np.array([self.layout.norm(R[:, j]) for j in columns]),
+            np.array([self.layout.norm(B[:, j]) for j in columns]),
+        )
+
+    def _corrected(
+        self,
+        B: np.ndarray,
+        X: np.ndarray,
+        counts: tuple[int, ...],
+        tolerance: float | None,
+    ) -> tuple[np.ndarray, tuple[int, ...]]:
+        r"""``X``, its columns corrected where the true residual is far too large.
+
+        GMRES stops on the preconditioned residual $P (b - A x)$. Where $P$ is
+        nearly singular itself (its direct level sits next to a resonance of its own),
+        that residual is small beside $P b$ for a wrong $x$ too. So each column's
+        relative residual $\lVert b - A x \rVert / \lVert b \rVert$ is held against
+        `TRUE_RESIDUAL` times the tolerance, at one product with $A$. A column above
+        it is corrected: $A d = b - A x$ is solved to the full tolerance and $d$
+        added, up to `CORRECTIONS` times.
+
+        Round-off puts a floor under the residual: where $x$ is large for its load, as
+        close to a lossless resonance, $b - A x$ cannot be formed to less than about
+        $\epsilon \lVert A \rVert \lVert x \rVert$. A column there is accepted if the
+        correction hardly moved it (`_at_roundoff`).
+
+        Raises:
+            LinearSolverConvergenceError: A correction that did not converge or did not
+                halve the residual, or a column still above the bound after the last
+                one.
+        """
+        prepared = self.tolerance
+        asked = prepared if tolerance is None else tolerance
+        bound = max(TRUE_RESIDUAL * asked, TRUE_RESIDUAL_FLOOR)
+        loads, states = self._columns(B)[0], self._columns(X)[0]
+        R, residual, size = self._residuals(loads, states)
+        # A NaN residual is above the bound; a load that is not finite has no solution
+        # to look for. The norms are agreed: every rank picks the same columns.
+        above = [
+            j
+            for j in range(len(size))
+            if np.isfinite(size[j]) and not residual[j] <= bound * size[j]
+        ]
+        if not above:
+            return X, counts
+        first, before_all = list(above), max(residual[above] / size[above])
+        total = list(counts)
+        self.tolerance = asked
+        try:
+            for _ in range(CORRECTIONS):
+                for j in above:
+                    if not np.isfinite(residual[j]):
+                        raise self._not_solved(residual[j] / size[j], total[j])
+                D, spent = self._correction(
+                    R[:, above],
+                    [residual[j] / size[j] for j in above],
+                    [total[j] for j in above],
+                    prepared=prepared,
                 )
-                # a cold solve runs on a fresh preconditioner
-                self._set_reference(counts, measure=measure)
-                if measure:
-                    self._count_step(counts)
-                return out, tuple(counts)
-            finally:
-                solver.tol = self.tolerance = prepared
+                states[:, above] += D
+                R[:, above], left, _ = self._residuals(
+                    loads[:, above], states[:, above]
+                )
+                again = []
+                for i, j in enumerate(above):
+                    total[j] += spent[i]
+                    before, residual[j] = residual[j], left[i]
+                    if left[i] <= bound * size[j]:
+                        continue
+                    state = self.layout.state_norm(states[:, j])
+                    moved = self.layout.state_norm(D[:, i])
+                    if self._at_roundoff(left[i], size[j], state, moved):
+                        continue
+                    if not left[i] <= before / 2:
+                        raise self._not_solved(left[i] / size[j], total[j])
+                    again.append(j)
+                above = again
+                if not above:
+                    report.krylov_correction(
+                        self.preconditioner_name,
+                        columns=len(first),
+                        before=before_all,
+                        after=max(residual[first] / size[first]),
+                        iterations=sum(total) - sum(counts),
+                    )
+                    return X, tuple(total)
+            worst = max(above, key=lambda j: residual[j] / size[j])
+            raise self._not_solved(residual[worst] / size[worst], total[worst])
+        finally:
+            self.tolerance = prepared
+            if self._solver is not None:
+                self._solver.tol = prepared
+
+    def _correction(
+        self,
+        R: np.ndarray,
+        reached: list[float],
+        spent: list[int],
+        *,
+        prepared: float,
+    ) -> tuple[np.ndarray, tuple[int, ...]]:
+        """The solve for the residuals ``R``, from zero, with its iterations.
+
+        The iterations count in the step, so that a preconditioner that needs
+        corrections looks as dear as it is. ``reached`` and ``spent`` are the columns'
+        relative residuals and iterations so far, for the error.
+        """
+        zero = np.zeros(R.shape, dtype=R.dtype)
+        try:
+            D, counts = self._warm(R, zero, measure=False, prepared=prepared)
+        except LinearSolverConvergenceError as error:
+            worst = int(np.argmax(reached))
+            raise self._not_solved(reached[worst], spent[worst]) from error
+        if self.tolerance == prepared:
+            self._step_iterations += sum(counts)
+            # a setup inside the solve left no reference
+            self._set_reference(list(counts), measure=True)
+        return D, counts
+
+    def _at_roundoff(
+        self, residual: float, load: float, state: float, moved: float
+    ) -> bool:
+        r"""Whether a corrected column is as good as round-off allows.
+
+        Its residual is round-off when
+        $\lVert r \rVert \le \omega\,(a \lVert x \rVert + \lVert b \rVert)$ with
+        $\omega$ the `BACKWARD_ERROR` of round-off and $a$ the largest
+        entry of the matrix, $a \le \lVert A \rVert_2$. The state is then determined by
+        the system if the correction ``moved`` it by no more than `ROUNDOFF_CHANGE`.
+        The arguments are norms, agreed on every rank.
+        """
+        if not moved <= ROUNDOFF_CHANGE * state:
+            return False
+        comm = self.layout.comm
+        entries = local_matrix(self._held()[2].mat, comm).AsVector().FV().NumPy()
+        largest = float(np.abs(entries).max(initial=0.0))
+        if comm is not None:
+            largest = max(comm.allgather(largest))
+        return residual <= BACKWARD_ERROR * (largest * state + load)
+
+    def _not_solved(self, reached: float, spent: int) -> LinearSolverConvergenceError:
+        """The error of a column whose true residual stays too large."""
+        return LinearSolverConvergenceError(
+            f"{self.preconditioner_name} + GMRES met the tolerance "
+            f"{self.tolerance:g} on its preconditioned residual, but the solution does "
+            f"not solve the system: its relative residual is {reached:.1e} after "
+            f"{spent} iterations, corrections included. {self.residual_remedy}"
+        )
+
+    def _iterated(
+        self, B: np.ndarray, tolerance: float | None, x0: np.ndarray | None
+    ) -> tuple[np.ndarray, tuple[int, ...]]:
+        """The Krylov solve of each column, to its preconditioned residual."""
+        _, _, form = self._held()
+        if self._reused and (
+            self.symmetry == "hermitian" or (x0 is None and not self._swept)
+        ):
+            # CG has no warm path, and an eigen reshift's shift-invert
+            # solves run on a preconditioner set up at the new shift
+            self._build(form)
+            self.last_action, self.last_reason = "factorized", "cold solve"
+        elif self._reused and x0 is None:
+            # GMRES on the reused preconditioner from zero
+            x0 = np.zeros(B.shape, dtype=np.complex128 if self._complex else float)
+        solver = self._solver
+        if self._update is not None:
+            # the held solver is on the matrix alone
+            solver = self._krylov(*self._held()[:2])
+        prepared = self.tolerance
+        # only a solve at the prepared tolerance measures n_ref
+        measure = tolerance is None or tolerance == prepared
+        if tolerance is not None:
+            # NGSolve's Krylov solvers read .tol on every Solve
+            solver.tol = self.tolerance = tolerance
+        try:
+            if x0 is not None and self.symmetry != "hermitian":
+                return self._warm(B, x0, measure=measure, prepared=prepared)
+            counts: list[int] = []
+            out = self._map(
+                lambda _: solver,
+                B,
+                after=lambda *column: counts.append(self._finish(*column)),
+            )
+            # a cold solve runs on a fresh preconditioner
+            self._set_reference(counts, measure=measure)
+            if measure:
+                self._count_step(counts)
+            return out, tuple(counts)
+        finally:
+            solver.tol = self.tolerance = prepared
 
     def _set_reference(self, iterations: list[int], *, measure: bool) -> None:
         """Set ``n_ref`` to the most ``iterations`` of a column, when unset.

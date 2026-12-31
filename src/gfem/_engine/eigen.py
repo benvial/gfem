@@ -453,7 +453,11 @@ def eigen_operator(
     def operator(k: complex) -> Operator:
         # the driven operator's form with the Robin pieces of the ports
         return Operator(
-            op.form(k * const.c / scale, robin), space.FreeDofs(), layout=op.layout
+            op.form(k * const.c / scale, robin),
+            space.FreeDofs(),
+            layout=op.layout,
+            # a shift-invert operator is singular at the eigenvalue it seeks
+            near_null=True,
         )
 
     def prepare_shift(t: Operator, solves: int = MIN_SUBSPACE) -> Handle:

@@ -341,6 +341,14 @@ class Operator:
             matched layer. The other linear solvers ignore it.
         frequency: The frequency the operator is at, in Hz, for a linear
             solver's log; ``None`` when it has none.
+        near_null: The operator is solved at a point where it is expected to
+            be nearly singular, so that a sound solution may be much larger
+            than its load: a shift-invert at a shift next to an eigenvalue, an
+            ungauged driven solve below the low-frequency floor, where the
+            curl-free part of the field is a null direction to round-off.
+            GMRES then does not test its true residual: the caller judges the
+            solution by a residual of its own, or warns. Every refactorization
+            takes the value of the operator it is given.
     """
 
     form: ngs.BilinearForm
@@ -349,6 +357,7 @@ class Operator:
     layout: DofLayout | None = None
     cells: Callable[[], Cells] | None = None
     frequency: float | None = None
+    near_null: bool = False
 
 
 class Handle(Protocol):

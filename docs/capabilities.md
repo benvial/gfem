@@ -161,6 +161,19 @@ problems accept `"direct"` and `"petsc"` (MUMPS factorizations only). Install th
 factorization. How large a model each solver has finished is in
 {doc}`project/scaling`.
 
+The GMRES solvers (`"pmg_gmres"`, `"bddc_gmres"`) stop on the preconditioned
+residual, which can be small for a wrong solution. Each solve is therefore held
+to its true residual $\lVert b - A x \rVert / \lVert b \rVert$, at most 100 times
+`tolerance` (and at least $10^{-8}$). Above that, gfem solves $A d = b - A x$ on the
+same preconditioner and adds $d$, up to five times, and logs it at `INFO` on
+the `"gfem.solver"` logger. If the residual does not fall there, or to round-off,
+{py:obj}`gfem.LinearSolverConvergenceError` says the solution does
+not solve the system, usually on a mesh too coarse for the order-1 level of
+`"pmg_gmres"` near its resonance. Refine the mesh or use `"bddc_gmres"` or
+`"direct"`: a looser `tolerance` would hide the wrong solution.
+Solves expected to be nearly singular, as below the low-frequency floor without a
+gauge, are not checked.
+
 (what-you-can-differentiate)=
 
 ## What you can differentiate

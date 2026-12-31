@@ -843,7 +843,7 @@ class LowFrequencyWarning(UserWarning):
 
 
 class LinearSolverConvergenceError(RuntimeError):
-    """A Krylov linear solve stopped above its tolerance.
+    r"""A Krylov linear solve stopped above its tolerance.
 
     Raised by every iterative linear solve that does not converge
     (``linear_solver="bddc_gmres"`` or ``"pmg_gmres"``, or ``"petsc"`` with
@@ -854,6 +854,20 @@ class LinearSolverConvergenceError(RuntimeError):
     the residual reached and the remedies, such as
     ``linear_solver="direct"`` or a looser tolerance, or, with
     ``"pmg_gmres"``, a check of the mesh for layers of thin cells.
+
+    It is also raised by a GMRES solve that met its tolerance on the
+    preconditioned residual while its solution does not solve the system. GMRES
+    stops on :math:`P (b - A x)`, which is small for a wrong :math:`x` where the
+    preconditioner :math:`P` is nearly singular itself: on a coarse mesh, at a
+    resonance of the order-1 level of ``"pmg_gmres"``. After every solve the
+    relative residual :math:`\lVert b - A x \rVert / \lVert b \rVert` is held to 100
+    times the tolerance (at least :math:`10^{-8}`); above it, the correction
+    :math:`d` of :math:`A d = b - A x` is added, up to five times, and the error is
+    raised when the residual does not fall or stays above the bound. A residual
+    that is round-off, as close to a resonance of a lossless model, is accepted if
+    the correction hardly moved the solution. The message then advises a finer
+    mesh, or ``"bddc_gmres"`` or ``"direct"``, never a looser tolerance, which would
+    hide the wrong solution.
 
     A uniform `gfem.Driven` sweep stops at the first frequency that does
     not converge and keeps what it solved before it: ``result`` is the
