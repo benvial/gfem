@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An adaptive sweep ends only when its last two models agree.** Long lines (from about 10 wavelengths) and sharp resonances could report `converged=True` with S wrong, in every version so far. It may take more solves, or warn at `adaptive_max_samples`.
 - **Eigenmode wave ports across a perfectly matched layer.** An `Eigenmode` solve now accepts a `gfem.WavePort` whose face crosses the `gfem.PML`; the layer's own section modes are skipped ({doc}`../modes-and-ports`).
 - **Eigenmode gradients through wave port faces.** The materials and permittivity or permeability laws of regions on a wave port face now differentiate in an `Eigenmode`'s frequencies and Q, and the materials in its mode-field ratios but `q_port` ({doc}`../recipes/eigenmode-gradient`).
 - **Plane cuts of 3D fields.** `gfem.plot.field(e, z=...)` (or `x=`, `y=`) draws a `Field`, `SplitField` or `RecoveredField` of a 3D mesh on the plane's cut through its elements: exact values, sharp interfaces, symmetry planes unfolded ({doc}`../recipes/plot-results`).

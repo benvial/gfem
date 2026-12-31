@@ -20,9 +20,37 @@ the unsampled grid frequency where the minimal rational interpolation
 error estimate. The error of a sample, measured before it joins the basis,
 is the largest relative l2 difference between the full and reduced
 solutions over the excitations. The sweep has converged when ``memory``
-consecutive samples fall below ``tolerance`` or the grid is used up; it
-stops with `gfem.SweepNotConvergedWarning` at ``max_samples``. Outputs at
-every grid frequency come from the reduced model.
+consecutive samples fall below ``tolerance`` and the last two models agree
+over the grid (below), or the grid is used up; it stops with
+`gfem.SweepNotConvergedWarning` at ``max_samples``. Outputs at every grid
+frequency come from the reduced model.
+
+Widest gap: with ``memory`` of 2 or more, the sample that would complete the run
+goes to the unsampled grid frequency nearest the middle of the widest gap in
+frequency between neighbouring samples (a gap with no unsampled frequency does
+not count), not to the interpolation's choice. Samples can cluster, on a long
+line for one, and a last sample that adds nothing to the basis would make the
+check below compare the model with itself. The endpoints are never placed this
+way. A seed never completes the run (after one the run is at most one short of
+complete), so close seeds cannot stand in for the widest gap's sample.
+
+Agreement: a run of samples the model predicts says nothing about a resonance
+no sample has met. A resonance much narrower than the spacing of the samples
+leaves almost nothing in a sample far from it, so the model can predict every
+sample of a run and still miss it. Once the run is there, the sweep compares
+the present model with the one before its last sample (the leading columns of
+the same basis): at each unsampled grid frequency the relative l2 change of
+the field, largest over the excitations and, with ``measure_loads``, the
+outputs' adjoints. All below ``tolerance``: converged, which guarantees that
+the last samples matched the model and that the last two models match each
+other everywhere on the grid. Otherwise the frequency of the largest change
+(a NaN counts as the largest) is the next sample, measured and counted in the
+run like any other. At the cap the check runs once if the run is there, and
+the sweep warns if it fails. Frozen ``samples`` read the same two conditions
+on the samples given. What the rule cannot see: a resonance below the accuracy
+of the solves, and one much narrower than the grid spacing that falls between
+two grid frequencies, which can stay unfound and barely shows in the output on
+the grid.
 
 Adjoint loads (``AffineSystem.adjoint_loads``): output functionals whose
 adjoint ``A^-T g`` the solutions do not span (an output not parallel to
@@ -258,11 +286,34 @@ class ReducedModel:
         if not system.excitation:
             return np.zeros((self.size, 0), complex)
         matrix = self.matrix(omega)
-        rhs = sum(
+        return np.linalg.solve(matrix, self.right_hand_side(omega))
+
+    def right_hand_side(self, omega: float) -> np.ndarray:
+        """The reduced excitations ``Vᵀ B(ω)``, ``(n, n_excitations)``."""
+        return sum(
             r @ np.asarray(t.coefficients(omega))
-            for r, t in zip(self.excitation, system.excitation, strict=True)
+            for r, t in zip(self.excitation, self.system.excitation, strict=True)
         )
-        return np.linalg.solve(matrix, rhs)
+
+    def adjoint_loads(self, omega: float) -> np.ndarray:
+        """The reduced loads of the outputs' adjoints, ``(n, n_followed)``.
+
+        Output ``o`` reads ``ψ_o(ω) L_jᵀ x``, so its adjoint's load is
+        ``Σ_j L_j ψ_jᵀ``, projected on the basis from the reduced output
+        blocks: no full-length product. An output whose coefficients are not
+        finite at ω (an unexcited port without a resistance reads NaN by
+        design) has no adjoint to follow and is left out, as the solved loads
+        leave it out. The test is on the coefficients, not on the reduced
+        load: a NaN of the reduced blocks or of a solve is a fault and stays.
+        """
+        coefficients = [np.asarray(t.coefficients(omega)) for t in self.system.outputs]
+        if not coefficients:
+            return np.zeros((self.size, 0), complex)
+        followed = np.logical_and.reduce(
+            [np.isfinite(c).all(axis=1) for c in coefficients]
+        )
+        blocks = [r.T @ c.T for r, c in zip(self.outputs, coefficients, strict=True)]
+        return np.asarray(sum(blocks))[:, followed]
 
     def evaluate(self, omega: float, coordinates: np.ndarray) -> np.ndarray:
         """The outputs of the reduced solution, ``(n_outputs, n_excitations)``."""
@@ -302,7 +353,7 @@ class Sweep:
         return self.model.basis
 
 
-def adaptive_sweep(
+def adaptive_sweep(  # noqa: PLR0912, PLR0915 - the greedy, its cap check and the frozen branch share their running state
     system: AffineSystem,
     omegas: Sequence[float] | np.ndarray,
     *,
@@ -339,6 +390,10 @@ def adaptive_sweep(
     chosen: list[int] = []
     errors: list[float] = []
     snapshots: list[np.ndarray] = []
+    #: The basis size after each sample.
+    sizes: list[int] = []
+    #: The grid solutions ``(n_freq, n, n_excitations)`` of the last check's model.
+    held: np.ndarray | None = None
 
     def add(i: int, row: _progress.ProgressRow, *, measure: bool) -> None:
         omega = float(omegas[i])
@@ -359,6 +414,7 @@ def adaptive_sweep(
         snapshots.append(model.basis.T @ (measured if system.measure_loads else x))
         chosen.append(i)
         errors.append(error)
+        sizes.append(model.size)
         # an unmeasured sample (no model yet to compare with) shows no error
         row.advance(
             frequency=omega / (2 * math.pi),
@@ -377,23 +433,51 @@ def adaptive_sweep(
             # the seeds are solved whatever the streak: a model that looks
             # converged away from a resonance is wrong next to it
             cap = min(n_freq, max_samples)
-            while (pending or streak < memory) and len(chosen) < cap:
+            agreed = False
+            while len(chosen) < cap:
+                seeded = bool(pending)
                 if pending:
                     i = pending.pop(0)
+                elif streak < memory:
+                    # the sample that would complete the streak goes to the
+                    # middle of the widest gap: samples can cluster, and a
+                    # sample that adds nothing to the basis would make the
+                    # check below compare the model with itself
+                    gap = None
+                    if memory > 1 and streak == memory - 1:
+                        gap = _widest_gap(omegas, chosen)
+                    i = (
+                        gap
+                        if gap is not None
+                        else _next_sample(z, chosen, snapshots, model.size)
+                    )
                 else:
-                    i = _next_sample(z, chosen, snapshots, model.size)
+                    # a run of samples the model predicts says nothing about a
+                    # resonance it has not met: the last two models must agree
+                    # everywhere on the grid before the sweep stops
+                    worst, i, held = _agreement(model, omegas, sizes, chosen, held)
+                    if worst < tolerance:
+                        agreed = True
+                        break
                 add(i, row, measure=True)
                 streak = streak + 1 if errors[-1] < tolerance else 0
-            converged = streak >= memory or len(chosen) == n_freq
+                if seeded and memory > 1:
+                    # a seed never completes the run: close seeds would make a
+                    # clustered last sample, which the widest gap exists to avoid
+                    streak = min(streak, memory - 1)
+            exhausted = len(chosen) == n_freq
+            disagreement: tuple[float, int] | None = None
+            if not (agreed or exhausted) and streak >= memory:
+                # the cap came with the streak: the check, once
+                worst, i, held = _agreement(model, omegas, sizes, chosen, held)
+                agreed = worst < tolerance
+                disagreement = None if agreed else (worst, i)
+            converged = agreed or exhausted
             if not converged:
                 warnings.warn(
-                    f"The adaptive sweep stopped at adaptive_max_samples={max_samples} "
-                    f"frequencies before converging: its last sample error is "
-                    f"{errors[-1]:.3g} against adaptive_tolerance={tolerance:g}. The "
-                    "S-parameters come from the reduced model as it stands. Raise "
-                    "SolverOptions.adaptive_max_samples, loosen adaptive_tolerance, or "
-                    "use sweep='uniform'. A material resonance inside the band (a "
-                    "Lorentz term of a permittivity law) costs extra samples.",
+                    _not_converged_text(
+                        max_samples, tolerance, errors, disagreement, omegas
+                    ),
                     SweepNotConvergedWarning,
                     stacklevel=2,
                 )
@@ -404,9 +488,23 @@ def adaptive_sweep(
                 (k for k, e in enumerate(reversed(errors)) if not e < tolerance),
                 len(errors),
             )
-            converged = streak >= memory or len(set(chosen)) == n_freq
+            converged = len(set(chosen)) == n_freq
+            if not converged and streak >= memory:
+                worst, _, held = _agreement(model, omegas, sizes, chosen, held)
+                converged = worst < tolerance
 
-    coordinates = np.stack([model.coordinates(float(w)) for w in omegas])
+    if held is not None and held.shape[1] == model.size:
+        # the grid solutions of the last check are the final model's
+        coordinates = held
+    else:
+        # a stale check's array goes before the new one is filled, and the new
+        # one is filled in place: no second full copy beside it
+        held = None
+        first = model.coordinates(float(omegas[0]))
+        coordinates = np.empty((len(omegas), *first.shape), first.dtype)
+        coordinates[0] = first
+        for k in range(1, len(omegas)):
+            coordinates[k] = model.coordinates(float(omegas[k]))
     outputs = np.stack(
         [model.evaluate(float(w), y) for w, y in zip(omegas, coordinates, strict=True)]
     )
@@ -457,6 +555,157 @@ def _error(x: np.ndarray, guess: np.ndarray) -> float:
         diff = np.linalg.norm(full - reduced)
         worst = max(worst, diff / norm if norm else diff)
     return worst
+
+
+def _relative_change(difference: np.ndarray, new: np.ndarray) -> float:
+    """Largest over the columns of ``‖difference‖ / ‖new‖`` (absolute for ``new = 0``).
+
+    The basis is orthonormal, so a reduced column's norm is the field's. A NaN
+    in either gives NaN.
+    """
+    top = np.linalg.norm(difference, axis=0)
+    scale = np.linalg.norm(new, axis=0)
+    ratio = np.where(scale > 0, top / np.where(scale > 0, scale, 1.0), top)
+    return float(np.max(ratio, initial=0.0))
+
+
+def _grid_change(
+    model: ReducedModel,
+    omegas: np.ndarray,
+    n_old: int,
+    held: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Change of the field between the model and its leading ``n_old`` columns.
+
+    At each grid frequency the largest over the columns of
+    :math:`\lVert y_\text{new} - [y_\text{old}; 0]\rVert / \lVert y_\text{new}\rVert`:
+    the columns are the excitations and, with ``measure_loads``, the outputs'
+    adjoints. Nested bases make the old model the leading block of the new one,
+    so its solutions cost a solve of ``n_old`` unknowns each. ``held`` are the
+    grid solutions of an earlier model; when its size is ``n_old`` they are the
+    old solutions.
+
+    Returns:
+        The change per grid frequency, and the model's own grid solutions of
+        the excitations, ``(n_freq, n, n_excitations)``, as `ReducedModel.coordinates`
+        gives them.
+    """
+    system = model.system
+    n = model.size
+    reuse = held is not None and held.shape[1] == n_old
+    change = np.zeros(len(omegas))
+    coordinates: np.ndarray | None = None
+    for k, omega in enumerate(omegas):
+        w = float(omega)
+        matrix = model.matrix(w)
+        leading = matrix[:n_old, :n_old]
+        if system.excitation:
+            rhs = model.right_hand_side(w)
+            new = np.linalg.solve(matrix, rhs)
+            old = held[k] if reuse else np.linalg.solve(leading, rhs[:n_old])
+            difference = new.copy()
+            difference[:n_old] -= old
+            change[k] = _relative_change(difference, new)
+        else:
+            new = np.zeros((n, 0), complex)
+        if coordinates is None:
+            coordinates = np.empty((len(omegas), *new.shape), new.dtype)
+        coordinates[k] = new
+        if system.measure_loads:
+            # the loads separately: the excitations' solve is the plain one
+            load = model.adjoint_loads(w)
+            if load.shape[1]:
+                adjoint = np.linalg.solve(matrix, load)
+                difference = adjoint.copy()
+                difference[:n_old] -= np.linalg.solve(leading, load[:n_old])
+                # np.maximum keeps a NaN of either part; the builtin would drop it
+                change[k] = np.maximum(change[k], _relative_change(difference, adjoint))
+    assert coordinates is not None  # noqa: S101 - the grid has a frequency
+    return change, coordinates
+
+
+def _agreement(
+    model: ReducedModel,
+    omegas: np.ndarray,
+    sizes: list[int],
+    chosen: list[int],
+    held: np.ndarray | None,
+) -> tuple[float, int, np.ndarray]:
+    """Whether the last two models agree: the largest change, where, the grid solutions.
+
+    The change is read at the unsampled grid frequencies (a sampled one is
+    solved in full). A NaN counts as the largest.
+
+    Returns:
+        The largest change (``inf`` for a NaN), its grid index, and the
+        model's grid solutions (`_grid_change`).
+    """
+    n_old = sizes[-2] if len(sizes) > 1 else 0
+    change, coordinates = _grid_change(model, omegas, n_old, held)
+    change = np.where(np.isnan(change), np.inf, change)
+    change[chosen] = 0.0
+    index = int(np.argmax(change))
+    return float(change[index]), index, coordinates
+
+
+def _not_converged_text(
+    max_samples: int,
+    tolerance: float,
+    errors: list[float],
+    disagreement: tuple[float, int] | None,
+    omegas: np.ndarray,
+) -> str:
+    """The warning of a greedy that stopped at its cap, by the condition that failed."""
+    advice = (
+        "The S-parameters come from the reduced model as it stands. Raise "
+        "SolverOptions.adaptive_max_samples, loosen adaptive_tolerance, or "
+        "use sweep='uniform'. "
+    )
+    if disagreement is None:
+        return (
+            f"The adaptive sweep stopped at adaptive_max_samples={max_samples} "
+            f"frequencies before converging: its last sample error is "
+            f"{errors[-1]:.3g} against adaptive_tolerance={tolerance:g}. {advice}"
+            "A material resonance inside the band (a Lorentz term of a "
+            "permittivity law) costs extra samples."
+        )
+    worst, index = disagreement
+    return (
+        f"The adaptive sweep stopped at adaptive_max_samples={max_samples} "
+        "frequencies before its last two reduced models agreed over the grid: "
+        f"they differ by {worst:.3g} (relative) at {omegas[index] / (2 * math.pi):.6g} "
+        f"Hz against adaptive_tolerance={tolerance:g}. {advice}"
+        "A sharp resonance (a high quality factor, a Lorentz term of a "
+        "permittivity law) costs extra samples."
+    )
+
+
+def _widest_gap(omegas: np.ndarray, chosen: list[int]) -> int | None:
+    """The unsampled grid index nearest the middle of the widest gap between samples.
+
+    The gaps are those in frequency between neighbouring samples, whatever the
+    order of the grid; only a gap that holds an unsampled grid frequency
+    counts. The lowest gap wins a tie in width and the lowest index a tie in
+    distance to the middle.
+
+    Returns:
+        The grid index, or None when no unsampled frequency lies between two
+        samples.
+    """
+    order = np.argsort(omegas, kind="stable")
+    ranked = omegas[order]
+    # grid positions (in frequency order) of the samples
+    positions = np.unique(np.searchsorted(ranked, omegas[chosen]))
+    low, high = positions[:-1], positions[1:]
+    holds = high - low > 1
+    if not holds.any():
+        return None
+    width = np.where(holds, ranked[high] - ranked[low], -np.inf)
+    k = int(np.argmax(width))
+    inside = np.arange(low[k] + 1, high[k])
+    middle = 0.5 * (ranked[low[k]] + ranked[high[k]])
+    nearest = inside[np.argmin(np.abs(ranked[inside] - middle))]
+    return int(order[nearest])
 
 
 def _next_sample(

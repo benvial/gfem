@@ -34,8 +34,15 @@ def page():
 
 
 @pytest.fixture(scope="module")
-def ran(tmp_path_factory):
-    return dp.run_page(PAGE, tmp_path_factory.mktemp("time_responses"))
+def namespace():
+    return {"__name__": PAGE.stem}
+
+
+@pytest.fixture(scope="module")
+def ran(tmp_path_factory, namespace):
+    return dp.run_page(
+        PAGE, tmp_path_factory.mktemp("time_responses"), namespace=namespace
+    )
 
 
 def _printed(ran, section: str) -> np.ndarray:
@@ -63,15 +70,26 @@ def test_every_section_with_a_number_prints_it(ran):
 
 
 def test_the_profile_reads_the_ceramic_and_then_the_far_line(ran):
-    ceramic, late, by_hand_ceramic, by_hand_late, solves = _printed(
+    ceramic, late, by_hand_ceramic, by_hand_late = _printed(
         ran, "A step and an impedance profile"
     )
     assert by_hand_ceramic == pytest.approx(Z_LINE / math.sqrt(10), abs=0.005)
     assert by_hand_late == pytest.approx(Z_LINE, abs=0.005)
     assert ceramic == pytest.approx(Z_LINE / math.sqrt(10), abs=0.05)
     assert late == pytest.approx(Z_LINE, abs=0.05)
-    # The page: "solves 11 of the 400 frequencies in full".
-    assert solves == 11
+
+
+@pytest.mark.usefixtures("ran")
+def test_the_sweep_solves_about_ten_of_the_frequencies_in_full(namespace):
+    sweep = namespace["result"].sweep
+    # The page: "about 10 of the 400 frequencies". The count moves with
+    # round-off and the solver, so the page does not print it and the test takes a
+    # range around 10.
+    # The range holds for a direct solve, which `auto` picks on this mesh; an
+    # iterative pick would give about 20, so the pick is checked: a direct solve
+    # keeps no Krylov iterations.
+    assert all(not counts for counts in sweep.iterations)
+    assert 8 <= len(sweep.sampled_frequencies) <= 14
 
 
 def test_the_ceramic_is_read_between_the_round_trips_to_its_faces(page):

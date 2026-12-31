@@ -370,10 +370,20 @@ class SolverOptions:
             first solve on a communicator, and gfem sets the BLAS threads
             itself without reading ``OMP_NUM_THREADS``.
         adaptive_tolerance: Error target of the adaptive frequency sweep;
-            at least 10x ``tolerance``.
+            at least 10x ``tolerance``. The sweep ends when
+            ``adaptive_memory`` samples in a row are within it of the reduced
+            model and the last two reduced models differ by less than it, as
+            a relative change of the field, at every frequency of the grid.
+            A resonance much narrower than the spacing of the samples can
+            still escape (`gfem.Driven`, ``sweep``, says what to do);
+            tighten it together with ``tolerance`` to catch fainter ones.
         adaptive_max_samples: Most frequencies the adaptive sweep solves.
         adaptive_memory: Consecutive samples under ``adaptive_tolerance``
-            that end the adaptive sweep.
+            that, with the agreement of the last two reduced models over the
+            grid, end the adaptive sweep. From 2 on, the sample that would
+            complete the run goes to the middle of the widest gap between
+            samples, because samples can cluster on a long line and leave a
+            wide gap unread.
         port_mode_tolerance: Accuracy of each wave port's mode across the
             sweep: the backward error each mode reaches at every frequency
             of the sweep, and at each complex frequency an eigenmode solve

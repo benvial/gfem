@@ -45,13 +45,11 @@ z = step.impedance("p1")  # impedance profile seen from port 1, ohm
 ceramic_z, late_z = np.interp([0.28e-9, 9e-9], step.time, z)
 print(f"on the ceramic {ceramic_z:.2f} ohm, late {late_z:.2f} ohm")
 print(f"by hand {z_line / np.sqrt(10):.2f} ohm and {z_line:.2f} ohm")
-print(len(result.sweep.sampled_frequencies), "full solves")
 ```
 
 ```text
 on the ceramic 19.86 ohm, late 62.78 ohm
 by hand 19.86 ohm and 62.79 ohm
-11 full solves
 ```
 
 :::{recipe-figure} time-responses
@@ -93,7 +91,7 @@ plt.show()
   face, 489 ps; after that the far air line, ended on port 2's 62.79 Ω.
 - `step.time` is the whole two-sided record, $-T/2$ to $T/2$ with
   $T = 1/\Delta f$: slice it for a plot.
-- The adaptive sweep solves 11 of the 400 frequencies ({doc}`frequency-sweep`).
+- The adaptive sweep solves about 10 of the 400 frequencies ({doc}`frequency-sweep`).
 - `step.to_xarray()` labels the responses by time and port name.
 
 ## Choose the grid

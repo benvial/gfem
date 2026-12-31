@@ -36,7 +36,8 @@ result.sweep.sampled_frequencies  # the frequencies solved in full, Hz
 - It pays off above about 20 frequencies; below that, keep the uniform sweep.
 - `result.sweep.solved` marks the frequencies solved in full.
   `result.sweep.converged` says whether the last samples agreed with the
-  reduced model to `SolverOptions.adaptive_tolerance`.
+  reduced model to `SolverOptions.adaptive_tolerance` and the last two
+  reduced models agree at every grid frequency.
 - A sweep that reaches `SolverOptions.adaptive_max_samples` first warns with
   {py:obj}`gfem.SweepNotConvergedWarning` and reports `converged=False`; raise
   `adaptive_max_samples`.
@@ -70,6 +71,9 @@ result = gfem.solve(model, problem, options=options)
 - Where the fields matter most, keep the uniform sweep.
 - Under `jax.grad`, `jax.jit` or `jax.vmap` the samples must be frozen
   (`Driven(samples=...)`): {doc}`adaptive-sweep-gradient`.
+- A resonance much narrower than the sample spacing can escape. For a
+  known one, put grid frequencies inside its linewidth, and sweep a narrow
+  band around it or pass `samples=` ({py:obj}`gfem.Driven`).
 - A material resonance inside the band costs samples: the sweep first solves
   the two grid frequencies either side of each Lorentz term
   ({doc}`dispersive-materials`).

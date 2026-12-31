@@ -1891,18 +1891,41 @@ class Driven:
             ``excite``, which keeps gradients exact there) and reads S and
             the kept fields at every frequency from a reduced model built
             on those solutions: the greedy picks each next frequency from
-            ``frequency`` where the reduced model is least accurate, until
+            ``frequency`` where the reduced model is least accurate (the
+            sample that would complete the run of ``adaptive_memory``, from 2
+            on, goes to the middle of the widest gap between samples instead,
+            because samples can cluster on a long line and leave a wide gap
+            unread), until
             ``SolverOptions.adaptive_memory`` samples in a row agree with it to
             ``SolverOptions.adaptive_tolerance`` (relative error of the
-            field). S is then accurate to roughly the square of that error.
+            field) and the last two reduced models differ by less than that,
+            as a relative change of the field, at every frequency of
+            ``frequency``; where they differ most, the greedy samples next.
+            S is then accurate to roughly the square of that error.
             Worth it above about 20 frequencies; the result's ``sweep``
             tells which frequencies were solved.
+            Agreement is a check, not an error bound, on long lines too.
+            What it does not guarantee: a resonance much narrower than the
+            spacing of the samples leaves almost nothing in a sample far from
+            it; one below the accuracy of the solves
+            (``SolverOptions.tolerance``) stays invisible; and one much
+            narrower than the spacing of ``frequency`` that falls between two
+            of its frequencies can stay unfound, S on that grid then barely
+            showing it. For a known sharp resonance, put frequencies of
+            ``frequency`` inside its linewidth, sweep a narrow band around it
+            (the ends of ``frequency`` are always solved), pass ``samples``
+            the frequency of ``frequency`` at the resonance first, then the
+            first sweep's ``sampled_frequencies`` (last, it gives the same S
+            but ``converged`` reads False: the sample's error is large), or
+            tighten ``adaptive_tolerance`` with ``tolerance``.
         samples: With ``sweep="adaptive"``, the frequencies to solve in full,
             in order, instead of the greedy's choice: each must be one of
             ``frequency``. Freezing the samples of a first sweep
             (``samples=result.sweep.sampled_frequencies``) keeps the reduced
             model's sample set fixed while the model changes, e.g. across
             optimizer iterations, so the objective is smooth in the design.
+            Frozen samples are not checked for gaps between them: none is
+            added there, and ``converged`` reads the agreement over the grid.
             Under `jax.grad`, `jax.jit` or `jax.vmap` an adaptive sweep
             needs frozen samples. Its gradients, including those of
             measurements of the kept fields, equal the full solve's at the

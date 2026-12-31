@@ -2926,10 +2926,14 @@ class SweepInfo:
             starts from, the first frozen sample, and every frequency of a
             uniform sweep).
         converged: Whether the last ``SolverOptions.adaptive_memory`` sample
-            errors are below the tolerance (or every frequency was solved).
-            Always True for a uniform sweep. An adaptive greedy that stops at
+            errors are below the tolerance and the last two reduced models
+            differ by less than it at every frequency of the grid (or every
+            frequency was solved). For frozen samples the same two
+            conditions are read on the samples given. Always True for a
+            uniform sweep. An adaptive greedy that stops at
             ``adaptive_max_samples`` instead warns with
-            `gfem.SweepNotConvergedWarning`.
+            `gfem.SweepNotConvergedWarning`. A resonance narrower than the
+            spacing of the samples can still escape: see ``Driven.sweep``.
         tolerance: ``SolverOptions.adaptive_tolerance`` of an adaptive
             sweep, ``None`` for a uniform one.
         basis_size: The number of reduced basis vectors (0 for uniform).

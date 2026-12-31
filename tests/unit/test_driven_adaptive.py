@@ -13,11 +13,13 @@ import warnings
 import jax
 import numpy as np
 import pytest
+import scipy.constants
 import structured_meshes as sm
 from solver_misses import cannot_converge_at
 
 import gfem
 from gfem import _codec
+from gfem._sweep import adaptive as sweep_module
 
 L, W, H = 10.0, 2.0, 1.0  # mm
 EPS = 4.0
@@ -424,3 +426,311 @@ def test_adaptive_job_and_result_round_trip(line, tmp_path):
     e, back = result.e_field(GRID[8], "p2"), loaded.e_field(GRID[8], "p2")
     np.testing.assert_array_equal(back.coefficients, e.coefficients)
     np.testing.assert_array_equal(loaded.e_fields.basis, result.e_fields.basis)
+
+
+# --- sharp resonances beside a broad response -------------------------------------
+
+
+def _cavity_line(lengths, *, slot=0.5):
+    """A parallel-plate line with closed cavities above it, each behind a slot.
+
+    The plates (a 1 mm air gap) are normal to y; a cavity of 2 mm height sits on
+    the line over each length in ``lengths``, joined to it through a slot cell
+    ``slot`` mm wide at 30% of its length. Each cavity is a narrow notch of
+    S21 (a quality factor of hundreds to thousands), the line itself is smooth:
+    the response is a broad background with five sharp resonances.
+    """
+    x = [0.0]
+    tag = []  # per x cell: (cavity or -1, is slot)
+
+    def segment(length, cells, kind):
+        for a in np.linspace(x[-1], x[-1] + length, cells + 1)[1:]:
+            x.append(a)
+            tag.append(kind)
+
+    def cells_of(length):
+        return max(1, int(np.ceil(length / 3.0)))
+
+    lead, offset, gap, height = 4.0, 0.3, 1.0, 2.0
+    segment(lead, cells_of(lead), (-1, False))
+    for j, length in enumerate(lengths):
+        before = offset * length
+        segment(before, cells_of(before), (j, False))
+        segment(slot, 1, (j, True))
+        after = length - before - slot
+        segment(after, cells_of(after), (j, False))
+        segment(gap, 1, (-1, False))
+    segment(lead, cells_of(lead), (-1, False))
+    x = np.array(x)
+    total = x[-1]
+
+    def cell(c):
+        return tag[min(max(int(np.searchsorted(x, c)) - 1, 0), len(tag) - 1)]
+
+    def volume(c):
+        if c[1] < 1:
+            return "line"
+        return "cavity" if cell(c[0])[0] >= 0 else "plug"
+
+    def surface(c):
+        if abs(c[1]) < 1e-9 or abs(c[1] - 1 - height) < 1e-9:
+            return "metal"
+        if abs(c[1] - 1) < 1e-9:
+            return "" if cell(c[0])[1] else "metal"
+        if c[1] > 1 and min(abs(x - c[0])) < 1e-9:  # a cavity's end wall
+            k = int(np.argmin(abs(x - c[0])))
+            left = tag[k - 1][0] if k else -1
+            right = tag[k][0] if k < len(tag) else -1
+            return "metal" if left != right else ""
+        if abs(c[0]) < 1e-9:
+            return "port1"
+        if abs(c[0] - total) < 1e-9:
+            return "port2"
+        return ""
+
+    return x, np.array([0, 1, 1 + height]), volume, surface
+
+
+@pytest.fixture(scope="module")
+def cavity_line(tmp_path_factory):
+    x, y, volume, surface = _cavity_line([14.6, 14.8, 15.0, 15.1, 15.3])
+    path = tmp_path_factory.mktemp("cavities") / "cavities.msh"
+    sm.write_msh22(path, sm.structured((x, y, np.array([0, 1.0])), volume, surface))
+    air = gfem.Material(eps_r=1.0, tan_delta=1e-5)
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="mm"),
+        materials={"line": air, "cavity": air, "plug": air},
+        boundaries=[gfem.PEC("metal")],
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+y", impedance=376.73),
+            gfem.LumpedPort("p2", "port2", "+y", impedance=376.73),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [{}, {"adaptive_tolerance": 1e-2, "adaptive_memory": 1}],
+    ids=["defaults", "loose"],
+)
+def test_an_adaptive_sweep_finds_the_sharp_cavities_beside_a_broad_line(
+    cavity_line, stop
+):
+    # 6 to 13 GHz, 401 points: five notches of S21 a few grid points wide. The
+    # reference is the same sweep with every tolerance tight. A stop at a run of
+    # small sample errors alone left S off by 1.6 at the loose setting (6 samples,
+    # `converged` True); with the agreement of the last two models it takes 10 and
+    # is right to 1e-11. S of an adaptive sweep is accurate to about the square of
+    # its tolerance (1e-4 at the loose setting), the reference's far better: the
+    # bound is 1e-3, a thousandth of the miss and far over any platform's rounding.
+    grid = np.linspace(6e9, 13e9, 401)
+    problem = gfem.Driven(frequency=tuple(map(float, grid)), sweep="adaptive")
+    direct = {"linear_solver": "direct", "order": 2}
+    reference = gfem.solve(
+        cavity_line,
+        problem,
+        options=gfem.SolverOptions(
+            tolerance=1e-10,
+            adaptive_tolerance=1e-7,
+            adaptive_memory=5,
+            adaptive_max_samples=60,
+            **direct,
+        ),
+    )
+    options = gfem.SolverOptions(**stop, **direct)
+    result = gfem.solve(cavity_line, problem, options=options)
+    assert result.sweep.converged
+    assert reference.sweep.converged
+    difference = np.abs(np.asarray(result.s.values) - np.asarray(reference.s.values))
+    assert difference.max() <= 1e-3
+
+
+@pytest.fixture(scope="module")
+def capacitive_end(line):
+    """The line with port 2 a capacitance only: its unexcited wave is not defined."""
+    return gfem.Model(
+        line.mesh,
+        # lossless: a dipole is refused in a lossy region
+        materials={"dielectric": gfem.Material(eps_r=EPS)},
+        boundaries=line.boundaries,
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+z"),
+            gfem.LumpedPort("p2", "port2", "+z", capacitance=1e-12),
+        ],
+    )
+
+
+def _wave_problem(**kwargs):
+    dipole = gfem.ElectricDipole(
+        "d", position=(3e-3, 1e-3, 0.5e-3), moment=(0, 0, 1e-15)
+    )
+    return gfem.Driven(
+        frequency=GRID, excite="p1", sources=dipole, source_fields=False, **kwargs
+    )
+
+
+def test_a_port_without_a_resistance_does_not_stop_the_sweep_from_converging(
+    capacitive_end,
+):
+    # the unexcited port 2 has no resistance: its output row is NaN by design,
+    # and the agreement check follows the other outputs, as the solved loads do
+    result = gfem.solve(
+        capacitive_end, _wave_problem(sweep="adaptive"), options=OPTIONS
+    )
+    info = result.sweep
+    assert info.converged
+    # the greedy needs a handful of samples on this band; the run to the cap
+    # (20 by default) is what the NaN row caused, so any count below it will do
+    assert len(info.sampled_frequencies) < 20
+    # frozen samples reach the same verdict
+    frozen = gfem.solve(
+        capacitive_end,
+        _wave_problem(sweep="adaptive", samples=info.sampled_frequencies),
+        options=OPTIONS,
+    )
+    assert frozen.sweep.converged
+
+
+# --- a long line: the streak's last sample goes to the widest gap ---------------
+
+TOP = 20e9
+
+
+def _line(path, wraps, material, *, ceramic=False):
+    """A line `wraps` wavelengths long at `TOP` between ports of free space.
+
+    ``material`` fills it, all of it or, with ``ceramic``, 10 mm at each end; the
+    ceramic between them has a relative permittivity of 10, so that the line rings.
+    """
+    wavelength = scipy.constants.c / TOP * 1e3  # mm
+    index = math.sqrt(10.0)
+    if ceramic:
+        middle = (wraps * wavelength - 20.0) / index
+        segments = [(10.0, 1.0, "air"), (middle, index, "ceramic"), (10.0, 1.0, "air")]
+    else:
+        segments = [(wraps * wavelength, 1.0, "air")]
+    x, names = [0.0], []
+    for length, n, name in segments:
+        cells = math.ceil(length / (wavelength / n / 5))
+        x += list(np.linspace(x[-1], x[-1] + length, cells + 1)[1:])
+        names += [name] * cells
+    x = np.array(x)
+    unit = np.array([0.0, 1.0])
+
+    def volume(p):
+        return names[int(np.searchsorted(x, p[0])) - 1]
+
+    def surface(p):
+        if min(abs(p[1]), abs(p[1] - 1)) < 1e-9:
+            return "metal"
+        if abs(p[0]) < 1e-9:
+            return "port1"
+        return "port2" if abs(p[0] - x[-1]) < 1e-9 else ""
+
+    sm.write_msh22(path, sm.structured((x, unit, unit), volume, surface))
+    materials = {"air": material}
+    if ceramic:
+        materials["ceramic"] = gfem.Material(eps_r=10.0)
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="mm"),
+        materials=materials,
+        boundaries=[gfem.PEC("metal")],
+        ports=[
+            gfem.LumpedPort("p1", "port1", "+y", impedance=376.73),
+            gfem.LumpedPort("p2", "port2", "+y", impedance=376.73),
+        ],
+    )
+
+
+def test_an_adaptive_sweep_of_a_long_line_is_right_where_it_says_converged(tmp_path):
+    # An air, ceramic, air line 20 wavelengths long at 20 GHz, at the default
+    # tolerance. A stop at two small sample errors in a row ended with 24 samples,
+    # `converged` True and S off by 1.6.
+    wraps = 20
+    line = _line(tmp_path / "line.msh", wraps, gfem.Material(), ceramic=True)
+    record = 10 * wraps / TOP
+    grid = np.arange(1, round(TOP * record) + 1) / record  # 200 frequencies
+    options = gfem.SolverOptions(
+        linear_solver="direct", order=2, adaptive_max_samples=100
+    )
+    result = gfem.solve(
+        line, gfem.Driven(frequency=grid, sweep="adaptive"), options=options
+    )
+    reference = gfem.solve(line, gfem.Driven(frequency=grid), options=options)
+    assert result.sweep.converged
+    # the default tolerance 1e-3 bounds a relative change of the field, and S is at
+    # most 1 on a passive line (MEASURED below it)
+    error = np.abs(np.asarray(result.s.values) - np.asarray(reference.s.values))
+    assert error.max() <= 1e-3
+
+
+def test_close_resonances_on_a_long_line_do_not_end_the_sweep_early(tmp_path):
+    # Three weak, narrow Lorentz terms 0.1 GHz apart: the sweep seeds a sample
+    # at each. Counted in the run of small errors, three close seeds completed it:
+    # `converged` True with S off by 1.6 at the checked frequencies. A seed now never
+    # completes the run, and the widest gap is sampled before the sweep ends.
+    law = gfem.PermittivityLaw(
+        eps_inf=1.0,
+        terms=[
+            gfem.Lorentz(delta_eps=1e-3, resonance_frequency=f * 1e9, damping=1e8)
+            for f in (5.013, 5.113, 5.213)
+        ],
+    )
+    line = _line(tmp_path / "line.msh", 11, gfem.Material(eps_r=law))
+    record = 20e-9
+    grid = np.arange(1, round(TOP * record) + 1) / record  # 400 frequencies
+    options = gfem.SolverOptions(linear_solver="direct")
+    result = gfem.solve(
+        line, gfem.Driven(frequency=grid, sweep="adaptive"), options=options
+    )
+    inside = grid[[100, 140, 180, 220, 260, 300]]
+    reference = np.asarray(
+        gfem.solve(line, gfem.Driven(frequency=inside), options=options).s.values
+    )
+    at = np.searchsorted(grid, inside)
+    error = np.abs(np.asarray(result.s.values)[at] - reference).max()
+    assert result.sweep.converged
+    # the tolerance 1e-3 bounds the relative change of the field
+    # and S is at most 1 on a matched line
+    assert error <= 1e-3
+
+
+def test_a_known_resonance_goes_first_among_the_frozen_samples(
+    cavity_line, monkeypatch
+):
+    # A first sweep that misses a notch: at a loose tolerance, with the agreement
+    # check patched out, it ends with 6 samples and S off by 1.6 at 7.33 GHz (grid
+    # index 76). The advice is to freeze the first sweep's samples plus the grid
+    # frequency at the notch. S is right (5e-5) with that sample first or last. With
+    # it last `converged` reads False, since the model had not met the notch before
+    # it; with it first `converged` reads True. The bounds are 1e-3 for S.
+    grid = tuple(map(float, np.linspace(6e9, 13e9, 401)))
+    options = gfem.SolverOptions(
+        linear_solver="direct", order=2, adaptive_tolerance=1e-2, adaptive_memory=1
+    )
+    reference = np.asarray(
+        gfem.solve(cavity_line, gfem.Driven(frequency=grid), options=options).s.values
+    )
+
+    def error(result):
+        return np.abs(np.asarray(result.s.values) - reference).max()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sweep_module, "_agreement", lambda *_a, **_k: (0.0, 0, None))
+        first = gfem.solve(
+            cavity_line, gfem.Driven(frequency=grid, sweep="adaptive"), options=options
+        )
+    assert error(first) > 0.05
+    notch = grid[76]
+    taken = first.sweep.sampled_frequencies
+
+    def frozen(samples):
+        problem = gfem.Driven(frequency=grid, sweep="adaptive", samples=samples)
+        return gfem.solve(cavity_line, problem, options=options)
+
+    last = frozen((*taken, notch))
+    assert error(last) <= 1e-3
+    assert not last.sweep.converged
+    front = frozen((notch, *taken))
+    assert error(front) <= 1e-3
+    assert front.sweep.converged

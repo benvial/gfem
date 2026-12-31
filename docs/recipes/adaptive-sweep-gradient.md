@@ -69,9 +69,9 @@ for _ in range(20):
   up to 3.5e-3 and the gradient between samples off by 0.5 % to 27 %. To check
   a sample set, solve once outside the gradient with the same `samples=` and
   compare S with a uniform sweep at a few frequencies. Under frozen samples
-  `result.sweep.converged` reads the errors in the order the samples are
-  given, so it is meaningful only for `sampled_frequencies` passed unchanged,
-  at the design they were chosen for.
+  `result.sweep.converged` reads the errors in the order given and the
+  agreement of the last two models over the grid: meaningful only for
+  `sampled_frequencies` passed unchanged, at their design.
 - **The S row of a lumped port without a resistance is undefined** (NaN), and
   so is the gradient of an objective that reads it. The other rows of the
   same solve keep their gradient.
