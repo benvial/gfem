@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.5.1 (2026-12-31)
 
 - **An adaptive sweep ends only when its last two models agree.** Long lines (from about 10 wavelengths) and sharp resonances could report `converged=True` with S wrong, in every version so far. It may take more solves, or warn at `adaptive_max_samples`.
 - **A GMRES solve is held to its true residual.** `pmg_gmres` could return a wrong S without a message on coarse meshes near a resonance of its order-1 level; now corrected or refused with `gfem.LinearSolverConvergenceError` ({doc}`../capabilities`).
