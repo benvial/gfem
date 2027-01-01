@@ -68,18 +68,18 @@ def test_a_vector_in_the_span_of_a_degenerate_cluster_is_a_duplicate():
     assert not _in_span(mode(a, k=1.1), accepted, 1e-6)
 
 
-def _twin_find(n_modes):
+def _twin_find(n_modes, outside=0.36):
     """`ModeSearch.find` with seeds at 12.2 (e0) and 13.8 (e2), the shift at 12.5.
 
     The operator has a degenerate mode at 12 (span of e0, e1) and one at 14
     (e2). The frozen seed solve gave one Ritz value for the degenerate pair.
     The seed at 13.8 refined away from its own shift lands on the pair's
-    eigenspace with 36 % of its norm outside the accepted member's span: in
-    the span by the 0.9 test, yet that part is the twin (lossy-wall mirrored
-    cavity on MN5).
+    eigenspace with ``outside`` (36 %) of its norm outside the accepted
+    member's span: in the span by the 0.9 test, yet that part is the twin
+    (lossy-wall mirrored cavity).
     """
     e0, e1, e2, _ = np.eye(4, dtype=complex)
-    landed = math.sqrt(1 - 0.36**2) * e0 + 0.36 * e1
+    landed = math.sqrt(1 - outside**2) * e0 + outside * e1
 
     def refine(op, seed, x, **_):
         if seed == 13.8 and op.shift != 13.8:
@@ -103,6 +103,62 @@ def test_a_wandered_pair_reaching_out_of_the_span_gives_the_twin():
     assert found.ks == [12.0, 12.0]
     assert abs(np.vdot(found.modes[0].x, found.modes[1].x)) < 1e-12
     assert found.guard.k == 14.0
+
+
+def test_a_twin_refined_almost_onto_its_partner_is_kept():
+    # round-off picks the direction a twin is refined to. At 1e-3 off its partner
+    # it was dropped as a duplicate, and the set skipped a mode without a word:
+    # 1.5 % of the searches 1e-9 beside a mode, in a cell with two exact pairs
+    found = _twin_find(n_modes=2, outside=1e-3)
+    assert found.ks == [12.0, 12.0]
+    # the part outside is formed to round-off over 1e-3, about 1e-13
+    assert abs(np.vdot(found.modes[0].x, found.modes[1].x)) < 1e-11
+
+
+def test_a_twin_that_refinement_turns_back_onto_its_partner_is_taken_again():
+    # refining the small part outside takes a step, and the step turned it back
+    # into the span (overlap 0.95) in about 3 of 10 cases
+    e0, e1 = np.eye(2, dtype=complex)
+    back = 0.95 * e0 + math.sqrt(1 - 0.95**2) * e1
+    answers = [
+        Refined(12.0 + 0j, v, 0.0, 1, converged=True)
+        for v in (e0, e0 + 1e-3 * e1, back)
+    ]
+
+    def refine(_op, seed, x, **_):
+        if answers:
+            return answers.pop(0)
+        return Refined(complex(seed), x, 0.0, 0, converged=True)
+
+    ritz = np.array([12.0, 12.0], dtype=complex)
+    search = _search(2, refine, ritz, np.stack([e0, e1], axis=1))
+    found = search.find(_Stub(12.0), None, 12.5, guard=False, polish_isolated=False)
+    assert found.ks == [12.0, 12.0]
+    # the part outside is formed to round-off over 0.3
+    assert abs(np.vdot(found.modes[0].x, found.modes[1].x)) < 1e-14
+
+
+def test_a_neighbours_share_in_a_duplicate_is_no_twin():
+    # a neighbour 2e-6 away leaves the same share (3e-4) in every refinement: one
+    # step shows that it stays, and no more are spent
+    e0, e1 = np.eye(2, dtype=complex)
+    steps = []
+
+    def refine(_op, seed, _x, **_):
+        steps.append(seed)
+        return Refined(12.0 + 0j, e0 + 3e-4 * e1, 0.0, 1, converged=True)
+
+    ritz = np.array([12.0, 12.0], dtype=complex)
+    search = _search(1, refine, ritz, np.stack([e0, e1], axis=1))
+    accepted = [Refined(12.0 + 0j, e0, 0.0, 1, converged=True)]
+    duplicate = Refined(12.0 + 0j, e0 + 3e-4 * e1, 0.0, 1, converged=True)
+    assert search._distinct(_Stub(12.0), duplicate, accepted, 12.5, dropped=[]) is None
+    assert len(steps) == 1
+
+
+def test_round_off_beside_an_accepted_mode_is_no_twin():
+    # the largest share measured on duplicates of a simple mode is 2e-6
+    assert _twin_find(n_modes=2, outside=2e-6).ks == [12.0, 14.0]
 
 
 def test_a_guard_pair_reaching_out_of_the_span_gives_the_twin():

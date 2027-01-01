@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+- **An eigenmode search no longer drops a mode of an exact pair.** With a target about 1e-9 beside a mode, `gfem.Eigenmode` could, rarely, return a farther mode instead, without a warning, in every version so far.
+
 ## 0.5.1 (2026-12-31)
 
 - **An adaptive sweep ends only when its last two models agree.** Long lines (from about 10 wavelengths) and sharp resonances could report `converged=True` with S wrong, in every version so far. It may take more solves, or warn at `adaptive_max_samples`.

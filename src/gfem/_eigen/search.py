@@ -62,8 +62,24 @@ _OVERLAP = 0.9
 #: A duplicate with more than this fraction of its norm outside the span
 #: landed on a degenerate eigenspace: that part is refined as the twin the
 #: seed solve may not have returned (a frozen seed solve gives one Ritz
-#: value for a pair).
-_TWIN = 1e-2
+#: value for a pair). Refinement on a factorization at the pair's own value
+#: leaves round-off to pick the direction in the pair's plane, whatever the
+#: seed was: of real vectors, a share of ``2 / pi`` times this value lands
+#: nearer the accepted member and would be dropped with its mode. Duplicates of
+#: a simple mode reach 2e-6 (flat cells at order 3); one above 1e-5
+#: would cost a refinement step, not a mode. What is left at 1e-5 is
+#: still a vector good to about 1e-4.
+_TWIN = 1e-5
+#: A part outside below this before and after a refinement step is the share of a
+#: close neighbour that every refinement leaves in a duplicate (3e-4 measured from
+#: a mode 2e-6 away). The step turns a twin in a random direction, so that it comes
+#: out below this in 0.6% of cases, and twice in a row in 4e-5 of them.
+_NEIGHBOUR = 1e-2
+#: How often the part outside is taken and refined at most. Each refinement step
+#: turns it in a new random direction, in the span (`_OVERLAP`) in about 3 of 10
+#: cases (``2 / pi * asin(sqrt(1 - _OVERLAP**2))`` of real vectors): 12 in a row
+#: have a chance of 3e-7.
+_TURNS = 12
 #: Ritz values this close (relative) are one multiple eigenvalue. The seed
 #: solver returns an arbitrary basis of its eigenspace, as nearly parallel as
 #: round-off makes it: the seeds are orthonormalized, or two members would
@@ -888,31 +904,38 @@ class ModeSearch:
         unless its part outside the span is more than round-off: then it landed
         on a degenerate eigenspace whose twin the seed solve missed, and that
         part, refined, is the twin (``None`` if it does not converge to a mode
-        no accepted one spans, or has ``Im k`` above ``ceiling``).
+        no accepted one spans, or has ``Im k`` above ``ceiling``). A small part
+        is rough and needs a refinement step, which can turn it back towards the
+        accepted member: the part outside is then taken again, up to `_TURNS`
+        times, unless it stays as small as a neighbour's share (`_NEIGHBOUR`).
         """
         layout = op.layout
         window = self._window()
         if not _in_span(mode, accepted, window, layout=layout):
             return mode
-        rest = _outside(mode, accepted, window, layout=layout)
-        if rest is None:
-            return None
-        twin = self.refine(
-            op,
-            mode.k,
-            rest,
-            tolerance=self.eigen_tolerance,
-            max_iterations=self.max_refine_iterations,
-            reshift=False,
-        )
-        if (
-            twin.converged
-            and twin.k.real > _STATIC * sigma
-            and not self._spurious(op, twin, dropped, anti_bound)
-            and not _in_span(twin, accepted, window, layout=layout)
-            and (ceiling is None or twin.k.imag <= ceiling)
-        ):
-            return twin
+        twin, before = mode, 1.0
+        for _ in range(_TURNS):
+            rest, share = _outside(twin, accepted, window, layout=layout)
+            if share <= _TWIN or max(share, before) <= _NEIGHBOUR:
+                return None
+            before = share
+            twin = self.refine(
+                op,
+                twin.k,
+                rest,
+                tolerance=self.eigen_tolerance,
+                max_iterations=self.max_refine_iterations,
+                reshift=False,
+            )
+            if (
+                not twin.converged
+                or twin.k.real <= _STATIC * sigma
+                or self._spurious(op, twin, dropped, anti_bound)
+            ):
+                return None
+            if not _in_span(twin, accepted, window, layout=layout):
+                beyond = ceiling is not None and twin.k.imag > ceiling
+                return None if beyond else twin
         return None
 
     def _crossed(self, op: EigenOperator, mode: Refined) -> bool:
@@ -1184,23 +1207,22 @@ def _outside(
     window: float,
     *,
     layout: DofLayout = ONE_PROCESS,
-) -> np.ndarray | None:
+) -> tuple[np.ndarray, float]:
     """``mode``'s part outside the span of the accepted modes near its ``k``.
 
-    ``None`` when it is at most `_TWIN` of its norm: round-off of a duplicate
-    of a simple mode (1e-11 to 2e-9 measured), not a twin (0.36 to 0.94 on the
-    lossy-wall mirrored cavity). The modes are
+    Normalized, with its share of ``mode``'s norm. A share up to `_TWIN` is
+    round-off of a duplicate of a simple mode (up to 2e-6 measured), not a
+    twin (0.36 to 0.94 on the lossy-wall mirrored cavity). The modes are
     states, their products ``layout``'s.
     """
     near = [a.x for a in accepted if abs(mode.k - a.k) <= window * abs(a.k)]
     if not near:
-        return None
+        return mode.x, 0.0
     basis = layout.state_qr(np.stack(near, axis=1))
     rest = mode.x - basis @ layout.state_gram(basis, mode.x)
     norm = layout.state_norm(rest)
-    if norm <= _TWIN * layout.state_norm(mode.x):
-        return None
-    return rest / norm
+    share = norm / layout.state_norm(mode.x)
+    return (rest / norm if norm else rest), float(share)
 
 
 def _unconverged_line(mode: Refined, c: float) -> str:

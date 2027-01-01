@@ -251,10 +251,12 @@ def test_the_selections_span_tests_read_ghosted_columns_as_plain_ones():
         assert (
             _in_span(mode(GHOSTED.state(x)), ghosted, 1e-6, layout=GHOSTED) is expected
         )
-    rest = _outside(mode(twin), accepted, 1e-6)
-    ghost_rest = _outside(mode(GHOSTED.state(twin)), ghosted, 1e-6, layout=GHOSTED)
-    assert rest is not None
-    assert ghost_rest is not None
+    rest, share = _outside(mode(twin), accepted, 1e-6)
+    ghost_rest, ghost_share = _outside(
+        mode(GHOSTED.state(twin)), ghosted, 1e-6, layout=GHOSTED
+    )
+    assert share > 1e-2
+    assert ghost_share == pytest.approx(share, rel=1e-12)
     np.testing.assert_allclose(ghost_rest, GHOSTED.state(rest), atol=1e-12)
     assert _same(accepted[0], accepted[0], 1e-6)
     assert _same(ghosted[0], ghosted[0], 1e-6, layout=GHOSTED)
