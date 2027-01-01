@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **An eigenmode search no longer drops a mode of an exact pair.** With a target about 1e-9 beside a mode, `gfem.Eigenmode` could, rarely, return a farther mode instead, without a warning, in every version so far.
+- **An eigenmode search with its target on a mode keeps close modes.** `gfem.Eigenmode` could then, rarely, return a farther mode in place of one of two close ones, without a warning, in every version so far.
 
 ## 0.5.1 (2026-12-31)
 

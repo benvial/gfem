@@ -95,6 +95,19 @@ _CONTRACTION = 0.5
 #: Arnoldi runs, each asking for twice as many pairs as the last, before
 #: too few modes near the target is an error.
 _ATTEMPTS = 3
+#: The shift lies on a mode when it is this close to it (relative, in ``k^2``, or
+#: ``k`` for a damped operator). The seed operator's eigenvalue there is about 1e6
+#: times the others or more, and the error of each shift solve, relative to that
+#: one, is this much larger relative to them: up to order 1 at round-off's distance.
+#: The solver can then return two close modes as two mixtures of them, which refine
+#: to one of the two, or leave one out.
+_ON_MODE = 1e-6
+#: How far (relative) the seed solve's shift is then moved off the mode: its
+#: eigenvalue is at most some thousand times the others. What is selected is still
+#: measured from the target. The first that lies on no mode is used: they are on
+#: both sides and of unlike sizes, so that modes at even distances do not meet them
+#: all.
+_ASIDES = (1e-3, -1.6e-3, 2.7e-3)
 #: A wave port model's coverage search: the Q floor, the lowest Q whose
 #: resonances it certifies it found (ports damp a mode by its own radiation,
 #: so a root of Q down to about 2 is a resonance of the device).
@@ -395,26 +408,30 @@ class ModeSearch:
     ]:
         """The seed solves at the target, each asking for twice as many pairs.
 
+        On a target that lies on a mode (`_on_shift`) the other pairs cannot be
+        relied on: they are taken from a seed solve on a shift moved off it, by the
+        first of `_ASIDES` that lies on none.
+
         Ends when ``n_modes`` modes are accepted, a seed failed or a solve
         stopped at its restart bound. Returns what `_select` does, and the
         bound error when a solve reached it.
         """
         n_modes = self.n_modes
         found = None
-        bound = None
+        shift = sigma
+        asides = iter(_ASIDES)
         for attempt in range(1, _ATTEMPTS + 1):
-            if eop.shift != sigma:
-                # a retry is a seed solve: at the target, on a
-                # factorization counted for the seed (refinement
-                # reshifted it)
-                eop.reshift(sigma, solves=MIN_SUBSPACE)
             dropped.clear()
             row.note(seed_solve=f"{attempt}/{_ATTEMPTS}")
-            try:
-                k, vectors = self.eigen_solver(eop, project, nev, tol=seed_tolerance)
-            except SeedBoundReached as err:
-                bound = err
-                k, vectors = err.k, err.vectors
+            k, vectors, bound = self._seeds(eop, project, shift, nev, seed_tolerance)
+            while _on_shift(eop, k):
+                aside = next(asides, None)
+                if aside is None:
+                    break
+                shift = sigma * (1 + aside)
+                k, vectors, bound = self._seeds(
+                    eop, project, shift, nev, seed_tolerance
+                )
             modes, failed, found, pool, ritz = self._select(
                 eop,
                 k,
@@ -436,6 +453,23 @@ class ModeSearch:
                 break
             nev *= 2  # too few candidates near the target: look wider
         return modes, failed, found, pool, ritz, bound
+
+    def _seeds(
+        self,
+        eop: EigenOperator,
+        project,
+        shift: float,
+        nev: int,
+        tol: float,
+    ) -> tuple[np.ndarray, np.ndarray, SeedBoundReached | None]:
+        """A seed solve at ``shift``: its pairs, and the bound error if it hit it."""
+        if eop.shift != shift:
+            # on a factorization counted for the seed (refinement reshifted it)
+            eop.reshift(shift, solves=MIN_SUBSPACE)
+        try:
+            return *self.eigen_solver(eop, project, nev, tol=tol), None
+        except SeedBoundReached as err:
+            return err.k, err.vectors, err
 
     def _polish(
         self,
@@ -1125,6 +1159,17 @@ class _Outcome:
         return bool(
             overlap >= 0.95 * np.linalg.norm(self.vector) * np.linalg.norm(vector)
         )
+
+
+def _on_shift(op: EigenOperator, k: np.ndarray) -> bool:
+    """Whether one of the pairs ``k`` lies on the operator's shift (`_ON_MODE`).
+
+    The same answer on every rank.
+    """
+    s = op.shift
+    apart, scale = (k - s, s) if op.seed_damped else (k * k - s * s, s * s)
+    on = bool(np.any(np.abs(apart) <= _ON_MODE * abs(scale)))
+    return _mpi.agree_any(op.layout.comm, flag=on)
 
 
 def _contraction(seed: complex, shift: complex, ritz: np.ndarray) -> float:

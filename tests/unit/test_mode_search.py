@@ -15,7 +15,7 @@ import pytest
 import gfem
 from gfem._eigen.reach import GapSet
 from gfem._eigen.refine import Refined
-from gfem._eigen.search import ModeSearch, _in_span
+from gfem._eigen.search import _ASIDES, ModeSearch, _in_span, _on_shift
 from gfem._eigen.seed import SeedBoundReached
 from gfem._linalg.layout import ONE_PROCESS
 
@@ -167,6 +167,66 @@ def test_a_guard_pair_reaching_out_of_the_span_gives_the_twin():
     assert found.ks == [12.0]
     assert found.guard.k == 12.0
     assert abs(np.vdot(found.modes[0].x, found.guard.x)) < 1e-12
+
+
+def _find_on_a_mode(target, spectrum):
+    """The modes found, and the shifts of the seed solves.
+
+    A seed solve whose shift lies on a mode gives the second of the two close modes
+    (the one 3e-3 after the other) as its neighbour again: round-off of the mode on
+    the shift covers the difference between the two. Elsewhere it gives them all.
+    """
+    spectrum = np.asarray(spectrum, dtype=complex)
+    vectors = np.eye(len(spectrum), dtype=complex)
+    shifts = []
+
+    def seeds(op, *_, **__):
+        shifts.append(op.shift)
+        taken = np.arange(len(spectrum))
+        if np.any(np.abs(spectrum - op.shift) <= 1e-9 * abs(op.shift)):
+            second = 1 + int(np.argmin(np.abs(np.diff(spectrum) - 3e-3)))
+            taken[second] -= 1
+        return spectrum[taken], vectors[:, taken]
+
+    def refine(_op, seed, x, **_):
+        return Refined(complex(seed), x, 0.0, 1, converged=True)
+
+    search = _search(3, refine, None, None)
+    search = dataclasses.replace(search, eigen_solver=seeds)
+    found = search.find(_Stub(target), None, target, guard=False, polish_isolated=False)
+    return [k.real for k in found.ks], shifts
+
+
+@pytest.mark.parametrize("off", [0.0, 1e-10, -1e-8])
+def test_two_close_modes_are_kept_with_the_target_on_a_mode(off):
+    # an air box 10 x 10.005 x 9 mm with the target on its 21.2023 GHz mode: one of
+    # the two modes at 22.4056 and 22.4189 GHz was left out for one farther away
+    target = 10.0 * (1 + off)
+    ks, shifts = _find_on_a_mode(target, [10.0, 20.0, 20.003, 21.0])
+    assert ks == [10.0, 20.0, 20.003]
+    assert shifts == [target, target * (1 + _ASIDES[0])]
+
+
+def test_the_shift_moved_off_a_mode_does_not_land_on_another():
+    beside = 10.0 * (1 + _ASIDES[0])
+    ks, shifts = _find_on_a_mode(10.0, [10.0, beside, beside + 3e-3, 21.0])
+    assert ks == [10.0, beside, beside + 3e-3]
+    assert shifts == [10.0, beside, 10.0 * (1 + _ASIDES[1])]
+
+
+def test_a_target_off_the_modes_takes_one_seed_solve():
+    ks, shifts = _find_on_a_mode(10.1, [10.0, 20.0, 20.003, 21.0])
+    assert ks == [10.0, 20.0, 20.003]
+    assert shifts == [10.1]
+
+
+@pytest.mark.parametrize("damped", [True, False])
+def test_a_pair_lies_on_the_shift_within_round_off_of_a_solve(damped):
+    op = _Stub(10.0)
+    op.seed_damped = damped
+    assert _on_shift(op, np.array([12.0, 10.0 * (1 + 1e-7)], dtype=complex))
+    assert not _on_shift(op, np.array([12.0, 10.0 * (1 + 1e-5)], dtype=complex))
+    assert not _on_shift(op, np.array([], dtype=complex))
 
 
 def _stub_find():
