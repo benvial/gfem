@@ -16,6 +16,7 @@ modes, the guard mode and the gap set as `FoundModes`.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import math
 from collections.abc import Callable
 from typing import Protocol
@@ -28,7 +29,7 @@ from gfem._eigen.adjoint import polish
 from gfem._eigen.operator import EigenOperator
 from gfem._eigen.reach import GapSet, ModeReach, _close
 from gfem._eigen.refine import TRUSTED, Refined, refine
-from gfem._eigen.seed import MIN_SUBSPACE, SeedBoundReached
+from gfem._eigen.seed import MIN_SUBSPACE, STATIC_RESTARTS, SeedBoundReached
 from gfem._engine.port_term import PortTermRefusalError
 from gfem._linalg import report
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
@@ -54,6 +55,11 @@ _PML_SHARE = 0.5
 #: (round-off reaches it only below k h_max ~ 3e-6,
 #: transverse modes measured 0.55 and up).
 _LONGITUDINAL = 1e-4
+#: The phase of a field from one unknown to the next along an element's longest edge
+#: (`ModeSearch.phase`) above which the mesh cannot hold it: fewer than four unknowns
+#: per wavelength. Measured on a sphere at order 2, modes within 0.1 % of the exact ones
+#: have 0.8 to 2.0, the members of a crowd 2.4 to 17.
+_UNRESOLVED = math.pi / 2
 #: A refined mode closer than this many eigen tolerances (relative, and at
 #: least ``SolverOptions.cluster_rtol``) to accepted modes, with this much of
 #: its norm in their span, is one of them again.
@@ -95,6 +101,11 @@ _CONTRACTION = 0.5
 #: Arnoldi runs, each asking for twice as many pairs as the last, before
 #: too few modes near the target is an error.
 _ATTEMPTS = 3
+#: The most times the seed solve of a law kept whole is asked for twice as many
+#: pairs, so that no mode nearer the target lies behind them (`ModeSearch._wider`).
+_WIDER_ATTEMPTS = 3
+#: The points taken on the edge of the region those pairs must fill (`_searched`).
+_EDGE_POINTS = 101
 #: The shift lies on a mode when it is this close to it (relative, in ``k^2``, or
 #: ``k`` for a damped operator). The seed operator's eigenvalue there is about 1e6
 #: times the others or more, and the error of each shift solve, relative to that
@@ -144,11 +155,19 @@ class EigenSolver(Protocol):
     `gfem._eigen.arpack.shift_invert` or `gfem._eigen.slepc.shift_invert`
     with its options bound. ``project`` is the divergence-free projection
     and ``tol`` the Arnoldi tolerance; it may raise `SeedBoundReached`
-    instead of returning.
+    instead of returning. Beside a law kept whole it is also given the restart bound
+    ``restarts`` and ``static``, whether static fields count as pairs.
     """
 
     def __call__(
-        self, op: EigenOperator, project, nev: int, *, tol: float
+        self,
+        op: EigenOperator,
+        project,
+        nev: int,
+        *,
+        tol: float,
+        restarts: int | None = None,
+        static: bool = True,
     ) -> tuple[np.ndarray, np.ndarray]: ...
 
 
@@ -168,6 +187,10 @@ class FoundModes:
             and which modes are isolated, on the snapped ``k``.
         anti_bound: The ``k`` of the converged roots dropped below a wave
             port mode's cutoff (`ModeSearch.below_cutoff`), each once.
+        crowd: The indices of the ``modes`` whose field the mesh cannot follow
+            (`ModeSearch.phase`).
+        covered: Whether the seed solves of a law kept whole have looked everywhere
+            a mode would be nearer the target (`_searched`).
     """
 
     modes: list[Refined]
@@ -175,6 +198,8 @@ class FoundModes:
     gaps: GapSet
     reach: ModeReach
     anti_bound: tuple[complex, ...] = ()
+    crowd: tuple[int, ...] = ()
+    covered: bool = True
 
     @property
     def ks(self) -> list[complex]:
@@ -231,6 +256,13 @@ class ModeSearch:
             a converged root there that is real (an anti-bound root, its
             field growing into the port's guide) or grows in time (its
             mirror), `_anti_bound`. ``None`` without wave ports.
+        phase: The two integrals of a solve-space vector's phase per unknown, over
+            every rank (`gfem._engine.eigen.element_phase`): in a dispersive model a
+            vector above `_UNRESOLVED` is a wave the mesh cannot hold (`_crowded`).
+            ``None`` without a dispersive material.
+        eps_vanishes: Whether a law's permittivity is zero at a wavenumber per file
+            unit: a longitudinal mode lies there. ``None``: the curl ratio alone
+            tells one.
     """
 
     n_modes: int
@@ -245,6 +277,8 @@ class ModeSearch:
     polish: Callable[..., Refined] = polish
     layer_energy: Callable[[np.ndarray], np.ndarray] | None = None
     below_cutoff: Callable[[float], bool] | None = None
+    phase: Callable[[np.ndarray], np.ndarray] | None = None
+    eps_vanishes: Callable[[complex], bool] | None = None
 
     def find(
         self,
@@ -303,6 +337,7 @@ class ModeSearch:
         dropped: list[complex] = []
         # the roots dropped below a port mode's cutoff, over every attempt
         anti_bound: list[complex] = []
+        looked: list[_Looked] = []
         if self.covers:
             modes, failed, found, pool, ritz, bound = self._cover(
                 eop,
@@ -324,6 +359,7 @@ class ModeSearch:
                 guard=guard,
                 dropped=dropped,
                 row=row,
+                looked=looked,
             )
         if bound is not None and len(modes) < n_modes:
             raise EigenmodeConvergenceError(self._seed_message(bound))
@@ -353,7 +389,9 @@ class ModeSearch:
         reach = ModeReach.of(
             [m.k for m in modes], guard_k, gaps, unpolished, self.cluster_rtol
         )
-        return FoundModes(modes, found, gaps, reach, tuple(anti_bound))
+        crowd = tuple(j for j, m in enumerate(modes) if self._crowded(m.x))
+        covered = self._covered(eop, modes, sigma, looked)
+        return FoundModes(modes, found, gaps, reach, tuple(anti_bound), crowd, covered)
 
     @property
     def covers(self) -> bool:
@@ -369,19 +407,17 @@ class ModeSearch:
         # 2 sigma away for a mode near the target), and pairs near
         # k = 0 about sigma away; they take slots in front of wanted
         # modes farther than that, so a damped linear seed asks for
-        # twice as many pairs. A nonpolynomial seed asks for one pair
-        # beyond n_modes, the guard's slot: behind its modes lies the
-        # linearization cluster, which costs shift solves to converge
-        # and holds no mode.
+        # twice as many pairs. A nonpolynomial problem asks for one pair
+        # beyond n_modes, the guard's slot: behind the modes lies the
+        # cluster of a frozen term, or the crowd at a law's pole. Either
+        # costs shift solves to converge and holds no mode asked for.
         if eop.nonpolynomial:
             nev = n_modes + 1
-            seed_tolerance = max(seed_tolerance, _SEED_TOLERANCE)
-        else:
-            nev = max(2 * n_modes, n_modes + 2)
-            nev *= 2 if eop.seed_damped else 1
-        if eop.nonpolynomial:
-            nev = n_modes + 1
-            seed_tolerance = max(seed_tolerance, _SEED_TOLERANCE)
+            # a law kept whole (`EigenOperator.frozen` false) makes the seed's pairs
+            # the modes themselves: converged here, they need no refinement, which
+            # from a rough pair may end at a neighbour
+            if eop.frozen:
+                seed_tolerance = max(seed_tolerance, _SEED_TOLERANCE)
         else:
             nev = max(2 * n_modes, n_modes + 2)
             nev *= 2 if eop.seed_damped else 1
@@ -398,6 +434,7 @@ class ModeSearch:
         guard: bool,
         dropped: list[complex],
         row: _progress.ProgressRow,
+        looked: list[_Looked],
     ) -> tuple[
         list[Refined],
         list[Refined],
@@ -412,26 +449,49 @@ class ModeSearch:
         relied on: they are taken from a seed solve on a shift moved off it, by the
         first of `_ASIDES` that lies on none.
 
+        Where a law is kept whole and its static fields fill the pairs of one, the
+        next is also made from a shift twice as high, and the pairs had stay. What is
+        selected is measured from the target all the same. ``looked`` collects where
+        these solves have looked (`_wider`).
+
         Ends when ``n_modes`` modes are accepted, a seed failed or a solve
         stopped at its restart bound. Returns what `_select` does, and the
         bound error when a solve reached it.
         """
         n_modes = self.n_modes
         found = None
-        shift = sigma
+        base = sigma  # what a shift is moved aside from
+        shift = base
+        had: tuple[np.ndarray, np.ndarray] | None = None
         asides = iter(_ASIDES)
         for attempt in range(1, _ATTEMPTS + 1):
             dropped.clear()
             row.note(seed_solve=f"{attempt}/{_ATTEMPTS}")
-            k, vectors, bound = self._seeds(eop, project, shift, nev, seed_tolerance)
+            k, vectors, seen, bound = self._seeds(
+                eop, project, shift, nev, seed_tolerance
+            )
             while _on_shift(eop, k):
                 aside = next(asides, None)
                 if aside is None:
                     break
-                shift = sigma * (1 + aside)
-                k, vectors, bound = self._seeds(
+                shift = base * (1 + aside)
+                k, vectors, seen, bound = self._seeds(
                     eop, project, shift, nev, seed_tolerance
                 )
+            if eop.nonpolynomial and not eop.frozen and bound is None:
+                k, vectors, nev = self._wider(
+                    eop,
+                    project,
+                    sigma,
+                    nev,
+                    tol=seed_tolerance,
+                    found=(k, vectors, seen),
+                    looked=looked,
+                )
+            if had is not None:
+                new = [j for j, z in enumerate(had[0]) if not _among(z, k)]
+                k = np.append(k, had[0][new])
+                vectors = np.concatenate([vectors, had[1][:, new]], axis=1)
             modes, failed, found, pool, ritz = self._select(
                 eop,
                 k,
@@ -449,27 +509,141 @@ class ModeSearch:
                 wanted=n_modes,
                 bound=bound is not None,
             )
-            if len(modes) == n_modes or failed or bound is not None:
+            # A law's static and relaxation fields crowd at Re k = 0, as near the
+            # target as it is high: below the lowest mode they fill any request, or
+            # never all converge.
+            static = (
+                eop.nonpolynomial
+                and not eop.frozen
+                and bool(np.any(k.real <= _SEED_TOLERANCE * sigma))
+            )
+            if len(modes) == n_modes or failed or (bound is not None and not static):
                 break
             nev *= 2  # too few candidates near the target: look wider
+            if static:
+                # from twice as high the modes come first
+                base *= 2
+                shift *= 2
+                kept = self._candidates(eop, k, vectors, sigma, [])
+                had = k[kept], vectors[:, kept]
         return modes, failed, found, pool, ritz, bound
 
     def _seeds(
         self,
         eop: EigenOperator,
         project,
-        shift: float,
+        shift: complex,
         nev: int,
         tol: float,
-    ) -> tuple[np.ndarray, np.ndarray, SeedBoundReached | None]:
-        """A seed solve at ``shift``: its pairs, and the bound error if it hit it."""
+        *,
+        static: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray, _Looked, SeedBoundReached | None]:
+        r"""A seed solve at ``shift``: its pairs, and the bound error if it hit it.
+
+        Also where it has looked. Beside a law kept whole, a solve that does not end in
+        `STATIC_RESTARTS` restarts is made again without the static fields, and with
+        ``static`` false it is made so at once.
+        """
         if eop.shift != shift:
             # on a factorization counted for the seed (refinement reshifted it)
             eop.reshift(shift, solves=MIN_SUBSPACE)
+        solve = functools.partial(self.eigen_solver, eop, project, nev, tol=tol)
+        whole = bool(eop.nonpolynomial) and not eop.frozen
+        if static:
+            first = {"restarts": STATIC_RESTARTS} if whole else {}
+            try:
+                k, vectors = solve(**first)
+            except SeedBoundReached as err:
+                if not whole:
+                    return err.k, err.vectors, _Looked(shift), err
+            else:
+                return k, vectors, _Looked.of(k, shift), None
         try:
-            return *self.eigen_solver(eop, project, nev, tol=tol), None
+            k, vectors = solve(static=False)
         except SeedBoundReached as err:
-            return err.k, err.vectors, err
+            return err.k, err.vectors, _Looked(shift, static=False), err
+        return k, vectors, _Looked.of(k, shift, static=False), None
+
+    def _wider(
+        self,
+        eop: EigenOperator,
+        project,
+        sigma: float,
+        nev: int,
+        *,
+        tol: float,
+        found: tuple[np.ndarray, np.ndarray, _Looked],
+        looked: list[_Looked],
+    ) -> tuple[np.ndarray, np.ndarray, int]:
+        r"""The pairs ``found`` of a law kept whole, or more of them, and how many.
+
+        ``found`` is what `_seeds` gave: the pairs, and where it has looked. A seed
+        solve returns the pairs nearest its shift in the complex plane, and a mode is
+        chosen by :math:`|\mathrm{Re}\,k - \sigma|`: one that decays fast can be the
+        nearest and lie behind the others. So the places where the seed solves have
+        ``looked`` must hold every one where a mode would come before the last one
+        asked for (`_searched`). Until they do, twice as many pairs are asked for, at
+        most `_WIDER_ATTEMPTS` times: where modes crowd, no list may reach that far.
+        """
+        k, vectors, seen = found
+        fastest = self._fastest_decay(eop)
+        looked.append(seen)
+        for _ in range(_WIDER_ATTEMPTS):
+            seeds = self._candidates(eop, k, vectors, sigma, [])
+            if len(seeds) < self.n_modes:
+                break
+            r = abs(k[seeds[self.n_modes - 1]].real - sigma)
+            if _searched(looked, sigma, r, fastest):
+                break
+            nev *= 2
+            more, wider, seen, bound = self._seeds(
+                eop, project, eop.shift, nev, tol, static=seen.static
+            )
+            kept = [j for j, z in enumerate(k) if not _among(z, more)]
+            k = np.append(more, k[kept])
+            vectors = np.concatenate([wider, vectors[:, kept]], axis=1)
+            if bound is not None:
+                break
+            looked[-1] = seen
+        return k, vectors, nev
+
+    def _covered(
+        self,
+        eop: EigenOperator,
+        modes: list[Refined],
+        sigma: float,
+        looked: list[_Looked],
+    ) -> bool:
+        """Whether no mode nearer ``sigma`` than the last of ``modes`` can be missing.
+
+        Told for a law kept whole alone, outside the coverage search.
+        """
+        if self.covers or not eop.nonpolynomial or eop.frozen or not modes:
+            return True
+        r = max(abs(m.k.real - sigma) for m in modes)
+        return _searched(looked, sigma, r, self._fastest_decay(eop))
+
+    def _fastest_decay(self, op: EigenOperator) -> float:
+        r"""A bound on ``Im k`` over the modes, infinite where none is known.
+
+        Where the only loss is the damping :math:`\gamma` of Drude and Lorentz terms,
+        the energy :math:`W` of the fields and of the oscillators falls by the
+        oscillators' friction alone, :math:`-\dot W \le 2 \gamma W` with the largest
+        :math:`\gamma`, so that no mode decays faster than that. The poles of a law of
+        such terms, which has no slope at infinity (a Debye term has one), add up to
+        :math:`i \sum_j \gamma_j`, and so do the zeros, the poles of its reciprocal:
+        at least the largest.
+        """
+        terms = op.nonpolynomial
+        lossy = op.damping is not None or self.layer_energy is not None
+        if lossy or op.low_rank or not all(t.material for t in terms):
+            return math.inf
+        laws = [t.rational for t in terms if t.rational is not None]
+        if len(laws) < len(terms) or any(law.slope for law in laws):
+            return math.inf
+        if not _is_hermitian(op):
+            return math.inf
+        return max((sum(max(p.imag, 0) for p in law.poles) for law in laws), default=0)
 
     def _polish(
         self,
@@ -552,18 +726,12 @@ class ModeSearch:
             pool of the gap set (`GapSet`): the ``k`` of every converged,
             distinct pair accepted, those cut beyond ``n_modes`` included,
             and of a mode found after the count was met, nearest ``sigma``
-            first; and the seeds' unrefined Ritz values (none for a
-            nonpolynomial operator, whose frozen seeds are too rough).
+            first; and the seeds' unrefined Ritz values (none where
+            the seed solve froze a term: they are too rough).
         """
         n_modes = self.n_modes
         tolerance = self.eigen_tolerance
-        seeds = [
-            j
-            for j in range(len(k))
-            if k[j].real > _STATIC * sigma
-            and not self._in_layer(k[j], vectors[:, j], dropped)
-        ]
-        seeds.sort(key=lambda j: abs(k[j].real - sigma))
+        seeds = self._candidates(op, k, vectors, sigma, dropped)
         layout = op.layout
         vectors = _orthonormal_multiples(k, vectors, layout=layout)
         accepted: list[Refined] = []
@@ -641,7 +809,7 @@ class ModeSearch:
         accepted.sort(key=lambda m: abs(m.k.real - sigma))
         pool = [m.k for m in accepted] + ([] if extra is None else [extra.k])
         pool.sort(key=lambda z: abs(z.real - sigma))
-        ritz = [complex(k[j]) for j in seeds] if not op.nonpolynomial else []
+        ritz = [complex(k[j]) for j in seeds] if not op.rough_seed else []
         if guard and len(accepted) > n_modes:
             # nearer the target than a guard found after the count was met
             extra = accepted[n_modes]
@@ -652,6 +820,40 @@ class ModeSearch:
             np.array(pool, dtype=complex),
             np.array(ritz, dtype=complex),
         )
+
+    def _candidates(
+        self,
+        op: EigenOperator,
+        k: np.ndarray,
+        vectors: np.ndarray,
+        sigma: float,
+        dropped: list[complex],
+    ) -> list[int]:
+        """The seeds that can lead to a resonance, nearest ``sigma`` first.
+
+        Neither static (`_STATIC`) nor of a perfectly matched layer (`_in_layer`, the
+        ``k`` recorded in ``dropped``). Beside a law kept whole (`EigenOperator.frozen`
+        false), one with ``Re k`` within `_SEED_TOLERANCE` of zero and a Q below
+        `_Q_FLOOR` is a static field or a relaxation mode too, whose refinement would
+        end there after several refactorizations.
+        """
+        whole = bool(op.nonpolynomial) and not op.frozen
+
+        def relaxes(z: complex) -> bool:
+            return (
+                whole
+                and z.real <= _SEED_TOLERANCE * sigma
+                and 2 * _Q_FLOOR * abs(z.imag) >= z.real
+            )
+
+        seeds = [
+            j
+            for j in range(len(k))
+            if k[j].real > _STATIC * sigma
+            and not relaxes(k[j])
+            and not self._in_layer(k[j], vectors[:, j], dropped)
+        ]
+        return sorted(seeds, key=lambda j: abs(k[j].real - sigma))
 
     def _cover(
         self,
@@ -688,7 +890,9 @@ class ModeSearch:
         rectangle :math:`[\sigma - r, \sigma + r] \times [0, h]` is then returned.
         Failed seeds do not end the doubling (`_skipped` judges them at the
         end). Modes above the strip are dropped, the others ranked by
-        :math:`|\mathrm{Re}\,k - \sigma|` (`_select_cover`).
+        :math:`|\mathrm{Re}\,k - \sigma|` (`_select_cover`). Among the modes that crowd
+        in a dispersive material (`_crowded`) nothing is certified, and the search
+        ends with the ``n_modes`` modes.
 
         Raises:
             EigenmodeConvergenceError: The strip is not certified covered
@@ -751,7 +955,12 @@ class ModeSearch:
             if len(modes) == n_modes:
                 reach = max(abs(m.k.real - sigma) for m in modes)
                 need = _COVER_MARGIN * math.hypot(reach, h / 2)
-                if len(k) < nev or float(np.max(np.abs(k - shift), initial=0)) >= need:
+                if (
+                    len(k) < nev
+                    or float(np.max(np.abs(k - shift), initial=0)) >= need
+                    # no number of pairs covers a crowd
+                    or any(self._crowded(m.x) for m in modes)
+                ):
                     break
             if attempt == _COVER_ATTEMPTS:
                 if failed and len(modes) < n_modes:
@@ -889,7 +1098,7 @@ class ModeSearch:
                 accepted.append(kept)
         accepted.sort(key=lambda m: abs(m.k.real - sigma))
         pool = [m.k for m in accepted]
-        ritz = [complex(k[j]) for j in seeds] if not op.nonpolynomial else []
+        ritz = [complex(k[j]) for j in seeds] if not op.rough_seed else []
         extra = accepted[n_modes] if guard and len(accepted) > n_modes else None
         return (
             accepted[:n_modes],
@@ -996,7 +1205,20 @@ class ModeSearch:
         """
         if not self.laws or not mode.converged:
             return False
+        if self.eps_vanishes is not None and not self.eps_vanishes(mode.k):
+            return False  # a small particle's plasmon has little curl too
         return op.curl_ratio(mode.k, mode.x) <= _LONGITUDINAL
+
+    def _crowded(self, x: np.ndarray) -> bool:
+        """Whether the field ``x`` oscillates faster than the mesh can follow.
+
+        Such vectors belong to the crowd of modes at an accumulation point of a
+        dispersive model. Never without a dispersive material.
+        """
+        if self.phase is None:
+            return False
+        slope, size = self.phase(x)
+        return slope > _UNRESOLVED**2 * size
 
     def _anti_bound(self, mode: Refined, anti_bound: list[complex]) -> bool:
         """Whether ``mode`` is a converged root below a wave port mode's cutoff.
@@ -1159,6 +1381,58 @@ class _Outcome:
         return bool(
             overlap >= 0.95 * np.linalg.norm(self.vector) * np.linalg.norm(vector)
         )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Looked:
+    r"""Where a seed solve has looked: up to its last pair.
+
+    It ranks a pair :math:`k` by the distance :math:`|k - s|` from its shift, or,
+    without ``static`` fields, by :math:`|k - s|^2 / |k|`
+    (`gfem._eigen.seed.SeedOperator.without_static`). ``reach`` is the largest value
+    among its pairs.
+    """
+
+    shift: complex
+    reach: float = 0.0
+    static: bool = True
+
+    @classmethod
+    def of(cls, k: np.ndarray, shift: complex, *, static: bool = True) -> _Looked:
+        """Where the solve that gave the pairs ``k`` has looked."""
+        rank = cls(shift, static=static).rank(k)
+        return cls(shift, float(np.max(rank, initial=0)), static)
+
+    def rank(self, k: np.ndarray) -> np.ndarray:
+        """What the solve ranks ``k`` by, the least first."""
+        away = np.abs(k - self.shift)
+        return away if self.static else away**2 / np.abs(k)
+
+    def holds(self, k: np.ndarray) -> np.ndarray:
+        """Which of ``k`` the solve would have given."""
+        return self.rank(k) <= self.reach * (1 + _SEED_TOLERANCE)
+
+
+def _searched(looked: list[_Looked], sigma: float, r: float, fastest: float) -> bool:
+    r"""Whether the seed solves have ``looked`` everywhere nearer ``sigma`` than ``r``.
+
+    Such a mode has :math:`|\mathrm{Re}\,k - \sigma| \le r`, a quality factor of
+    `_Q_FLOOR` at least and :math:`\mathrm{Im}\,k` of ``fastest`` at most.
+    The top and bottom edges of this region are enough: for a real shift and at a
+    fixed :math:`\mathrm{Re}\,k`, whether a solve holds a place (`_Looked`) is the
+    sign of a convex function of :math:`(\mathrm{Im}\,k)^2`, so what lies between two
+    places held is held. Next to :math:`\mathrm{Re}\,k = 0` lie static fields alone.
+    """
+    low = max(sigma - r, _SEED_TOLERANCE * sigma)
+    real = np.linspace(low, sigma + r, _EDGE_POINTS)
+    edge = real + 1j * np.minimum(real / (2 * _Q_FLOOR), fastest)
+    held = [s.holds(edge) & s.holds(real) for s in looked]
+    return bool(np.all(np.any(held, axis=0)))
+
+
+def _among(z: complex, k: np.ndarray) -> bool:
+    """Whether ``z`` is one of the wavenumbers ``k``, to `_MULTIPLE`."""
+    return bool(np.any(abs(k - z) <= _MULTIPLE * abs(z)))
 
 
 def _on_shift(op: EigenOperator, k: np.ndarray) -> bool:
@@ -1330,7 +1604,8 @@ def _is_hermitian(op: EigenOperator) -> bool:
 
     A Bloch-phased ``K`` is complex even when lossless (`_is_real` never
     holds): two random complex probes ``u``, ``v`` test ``|v^H A u -
-    conj(u^H A v)| <= _HERMITIAN |A| |u| |v|`` for ``K`` and ``M``.
+    conj(u^H A v)| <= _HERMITIAN |A| |u| |v|`` for ``K`` and ``M``, each rank its
+    own part of them.
     """
     rng = np.random.default_rng(1)
     n = len(op.free)
@@ -1342,7 +1617,9 @@ def _is_hermitian(op: EigenOperator) -> bool:
     kv, _, mv = op.parts(v)
     nk, _, nm, *_ = op.norms
     size = np.linalg.norm(u) * np.linalg.norm(v)
-    return all(
+    hermitian = all(
         abs(np.vdot(v, au) - np.conj(np.vdot(u, av))) <= _HERMITIAN * norm * size
         for au, av, norm in ((ku, kv, nk), (mu, mv, nm))
     )
+    # a loss may lie on one rank alone
+    return _mpi.agree_all(op.layout.comm, flag=hermitian)

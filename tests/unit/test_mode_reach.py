@@ -84,6 +84,8 @@ class _Lossless:
 
     shift: complex
     nonpolynomial: tuple = ()
+    rational_terms: tuple = ()
+    rough_seed = frozen = False
     layout = ONE_PROCESS
     seed_damped = False
     general = False

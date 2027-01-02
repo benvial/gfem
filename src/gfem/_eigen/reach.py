@@ -91,8 +91,8 @@ class GapSet:
             accepted, those cut beyond ``n_modes`` included, and of a mode
             found after the count was met: the modes themselves among them.
         guard: The guard mode's ``k``, or ``None`` when none was found.
-        ritz: The seed solve's unrefined Ritz values (polynomial operators
-            only): the gap set when the pool and the guard leave it empty.
+        ritz: The seed solve's unrefined Ritz values (none where it froze a
+            term): the gap set when the pool and the guard leave it empty.
     """
 
     pool: np.ndarray

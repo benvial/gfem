@@ -42,6 +42,7 @@ from gfem._eigen.operator import (
     LowRank,
     NonPolynomial,
     split,
+    with_rational,
 )
 from gfem._eigen.seed import MIN_SUBSPACE
 from gfem._engine import dispersion, quadrature, terms
@@ -57,10 +58,12 @@ from gfem._engine.domain import (
     hcurl_space,
     pec_surfaces,
     potential_surfaces,
+    region_domain,
     space_key,
 )
 from gfem._engine.driven import EXPANSION_FLOOR, DrivenOperator, real_space
 from gfem._engine.floquet_ports import floquet_couplings, floquet_piece
+from gfem._engine.mesh import EngineMesh
 from gfem._engine.port_term import PortTerm, outgoing, port_terms
 from gfem._engine.stretch import stretch_metric
 from gfem._floquet import (
@@ -89,6 +92,7 @@ __all__ = [
     "eigen_operator",
     "eigen_ports",
     "element_energy",
+    "element_phase",
     "energy_parts",
     "energy_parts_hz",
     "floquet_eigen_ports",
@@ -490,21 +494,26 @@ def eigen_operator(
         mass=_linear_map(assemble(space, powers[2], symmetric=op.symmetric)),
         free=free,
         scale=scale,
-        nonpolynomial=tuple(
-            NonPolynomial.from_piece(
-                piece,
-                _linear_map(
-                    assemble(
-                        space,
-                        [(1.0, piece)],
-                        matrix_free=matrix_free,
-                        symmetric=op.symmetric,
-                    )
-                ),
-                scale,
-                seed_order=seed_orders.get(piece.name, 1),
-            )
-            for piece in classes.nonpolynomial
+        nonpolynomial=with_rational(
+            [
+                NonPolynomial.from_piece(
+                    piece,
+                    _linear_map(
+                        assemble(
+                            space,
+                            [(1.0, piece)],
+                            matrix_free=matrix_free,
+                            symmetric=op.symmetric,
+                        )
+                    ),
+                    scale,
+                    seed_order=seed_orders.get(piece.name, 1),
+                )
+                for piece in classes.nonpolynomial
+            ],
+            sigma,
+            frozen=frozenset(seed_orders),
+            comm=op.built.comm,
         ),
         low_rank=tuple(
             LowRank(
@@ -752,7 +761,55 @@ def projector(
         h1_layout=h1_layout,
         periodic=bool(periodic),
         gradient=gradient,
+        fixed=_dispersive_potentials(model, built, h1, h1_layout),
     )
+
+
+def _dispersive_potentials(
+    model: Model, built: EngineMesh, h1: ngs.FESpace, layout: DofLayout | None
+) -> np.ndarray | None:
+    r"""The potentials a dispersive model keeps fixed, per DOF of ``h1``.
+
+    A mode satisfies :math:`\nabla \cdot (\varepsilon(\omega) E) = 0`, the projection
+    :math:`\nabla \cdot (\varepsilon_\infty E) = 0`. Inside a region of one isotropic
+    law the two agree: :math:`\varepsilon` is a number there. At the surface between
+    two laws, or a law and another material, they do not: the charge of a surface
+    plasmon lies there, and a projection with a potential on it takes the mode out. So
+    the DOFs shared by regions of different :math:`\varepsilon(\omega)` are fixed, as is
+    every DOF of a region with a tensor of laws, whose
+    :math:`\varepsilon(\omega) / \varepsilon_\infty` is not one number. The gradients
+    left in are null vectors of the curl-curl form: eigenvectors at :math:`k = 0`, or
+    surface charges that are modes.
+
+    ``None`` without a permittivity law.
+    """
+    found = dispersion.law_regions(model)
+    if not found:
+        return None
+    held = layout or ONE_PROCESS
+
+    def dofs(names: list[str]) -> np.ndarray:
+        mask = np.zeros(h1.ndof, bool)
+        for name in names:
+            region = region_domain(model, built, name)
+            mask |= free_mask(h1.GetDofs(region), h1.ndof)
+        return held.held_by_any(mask)
+
+    fixed = {r.region for r in found if r.axis is not None}
+    classes: list[tuple[PermittivityLaw, list[str]]] = []
+    for r in found:
+        if r.region in fixed:
+            continue
+        for law, names in classes:
+            if law == r.law:
+                names.append(r.region)
+                break
+        else:
+            classes.append((r.law, [r.region]))
+    named = fixed | {name for _, names in classes for name in names}
+    rest = [name for name in model.mesh.volumes if name not in named]
+    masks = [dofs(names) for _, names in classes] + [dofs(rest)]
+    return dofs(sorted(fixed)) | (np.sum(masks, axis=0) > 1)
 
 
 def gradient_embedding(h1: ngs.FESpace, hcurl: ngs.FESpace) -> sp.csr_matrix:
@@ -875,6 +932,7 @@ def _stretched_projector(
         symmetry="complex_symmetric" if phases is None else "general",
         energy_weight=coefficient(built, _physical_eps(model)),
         gradient=gradient,
+        fixed=_dispersive_potentials(model, built, h1, h1_layout),
     )
 
 
@@ -922,6 +980,116 @@ def layer_energy(
         return np.array([values[inside].sum(), values.sum()])
 
     return energy
+
+
+def element_phase(
+    model: Model, op: DrivenOperator
+) -> Callable[[np.ndarray], np.ndarray]:
+    r"""``x`` to the two integrals of its phase per unknown, over the physical regions.
+
+    :math:`x \mapsto [\sum_e (h_e / p)^2 \int_e |\nabla x|^2,\ \int |x|^2]`, with
+    :math:`h_e` the longest edge of the element and :math:`p` the order, 2 at least
+    (order 1 still gives a mode of four elements per wavelength to 1 %): the root of
+    their ratio is :math:`q h / p`, with :math:`q` the wavenumber of a plane wave, or
+    :math:`\sqrt 2` times that of a surface wave :math:`e^{i q s - q |n|}`. At
+    :math:`\pi / 2` a wavelength holds four unknowns. Under ranks the integrals are
+    those of the rank's own elements.
+
+    An edge element of order 1 holds a gradient field as a constant, so its own slope
+    misses a surface wave. There the slope is the one between the means of neighbouring
+    elements of one region (`_mean_slope`).
+    """
+    built = op.built
+    cells = np.asarray(model.mesh.volume_elements)
+    corners = np.asarray(model.mesh.nodes)[cells[:, : model.mesh.dim + 1]]
+    edges = corners[:, :, None] - corners[:, None, :]
+    steps = edges / (built.scale * max(op.order, 2))
+    square = np.max(np.sum(steps**2, axis=-1), axis=(1, 2))
+    physical = np.ones(len(cells))
+    layer = layer_tetrahedra(model.mesh, model.pml)
+    if layer is not None:
+        physical[layer] = 0
+    counted = coefficient(built, physical)
+    weight = coefficient(built, physical * square)
+    gf = ngs.GridFunction(op.space)
+    # one evaluation of the gradient, the dearest part: a sum over its components
+    # would evaluate it once for each of them
+    density = weight * ngs.Norm(ngs.Grad(gf)) ** 2
+    size = counted * (gf * ngs.Conj(gf))
+    layout = op.layout or ONE_PROCESS
+
+    def per_element(
+        f: ngs.CoefficientFunction, degree: int = 2 * op.order
+    ) -> np.ndarray:
+        return ngs.Integrate(f, built.mesh, order=degree, element_wise=True).NumPy()
+
+    means = (
+        _mean_slope(model, op, physical * square)
+        if op.order == 1 and model.mesh.dim == 3
+        else None
+    )
+
+    def integrals(x: np.ndarray) -> np.ndarray:
+        gf.vec.FV().NumPy()[:] = x
+        layout.mark_state(gf.vec)
+        steep = (
+            # the squared gradient of a polynomial of degree p has degree 2p - 2
+            per_element(density, 2 * op.order - 2).real.sum()
+            if means is None
+            else means(np.stack([per_element(gf[i]) for i in range(3)], axis=-1))
+        )
+        return np.array([steep, per_element(size).real.sum()])
+
+    return integrals
+
+
+def _mean_slope(
+    model: Model, op: DrivenOperator, weight: np.ndarray
+) -> Callable[[np.ndarray], float]:
+    r"""The weighted integral of a field's squared slope, from its element integrals.
+
+    The argument holds :math:`\int_e x` per element of ``op``'s mesh, by component. The
+    squared slope of an element is the mean of
+    :math:`\tfrac43 |\bar x_e - \bar x_f|^2 / |c_e - c_f|^2` over its neighbours
+    :math:`f` of the same region, with :math:`\bar x` the mean and :math:`c` the
+    centroid. The direction to a neighbour holds a third of a slope's square on average,
+    which asks for a factor of 3; but the means of order 1 also carry the error of the
+    interpolation, as large as the slope itself, and plane waves interpolated on meshes
+    of boxes then read 1.5 times their slope at any size of element: 3 over 1.5 squared.
+    ``weight`` is per element of the model's mesh.
+    """
+    mesh, order = model.mesh, op.built.cell_order
+    cells = np.asarray(mesh.volume_elements)[order, :4]
+    points = np.asarray(mesh.nodes)[cells] / op.built.scale
+    centre = points.mean(axis=1)
+    volume = abs(np.linalg.det(points[:, 1:] - points[:, :1])) / 6
+    tags = np.asarray(mesh._topology.volume_tags)[order]  # noqa: SLF001
+    a, b = _across_faces(cells)
+    one_region = tags[a] == tags[b]
+    a, b = a[one_region], b[one_region]
+    gap = np.sum((centre[a] - centre[b]) ** 2, axis=1)
+    count = np.maximum(np.bincount(a, minlength=len(cells)), 1)
+    share = (4 / 3 * volume * weight[order] / count)[a]
+
+    def slope(integral: np.ndarray) -> float:
+        mean = integral / volume[:, None]
+        step = np.sum(abs(mean[a] - mean[b]) ** 2, axis=1) / gap
+        return float(np.sum(step * share))
+
+    return slope
+
+
+def _across_faces(cells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The tetrahedra ``(a, b)`` on the two sides of each inner face, both ways round.
+
+    ``cells`` holds the four node numbers of each tetrahedron, ``(n, 4)``.
+    """
+    faces = np.concatenate([np.delete(cells, i, axis=1) for i in range(4)])
+    faces = np.sort(faces, axis=1)
+    order = np.lexsort(faces.T)
+    same = (faces[order[1:]] == faces[order[:-1]]).all(axis=1)
+    one, other = order[:-1][same] % len(cells), order[1:][same] % len(cells)
+    return np.concatenate([one, other]), np.concatenate([other, one])
 
 
 def element_energy(
@@ -1311,6 +1479,8 @@ class DivFreeProjector:
             ``None`` to read the projection's own form.
         gradient: ``G`` as the caller built it, on one process (a Bloch
             phase's, `projector`), ``None`` for NGSolve's conversion here.
+        fixed: The DOFs of ``h1`` held at zero beside its Dirichlet ones
+            (`_dispersive_potentials`), ``None`` for none.
     """
 
     def __init__(
@@ -1327,6 +1497,7 @@ class DivFreeProjector:
         symmetry: Symmetry = "hermitian",
         energy_weight: ngs.CoefficientFunction | None = None,
         gradient: sp.csr_matrix | None = None,
+        fixed: np.ndarray | None = None,
     ) -> None:
         """Build ``G``, ``M0`` and factorize the H1 form."""
         dx = quadrature.dx(order)
@@ -1381,8 +1552,11 @@ class DivFreeProjector:
         laplace = ngs.BilinearForm(h1, symmetric=symmetric)
         laplace += (eps * ngs.grad(phi)) * ngs.grad(psi) * dx
         laplace += (_REGULARIZATION / diameter**2) * phi * psi * dx
+        free = h1.FreeDofs()
+        if fixed is not None:
+            free = ngs.BitArray((free_mask(free, h1.ndof) & ~fixed).tolist())
         self._laplace = _linalg.prepare(
-            Operator(laplace, h1.FreeDofs(), layout=h1_layout),
+            Operator(laplace, free, layout=h1_layout),
             symmetry=symmetry,
             kind="direct",
         )

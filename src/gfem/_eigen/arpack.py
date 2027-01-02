@@ -42,6 +42,8 @@ def shift_invert(
     nev: int,
     *,
     tol: float,
+    restarts: int | None = None,
+    static: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Up to ``nev`` eigenpairs ``(k, x)`` of ``T`` nearest ``op.shift``.
 
@@ -50,18 +52,24 @@ def shift_invert(
         project: The divergence-free projection, ``x -> x``.
         nev: How many pairs to ask ARPACK for.
         tol: ARPACK's relative tolerance on the shift-inverted eigenvalues.
+        restarts: The restart bound, in place of ``_SEED_RESTARTS``.
+        static: Whether static fields count as pairs; if not, they are left out at
+            twice the shift solves (`gfem._eigen.seed.SeedOperator.without_static`).
 
     Returns:
         Wavenumbers ``(m,)`` (per file unit, ``m <= nev``; may include
         pairs with ``Re k <= 0``) and eigenvectors ``(n, m)``.
 
     Raises:
-        SeedBoundReached: ARPACK stopped at ``_SEED_RESTARTS`` restarts; it
-            carries the pairs it converged.
+        SeedBoundReached: ARPACK stopped at its restart bound; it carries the
+            pairs it converged.
     """
     seed = seed_operator(op, project)
+    if not static:
+        seed = seed.without_static()
     nev, ncv = seed.dimensions(nev)
-    restarts = _seed._SEED_RESTARTS  # noqa: SLF001 - read now: tests patch it
+    if restarts is None:
+        restarts = _seed._SEED_RESTARTS  # noqa: SLF001 - read now: tests patch it
     operator = _Operator(seed.size, seed.apply)
     try:
         theta, vectors = spla.eigs(

@@ -383,6 +383,22 @@ class AntiBoundRootWarning(UserWarning):
     """
 
 
+class ModeCrowdWarning(UserWarning):
+    r"""Modes of a dispersive model crowd near the target: one may be missing.
+
+    The modes of a dispersive model accumulate at a pole of a law, and where its
+    permittivity is minus that of a neighbour,
+    :math:`\varepsilon_1 = -\varepsilon_2`, or its permeability is: there a surface
+    wave of any wavelength has the same frequency. The mesh decides which of them it
+    holds, so they change with it, and a resolved mode near the target may be missing
+    from the result. The warning says that a mode returned varies faster than the mesh
+    can follow, or that the search ended before it had looked everywhere. Move
+    ``Eigenmode.target`` away from the frequency the message names, or refine the mesh
+    at that surface.
+    Filter the warning with Python's `warnings` module.
+    """
+
+
 class LayerClearanceWarning(UserWarning):
     """A mode keeps a noticeable share of its energy in a perfectly matched layer.
 

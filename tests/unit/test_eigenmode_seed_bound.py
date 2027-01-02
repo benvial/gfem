@@ -21,7 +21,7 @@ import structured_meshes as sm
 from eigen_cases import line_mesh, steer_search, terminated_line
 
 import gfem
-from gfem._eigen import arpack, seed
+from gfem._eigen import arpack, search, seed
 from gfem._eigen.operator import EigenOperator
 
 BOUND = 5  # the patched restart bound
@@ -178,6 +178,7 @@ def test_a_crowded_law_seed_solve_stops_at_its_bound_and_names_the_term(
     plate, monkeypatch, seed_solves
 ):
     monkeypatch.setattr(seed, "_SEED_RESTARTS", BOUND)
+    monkeypatch.setattr(search, "STATIC_RESTARTS", BOUND)
     fill = gfem.Material(eps_r=CROWDED_LAW)
     model = crowded(plate).replace(materials={"host": fill, "core": fill})
     with pytest.raises(gfem.EigenmodeConvergenceError) as raised:
@@ -186,8 +187,11 @@ def test_a_crowded_law_seed_solve_stops_at_its_bound_and_names_the_term(
     assert f"did not converge in {BOUND} restarts" in message
     assert "Region 'host' holds about 15" in message
     assert "law.terms[0] (Lorentz, resonance 25 GHz)" in message
-    ((nev, ncv, applies),) = seed_solves
-    assert applies <= ncv + 1 + BOUND * (ncv - nev)
+    # beside a law the solve is made once more, without static fields: each of its
+    # applies is two shift solves
+    (nev, ncv, first), (_, _, second) = seed_solves
+    assert first <= ncv + 1 + BOUND * (ncv - nev)
+    assert second <= 2 * (ncv + 1 + BOUND * (ncv - nev))
 
 
 def test_a_constant_regions_overlap_names_no_law_term(plate, monkeypatch):

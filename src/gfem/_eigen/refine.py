@@ -104,7 +104,7 @@ def refine(
 
     ``reshift_first``: refactorize at ``k`` before the first correction
     step (the current shift is nearer another mode than this one), unless
-    the operator is nonpolynomial and the seed's backward error is above
+    the seed problem freezes a term and the seed's backward error is above
     `TRUSTED`.
 
     Returns the best pair seen (``converged`` False if it misses the
@@ -135,7 +135,7 @@ def refine(
             if error <= tolerance or step == max_iterations:
                 break
             stalled = len(history) >= 3 and history[-1] > 0.5 * history[-3]
-            rough = bool(op.nonpolynomial) and error > TRUSTED
+            rough = op.rough_seed and error > TRUSTED
             trusted = reshift_first and step == 0 and not rough
             slow = _misses(history, tolerance, max_iterations - step)
             if reshift and (trusted or (stalled and shifts < MAX_SHIFTS) or slow):

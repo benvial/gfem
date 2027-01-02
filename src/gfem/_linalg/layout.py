@@ -70,6 +70,10 @@ class DofLayout:
         """The state column of a load's summed values."""
         return load
 
+    def state_load(self, state: np.ndarray) -> np.ndarray:
+        """The load whose `exchange` is ``state``: the array itself on one process."""
+        return state
+
     def held_by_any(self, mask: np.ndarray) -> np.ndarray:
         """Per local DOF, whether some rank holding it set ``mask`` there."""
         return np.asarray(mask, dtype=bool)
@@ -146,6 +150,16 @@ class RankLayout(DofLayout):
     def norm(self, load: np.ndarray) -> float:
         """The 2-norm over owned DOFs of the exchanged load."""
         return _owned_norm(self.comm, self.exchange(load)[self.owners])
+
+    def state_load(self, state: np.ndarray) -> np.ndarray:
+        """The load whose `exchange` is ``state``: its owner's values, zero elsewhere.
+
+        Every holder of a shared DOF has its value in a state, and `exchange` sums the
+        holders' parts: the state itself would count once per holder.
+        """
+        out = np.array(state)
+        out[~np.asarray(self.owners)] = 0
+        return out
 
     def exchange(self, load: np.ndarray) -> np.ndarray:
         """The sum over a shared DOF's holders, on each of them: one neighbour exchange.

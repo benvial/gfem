@@ -15,6 +15,7 @@ holding a lossless Lorentz law) and the uniform-field line of
 
 import dataclasses
 import math
+import warnings
 
 import jax
 import jax.numpy as jnp
@@ -232,11 +233,12 @@ def damped(f0):
 
 
 def test_a_mode_where_the_energy_permittivity_is_not_positive_raises(core_box):
-    # the box's mode with a constant core of eps_inf is at 18.04 GHz
+    # the box's mode with a constant core of eps_inf is at 18.04 GHz; with the law the
+    # mode nearest f0 is at 17.97 GHz, where eps_W is -1.998
     f0 = 18.035e9
     with pytest.raises(
         ValueError,
-        match=r"mode 0 at .*energy permittivity.* = -1\.\d+ <= 0 in region 'core'.*"
+        match=r"mode 0 at .*energy permittivity.* = -2 <= 0 in region 'core'.*"
         r"Lorentz.*gfem\.Conductor",
     ):
         gfem.solve(cored(core_box, damped(f0)), gfem.Eigenmode(target=f0))
@@ -356,7 +358,11 @@ def layered_modes(tmp_path_factory):
 
 def test_interface_participation_skips_a_law_region_off_the_interface(layered_modes):
     solve, law = layered_modes
-    modes = solve(2.0, law)
+    # the target lies nearer the static fields, k = 0, than the second mode: they must
+    # not end the seed solve early, which would warn that a mode may be missing
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.ModeCrowdWarning)
+        modes = solve(2.0, law)
     measured = gfem.interface_participation(modes, "sub__cover", 3e-9, 10.0)
     assert float(measured.participation[0]) > 0
 

@@ -36,6 +36,7 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Any
 
 import numpy as np
+from scipy import optimize
 
 from gfem import _mpi
 from gfem._boundaries import Absorbing
@@ -87,6 +88,7 @@ __all__ = [
     "energy_eps",
     "energy_nu",
     "eps_at",
+    "eps_vanishes",
     "has_loss",
     "high_frequency_eps",
     "high_frequency_mu",
@@ -102,6 +104,7 @@ __all__ = [
     "refuse_mu_laws",
     "resonance_seeds",
     "static_eps",
+    "surface_crowd",
     "susceptibility",
     "susceptibility_taylor",
     "tensor_law_message",
@@ -1482,6 +1485,13 @@ def absorbing_surfaces(
 #: k0 Re sqrt(eps) h_max above which a law region is in its unresolved band:
 #: its wavelength is shorter than two of its longest edges.
 BAND = math.pi
+#: A permittivity this small against eps_inf is a zero of its law. A longitudinal mode
+#: lies on the zero to the tolerance of a mode; a surface plasmon has eps of order -1.
+_ZERO = 1e-4
+#: The factor about a frequency within which `surface_crowd` looks.
+_CROWD_RANGE = 4.0
+#: A change of Re eps between two of its frequencies above this is a pole's.
+_CROWD_JUMP = 20.0
 #: Each term's frequencies a message measures nearness by.
 _CORNERS: dict[type, tuple[str, ...]] = {
     Drude: ("plasma_frequency",),
@@ -1609,26 +1619,115 @@ def check_band(model: Model, frequency: float, what: str) -> None:
             )
 
 
-def _mean_eps(material: Any, omega: float) -> complex:
-    """The mean over the principal values of ``material``'s permittivity at ``omega``.
+def eps_vanishes(model: Model, omega: complex) -> bool:
+    r"""Whether a law's :math:`\varepsilon(\omega)` is zero at the complex ``omega``.
 
-    A law's value (eps_inf plus its susceptibility) or a number's.
+    To `_ZERO` of its :math:`\varepsilon_\infty`. Only there is a gradient field inside
+    the region a mode: a longitudinal one.
     """
-    eps_r = material.eps_r
-    if isinstance(eps_r, PermittivityLaw):
-        return complex(eps_r.eps_inf) + susceptibility(eps_r, omega)
-    if tensor_laws(material):
-        return complex(
-            np.mean(
-                [
-                    complex(e.eps_inf) + susceptibility(e, omega)
-                    if isinstance(e, PermittivityLaw)
-                    else float(e)
-                    for e in eps_r
-                ]
+    return any(
+        abs(lr.law.eps_inf + susceptibility(lr.law, omega)) <= _ZERO * lr.law.eps_inf
+        for lr in law_regions(model)
+    )
+
+
+def surface_crowd(
+    model: Model,
+    frequency: float,
+    *,
+    within: float = _CROWD_RANGE,
+    polarization: str | None = None,
+) -> str | None:
+    r"""Where surface waves crowd, the nearest such point to ``frequency`` (Hz).
+
+    At the surface between a law region and a neighbour, the modes accumulate where
+    :math:`\operatorname{Re}(\varepsilon_1(\omega) + \varepsilon_2(\omega)) = 0`, or
+    the same of :math:`\mu`: there a surface wave of any wavenumber has the same
+    frequency. Looked for within a factor of ``within`` of ``frequency``. Out-of-plane
+    fields have one of the two alone: ``"Hz"`` that of the permittivity, ``"Ez"`` that
+    of the permeability. The text names the two regions, the frequency and the law's
+    term; ``None`` without such a point.
+    """
+    found: list[tuple[float, str]] = []
+    if polarization != "Ez":
+        for lr in law_regions(model):
+            found += _sign_changes(model, frequency, lr, "eps_r", within)
+    if polarization != "Hz":
+        for mlr in mu_law_regions(model):
+            found += _sign_changes(model, frequency, mlr, "mu_r", within)
+    return min(found)[1] if found else None
+
+
+def _sign_changes(
+    model: Model,
+    frequency: float,
+    lr: LawRegion | MuLawRegion,
+    attribute: str,
+    within: float,
+) -> list[tuple[float, str]]:
+    """The points of `surface_crowd` about one law region: ``(distance, text)``.
+
+    ``attribute`` is the material's property the law stands for.
+    """
+    kind, symbol = {
+        "eps_r": ("permittivity", "eps"),
+        "mu_r": ("permeability", "mu"),
+    }[attribute]
+    cells = np.asarray(model.mesh.volume_elements)
+    own = np.unique(cells[lr.mask])
+    grid = frequency * np.geomspace(1 / within, within, 400)
+
+    def both(f: float, neighbour: Any) -> np.ndarray:
+        """The real parts of the law and of the neighbour."""
+        omega = _TWO_PI * f
+        return np.array([_law_value(lr.law, omega), _mean(neighbour, omega)]).real
+
+    def total(f: float, neighbour: Any) -> float:
+        return float(np.sum(both(f, neighbour)))
+
+    found = []
+    for name, material in model.materials.items():
+        if name == lr.region or not isinstance(material, Material):
+            continue
+        # one shared face at least
+        if len(np.intersect1d(own, cells[model.mesh.elements(name)])) < model.mesh.dim:
+            continue
+        neighbour = getattr(material, attribute)
+        pairs = np.array([both(f, neighbour) for f in grid])
+        if np.allclose(pairs[:, 0], pairs[:, 1], rtol=1e-12):
+            continue  # the same value on both sides is no surface
+        values = pairs.sum(axis=1)
+        for i in np.flatnonzero(values[:-1] * values[1:] < 0):
+            # a pole changes the sign too, through infinity
+            if abs(values[i] - values[i + 1]) > _CROWD_JUMP:
+                continue
+            at = float(optimize.brentq(total, grid[i], grid[i + 1], args=(neighbour,)))
+            value = f"Re {symbol} = {both(at, neighbour)[0]:.3g}"
+            text = (
+                f"at {hertz(at, 4)}, where the {kind} law of {lr.where} "
+                f"({nearest_term(lr.law, at)}) gives {value}, minus that of region "
+                f"{name!r}"
             )
-        )
-    return complex(np.mean(np.asarray(eps_r, dtype=float)))
+            found.append((abs(at - frequency), text))
+    return found
+
+
+def _law_value(law: PermittivityLaw | PermeabilityLaw, omega: complex) -> complex:
+    """A law's value at ``omega``: its high-frequency one plus its susceptibility."""
+    high = law.eps_inf if isinstance(law, PermittivityLaw) else law.mu_inf
+    return complex(high) + susceptibility(law, omega)
+
+
+def _mean(value: Any, omega: complex) -> complex:
+    """The mean over the principal values of a permittivity or permeability.
+
+    ``value`` is a law, taken at ``omega``, a number, or several of either.
+    """
+    if isinstance(value, PermittivityLaw | PermeabilityLaw):
+        return _law_value(value, omega)
+    if isinstance(value, tuple | list):
+        return complex(np.mean([_mean(v, omega) for v in value]))
+    return complex(np.mean(np.asarray(value, dtype=float)))
 
 
 def _check_mu_band(model: Model, frequency: float, what: str) -> None:
@@ -1649,7 +1748,7 @@ def _check_mu_band(model: Model, frequency: float, what: str) -> None:
         if h is None:
             continue
         mu = mu_at(lr.law, omega)
-        eps = _mean_eps(model.materials[lr.region], omega)
+        eps = _mean(model.materials[lr.region].eps_r, omega)
         index = eps * mu
         value = k0 * cmath.sqrt(index).real * h if cmath.isfinite(index) else math.inf
         if value > BAND:

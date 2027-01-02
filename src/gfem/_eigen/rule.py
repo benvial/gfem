@@ -135,6 +135,7 @@ from gfem._engine.eigen import (
     eigen_operator,
     eigen_ports,
     element_energy,
+    element_phase,
     floquet_eigen_ports,
     law_axis_scale,
     law_scale,
@@ -178,6 +179,7 @@ from gfem.errors import (
     LayerClearanceWarning,
     LinearSolverConvergenceError,
     LowFrequencyWarning,
+    ModeCrowdWarning,
     PortModeError,
     SolverUnavailableError,
     UnrequestedPortModeWarning,
@@ -212,6 +214,9 @@ _GAIN = 1e-6
 #: case below it converged in 47 shift solves or fewer, every hang had 70 or
 #: more.
 _CROWDED = 10.0
+#: The factor about a mode too short for the mesh within which a surface's
+#: accumulation point is named as the cause.
+_CROWD_NEAR = 1.5
 #: Cotangents on the members of a cluster that agree to this (relative to
 #: the largest) make an objective symmetric in the cluster to first order
 #: (a smooth symmetric function's cotangents differ by O(gap)).
@@ -624,7 +629,7 @@ class EigenmodeRule:
                     images=self._images,
                 )
                 outputs["share"] = share
-                self._warn_modes(found, built.scale)
+                self._warn_modes(model, found, built.scale)
                 self._warn_unmodelled(ports, ks, built.scale)
                 self._warn_crossed(eop.crossed, built.scale)
                 self._warn_unrequested(ports, share, loss, ks, built.scale)
@@ -852,16 +857,31 @@ class EigenmodeRule:
         By their layer and total energies (`layer_energy` of ``op``, summed
         across the ranks: `ModeSearch.layer_energy`). With wave port
         surfaces ``ports`` it drops the roots below a requested port mode's
-        cutoff that do not decay (`ModeSearch.below_cutoff`). Without a
-        layer or ports, `search` as it is.
+        cutoff that do not decay (`ModeSearch.below_cutoff`). With a
+        dispersive material it tells a mode the mesh cannot hold
+        (`ModeSearch.phase`) and a longitudinal one (`ModeSearch.eps_vanishes`).
+        Without any of them, `search` as it is.
         """
         search = self.search()
+        comm = self.comm
         if ports:
             search = dataclasses.replace(search, below_cutoff=_below_cutoff(ports))
+        if self._laws or self._mu_region is not None:
+            phase = element_phase(model, op)
+            per_file_unit = const.c / op.built.scale
+            search = dataclasses.replace(
+                search,
+                crowding=functools.partial(self._crowding, model),
+                phase=phase
+                if comm is None
+                else lambda x: _mpi.reduce_bcast(comm, phase(x)),
+                eps_vanishes=lambda k: dispersion.eps_vanishes(
+                    model, complex(k) * per_file_unit
+                ),
+            )
         energy = layer_energy(model, op)
         if energy is None:
             return search
-        comm = self.comm
         if comm is None:
             return dataclasses.replace(search, layer_energy=energy)
         return dataclasses.replace(
@@ -945,10 +965,54 @@ class EigenmodeRule:
                     "face); move the target or the wave vector."
                 )
 
-    def _warn_modes(self, found: FoundModes, scale: float) -> None:
-        """`_warn_gain` for the modes found, and `_warn_anti_bound`."""
+    def _warn_modes(self, model: Model, found: FoundModes, scale: float) -> None:
+        """Warn of the modes found with gain or crowded, and of those maybe missed."""
         self._warn_gain(found.ks, scale)
         self._warn_anti_bound(found.anti_bound, scale)
+        if found.crowd:
+            self._warn_crowd(model, found, scale)
+        elif not found.covered:
+            _mpi.warn(
+                self.comm,
+                f"Eigenmode: the search near {hertz(self.problem.target)} ended among "
+                "the many modes of a dispersive material before it had looked "
+                "everywhere: a mode nearer the target that decays faster than those "
+                "returned may be missing. Move Eigenmode.target, or ask for more "
+                "modes.",
+                ModeCrowdWarning,
+                stacklevel=3,
+            )
+
+    def _warn_crowd(self, model: Model, found: FoundModes, scale: float) -> None:
+        """Warn that modes of ``found`` are shorter waves than the mesh can hold."""
+        target = self.problem.target
+        hz = [found.ks[j].real * const.c / scale / (2 * math.pi) for j in found.crowd]
+        nearest = min(hz, key=lambda f: abs(f - target))
+        where = dispersion.surface_crowd(
+            model,
+            nearest,
+            within=_CROWD_NEAR,
+            polarization=self.problem.polarization,
+        )
+        point = (
+            f"Surface waves of every wavelength crowd {where}"
+            if where
+            else "Modes of a dispersive material crowd near a pole of its law, or "
+            "where its permittivity or permeability is minus that of a neighbour"
+        )
+        listed = ", ".join(map(str, found.crowd[:8])) + (
+            ", ..." if len(found.crowd) > 8 else ""
+        )
+        _mpi.warn(
+            self.comm,
+            f"Eigenmode: {len(found.crowd)} of the {len(found.modes)} modes "
+            f"returned near {hertz(target)} (mode {listed}) vary faster than the mesh "
+            f"can follow: another mesh gives others. {point}. A resolved mode near the "
+            "target may be missing. Move "
+            "Eigenmode.target away from the crowd, or refine the mesh at that surface.",
+            ModeCrowdWarning,
+            stacklevel=4,
+        )
 
     def _warn_unmodelled(
         self, ports: Sequence[EigenPort], ks: Sequence[complex], scale: float
@@ -1065,14 +1129,17 @@ class EigenmodeRule:
             crowding=self._crowding,
         )
 
-    def _crowding(self) -> str | None:
+    def _crowding(self, model: Model | None = None) -> str | None:
         """The seed-bound error's line on a region crowded with modes, or ``None``.
 
-        Names the lossy region with the largest modal overlap at the target
+        It names the lossy region with the largest modal overlap at the target
         (`_modal_overlap`) when it is `_CROWDED` or more, and for a law
-        region its term nearest the target: a diagnosis only.
+        region its term nearest the target. With a ``model`` of dispersive laws,
+        the surface where waves of every wavelength crowd nearest the target follows
+        (`dispersion.surface_crowd`). A diagnosis only.
         """
         target = self.problem.target
+        lines = []
         overlaps = {
             region: _modal_overlap(self._mesh, region, material, target)
             for region, material in self._materials.items()
@@ -1090,11 +1157,18 @@ class EigenmodeRule:
                     if has_law
                     else ""
                 )
-                return (
+                lines.append(
                     f"Region {region!r} holds about {overlaps[region]:.0f} modes "
                     f"within one linewidth of the target{term}."
                 )
-        return None
+        where = None
+        if model is not None:
+            where = dispersion.surface_crowd(
+                model, target, polarization=self.problem.polarization
+            )
+        if where:
+            lines.append(f"Surface waves of every wavelength crowd {where}.")
+        return " ".join(lines) or None
 
     def operator(
         self, op: DrivenOperator, sigma: float, *, ports: Sequence[EigenPort] = ()

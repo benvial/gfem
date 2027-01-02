@@ -30,6 +30,7 @@ class _Scripted:
     layout = ONE_PROCESS
     general = False
     nonpolynomial = ()
+    rough_seed = False
 
     def __init__(self, iterates, cuts):
         self.iterates = list(iterates)

@@ -2795,11 +2795,12 @@ class Eigenmode:
     eigen solver's first pass stops at its bound of 100 restarts. That happens
     where the modes near ``target`` are closer together than their linewidth:
     above a modal overlap of about 10 in a lossy region, "nearest" is
-    ill-defined, and the message names the region. Close to a lossless resonance
-    of a `gfem.PermittivityLaw` the modes crowd too, and a mode one step farther
-    can come back in place of a nearer one: ask for more modes and compare two
-    targets. A target or a mode in a law region's unresolved band, where its
-    wavelength is shorter than two of its longest edges, raises ValueError. A
+    ill-defined, and the message names the region. The modes of a
+    `gfem.PermittivityLaw` crowd without end near its resonances, and where it is
+    minus a neighbour across a surface: the mesh decides which of them it holds,
+    and `gfem.ModeCrowdWarning` names the modes and the point. A target or a
+    mode in a law region's unresolved band, where its wavelength is shorter than
+    two of its longest edges, raises ValueError. A
     ``target`` below the cutoff of a requested port mode raises
     `gfem.PortModeError` naming the port, the mode and the cutoff. An
     absorbing edge beside a `gfem.PermittivityLaw` in a port's

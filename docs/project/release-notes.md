@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Dispersive eigenmode solves no longer skip a mode.** `gfem.Eigenmode` with a dispersive material could silently return a farther mode, in every version so far. Where modes accumulate it now warns `gfem.ModeCrowdWarning` ({doc}`../recipes/dispersive-materials`).
 - **An eigenmode search no longer drops a mode of an exact pair.** With a target about 1e-9 beside a mode, `gfem.Eigenmode` could, rarely, return a farther mode instead, without a warning, in every version so far.
 - **An eigenmode search with its target on a mode keeps close modes.** `gfem.Eigenmode` could then, rarely, return a farther mode in place of one of two close ones, without a warning, in every version so far.
 - **Wave ports behind an absorbing layer keep their mode.** Where other modes overtook it across the band, a port could silently drive another one. It now follows its mode, or raises `gfem.PortModeError` where none resembles it (without `allow_evanescent`).

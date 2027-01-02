@@ -22,7 +22,9 @@ refactorizes the rest on its plan and wraps it again.
 The seed problem freezes each nonpolynomial factor at the shift ``sigma``
 to first order, ``θ_p(k) ≈ θ_p(sigma) + θ_p'(sigma) (k - sigma)``, which
 adds it to ``K`` and ``D`` (a term may ask for its value alone,
-``θ_p(sigma)``, into ``K``: `NonPolynomial.seed_order`). The seed's
+``θ_p(sigma)``, into ``K``: `NonPolynomial.seed_order`). A dispersive material's
+factor is not frozen: it is kept as a rational function (`gfem._eigen.rational`),
+because a material frozen at the target has other modes there. The seed's
 ``T(sigma)`` is then the true
 ``T(sigma)``, so the one prepared operator serves both the shift-invert
 Arnoldi of the seed and the refinement of its pairs. A seed can be far
@@ -53,13 +55,15 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Literal, Protocol
 
 import numpy as np
 import scipy.constants as const
 import scipy.linalg
 
+from gfem import _mpi
+from gfem._eigen.rational import Rational, fit
 from gfem._engine import terms
 from gfem._linalg import Handle, Operator, low_rank_update, refactorize_or_prepare
 from gfem._linalg.layout import ONE_PROCESS, DofLayout
@@ -73,6 +77,7 @@ __all__ = [
     "NonPolynomial",
     "Split",
     "split",
+    "with_rational",
 ]
 
 
@@ -167,6 +172,9 @@ class NonPolynomial:
         curl: Whether ``A`` is a curl form (a permeability law's
             ``1/μ(ω) - 1/μ_inf`` piece), which adds to the curl energy
             `EigenOperator.curl_ratio` counts.
+        material: Whether it is a dispersive material's.
+        rational: θ as a rational function around the target: the seed then
+            keeps it whole (`gfem._eigen.seed`). ``None``: the seed freezes it.
     """
 
     name: str
@@ -175,6 +183,8 @@ class NonPolynomial:
     derivative: Callable[[complex], complex]
     seed_order: Literal[0, 1] = 1
     curl: bool = False
+    material: bool = False
+    rational: Rational | None = None
 
     def linear(self, k: complex) -> tuple[complex, complex]:
         """``(c0, c1)`` with ``θ(z) ≈ c0 + c1 z`` to first order around ``k``."""
@@ -202,7 +212,37 @@ class NonPolynomial:
             lambda k: complex(d_theta(k * per_k)) * per_k,
             seed_order,
             piece.kind == "curl",
+            # of the volumes, only a material's factor is nonpolynomial
+            piece.kind in ("value", "gradient", "curl"),
         )
+
+
+def with_rational(
+    found: Sequence[NonPolynomial],
+    sigma: float,
+    *,
+    frozen: frozenset[str],
+    comm: Any = None,
+) -> tuple[NonPolynomial, ...]:
+    """The terms ``found``, with their rational forms around ``sigma``.
+
+    Only in a model with a dispersive material, where each term that has one gets it
+    but those named in ``frozen`` (a wave port's, whose low-rank part is frozen too).
+    Without such a material the terms are smooth enough to be frozen: they are
+    returned as they are. Every rank of ``comm`` gets the fits of rank 0: the poles
+    come from a singular value decomposition, whose round-off is each machine's own.
+    """
+    if not any(t.material for t in found):
+        return tuple(found)
+    fits = None
+    if _mpi.rank(comm) == 0:
+        fits = [None if t.name in frozen else fit(t.value, sigma) for t in found]
+    if comm is not None:
+        fits = comm.bcast(fits, root=0)
+    return tuple(
+        dataclasses.replace(t, rational=found_fit)
+        for t, found_fit in zip(found, fits or (), strict=True)
+    )
 
 
 class LowRankSource(Protocol):
@@ -538,6 +578,10 @@ class EigenOperator:
         y = matrix(x, transpose=True) if transpose and self.general else matrix(x)
         return np.where(self.free, y, 0)
 
+    def product(self, term: NonPolynomial, x: np.ndarray) -> np.ndarray:
+        """``A_p x`` of one nonpolynomial term, a load on the free rows."""
+        return self._matvec(term.matrix, x)
+
     def _parts(
         self, x: np.ndarray, *, transpose: bool = False
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[np.ndarray]]:
@@ -638,6 +682,28 @@ class EigenOperator:
     # --- the frozen seed -----------------------------------------------------------
 
     @property
+    def rational_terms(self) -> tuple[NonPolynomial, ...]:
+        """The nonpolynomial terms the seed problem keeps whole."""
+        return tuple(t for t in self.nonpolynomial if t.rational is not None)
+
+    @property
+    def rough_seed(self) -> bool:
+        """Whether the seed problem freezes a nonpolynomial term at the shift.
+
+        Its pairs are then as rough as the freeze, with a cluster of eigenvalues
+        behind them that are no modes.
+        """
+        return any(t.rational is None for t in self.nonpolynomial)
+
+    @property
+    def frozen(self) -> bool:
+        """Whether the seed problem is another one than ``T``: it freezes a term.
+
+        Its eigenpairs are then those of ``T`` at the shift only.
+        """
+        return self.rough_seed or bool(self.low_rank)
+
+    @property
     def seed_damped(self) -> bool:
         """Whether the seed problem has a damping term (``D`` or a frozen one)."""
         return (
@@ -647,7 +713,7 @@ class EigenOperator:
     def seed_damping(self, x: np.ndarray) -> np.ndarray:
         r"""The seed's damping on ``x``.
 
-        :math:`D` plus each :math:`\theta_p'(\sigma) A_p`.
+        :math:`D` plus each :math:`\theta_p'(\sigma) A_p` of a frozen term.
 
         And each low-rank :math:`U C'(\sigma) V^\mathsf{T}`; a term with
         ``seed_order`` 0 adds nothing. (The seed's :math:`K` adds
@@ -660,7 +726,7 @@ class EigenOperator:
         if self.damping is not None:
             d = self._matvec(self.damping, x)
         for t in self.nonpolynomial:
-            if t.seed_order:
+            if t.seed_order and t.rational is None:
                 d = d + t.derivative(s) * self._matvec(t.matrix, x)
         sloped = tuple(t for t in self.low_rank if t.seed_order)
         if sloped:

@@ -15,7 +15,15 @@ import pytest
 import gfem
 from gfem._eigen.reach import GapSet
 from gfem._eigen.refine import Refined
-from gfem._eigen.search import _ASIDES, ModeSearch, _in_span, _on_shift
+from gfem._eigen.search import (
+    _ASIDES,
+    _Q_FLOOR,
+    ModeSearch,
+    _in_span,
+    _Looked,
+    _on_shift,
+    _searched,
+)
 from gfem._eigen.seed import SeedBoundReached
 from gfem._linalg.layout import ONE_PROCESS
 
@@ -26,6 +34,8 @@ class _Stub:
 
     shift: complex
     nonpolynomial: tuple = ()
+    rational_terms: tuple = ()
+    rough_seed = frozen = False
     layout = ONE_PROCESS
     seed_damped = True
     general = False
@@ -249,6 +259,40 @@ def _stub_find():
     ritz = np.array([10.0, 13.0], dtype=complex)
     search = _search(1, refine, ritz, basis[:, :2])
     return search.find(_Stub(11.4), None, 11.4, guard=True, polish_isolated=False)
+
+
+@pytest.mark.parametrize("static", [True, False])
+@pytest.mark.parametrize("fastest", [math.inf, 0.02])
+def test_a_region_counts_as_searched_only_where_the_solves_have_looked(fastest, static):
+    # random solves at the target and at shifts above it, against points all over
+    # the region where a mode would be nearer the target than `r`
+    rng = np.random.default_rng(1)
+    verdicts = []
+    for _ in range(200):
+        r = rng.uniform(0.05, 1.2)
+        looked = []
+        for shift in (1.0, *rng.uniform(1, 2, rng.integers(0, 2))):
+            # the last pair lies this far from the shift, on either side
+            far = (rng.uniform(0.3, 1.5) * r + shift - 1) * rng.choice([-1, 1])
+            looked.append(_Looked.of(shift + np.array([far]), shift, static=static))
+        re = rng.uniform(max(1 - r, 1e-2), 1 + r, 2000)
+        im = rng.uniform(0, 1, 2000) * np.minimum(re / (2 * _Q_FLOOR), fastest)
+        z = re + 1j * im
+        rank = [abs(z - s.shift) ** (1 if static else 2) for s in looked]
+        if not static:
+            rank = [value / abs(z) for value in rank]
+        held = [v <= s.reach for v, s in zip(rank, looked, strict=True)]
+        # 1e-3: the function takes a reach as that much larger, at the most
+        near = [v <= s.reach * (1 + 1e-3) for v, s in zip(rank, looked, strict=True)]
+        verdict = _searched(looked, 1.0, r, fastest)
+        verdicts.append(verdict)
+        if verdict:
+            assert np.any(near, axis=0).all()
+        elif np.any(held, axis=0).all():
+            # the points may all miss a sliver that the edge has: more reach holds it
+            more = [dataclasses.replace(s, reach=1.1 * s.reach) for s in looked]
+            assert _searched(more, 1.0, r, fastest)
+    assert 20 < sum(verdicts) < 180  # both answers are tried
 
 
 def test_gap_set_holds_cut_modes_and_the_guard():

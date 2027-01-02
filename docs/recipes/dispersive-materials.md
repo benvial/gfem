@@ -253,11 +253,12 @@ How gfem itself is checked: {doc}`../verification`.
 - **Permeability.** {doc}`dispersive-permeability`: `mu_r` takes a permeability law, not this one.
 - **Measured n and k.** Fit them with {py:obj}`gfem.fit_permittivity`
   ({doc}`fit-measured-data`); outside the {term}`fitted range` a solve warns.
-- **Eigenmodes near a resonance.** Where a lossy region's {term}`modal overlap`
-  is above about 10 the first pass stops after 100 restarts and raises
-  `gfem.EigenmodeConvergenceError`
-  naming the region and term: move the target or use a `gfem.Driven` sweep.
-- **Crowded branches.** A solve can skip a nearer mode: ask for more.
+- **Eigenmodes near an accumulation point.** Modes crowd at a law's
+  resonance and where $\varepsilon_1 = -\varepsilon_2$ across a surface. Near
+  one the solve warns `gfem.ModeCrowdWarning`, or stops after 100 restarts with
+  `gfem.EigenmodeConvergenceError`, as it may where a lossy region's
+  {term}`modal overlap` exceeds 10. Move the target or use a
+  `gfem.Driven` sweep ({ref}`why <modes-of-a-dispersive-model>`).
 - **The skin depth** is tens of nanometres at optical frequencies.
 - **A law may fill a perfectly matched layer** ({doc}`perfectly-matched-layer`): its stretch stays tuned to the reference frequency, so a layer in index $n$ reflects $R_0^{\,nf/f_\text{ref}}$.
 

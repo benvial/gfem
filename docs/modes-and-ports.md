@@ -207,6 +207,27 @@ nearest `target`: find it from a `gfem.Driven` sweep. If the strip holds more
 modes than the search can list, `gfem.EigenmodeConvergenceError` says so; lower
 `n_modes` or move `target`.
 
+(modes-of-a-dispersive-model)=
+**Modes of a dispersive model.** With a permittivity or permeability law the
+solve returns the `n_modes` modes nearest `target`, each at the law's value at
+its own complex frequency. It looks for modes with a quality factor above about
+2; one that decays faster may be left out. The modes of a law accumulate at a pole of the law,
+where $\varepsilon \to \infty$ shrinks the wavelength without limit, and at a
+surface where
+
+$$
+\varepsilon_1(\omega) = -\varepsilon_2(\omega),
+$$
+
+where a surface wave of any wavelength has the same frequency (or the same of
+$\mu$, for a permeability law). Infinitely many modes lie near such a point, and
+the mesh decides which of them a solve can hold. When a mode found varies faster
+than the mesh can follow, or the search ends before it has looked everywhere,
+the solve warns `gfem.ModeCrowdWarning`: a mode that
+the mesh does resolve may then be missing. Move `target` away from the
+accumulation point, or refine the mesh at the surface if the surface wave is what
+you want; then check that the frequency stays put on a finer mesh.
+
 **Modes the ports do not absorb.** A wave port absorbs the modes it requests
 exactly, and any other field on its face only partly. For each port surface
 $s$, `EigenmodeResult.requested_power_share` gives the part of the surface's

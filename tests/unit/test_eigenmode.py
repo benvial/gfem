@@ -573,7 +573,7 @@ class _LinearStub:
     ``lam[0] / lam[1]`` per step.
     """
 
-    general = False
+    general = rough_seed = False
     nonpolynomial = ()
     layout = ONE_PROCESS
 

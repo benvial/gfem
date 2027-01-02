@@ -187,6 +187,7 @@ def test_a_polish_that_fails_keeps_the_unpolished_mode_and_marks_it():
     # the seed solve gives the two modes and refinement keeps them as they
     # are: the gap set misses the mixed mode's twin, as the cavity's does
     stub.nonpolynomial, stub.seed_damped = (), True  # no real snap
+    stub.rough_seed = stub.frozen = False
     options = gfem.SolverOptions()
     search = ModeSearch(
         n_modes=2,

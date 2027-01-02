@@ -148,7 +148,7 @@ class _Plan:
     @classmethod
     def of(cls, op: EigenOperator, seed: SeedOperator, PETSc) -> _Plan:
         """The plan of ``seed`` on ``op``'s layout."""
-        rows = _Rows(op.numbering, 2 if seed.damped else 1, seed.n)
+        rows = _Rows(op.numbering, seed.blocks, seed.n)
         if not rows.distributed:
             shape = [seed.size, seed.size]
             return cls(
@@ -232,10 +232,12 @@ def _check_read(eps, names: list[str]) -> None:
     )
 
 
-def _configure(eps, mat, prefix: str, *, nev: int, ncv: int, tol: float) -> None:
+def _configure(
+    eps, mat, prefix: str, *, nev: int, ncv: int, tol: float, restarts: int | None
+) -> None:
     """Set what gfem decides on ``eps``: Krylov-Schur on ``mat``, its prefix.
 
-    ``max_it`` is the seed's restart bound (`gfem._eigen.seed._SEED_RESTARTS`);
+    ``max_it`` is ``restarts``, or the seed's bound (`gfem._eigen.seed._SEED_RESTARTS`);
     ``eps_max_it`` overrides it, as ``setFromOptions`` runs after.
     """
     SLEPc = _petsc.require_slepc()
@@ -245,7 +247,9 @@ def _configure(eps, mat, prefix: str, *, nev: int, ncv: int, tol: float) -> None
     eps.setType(SLEPc.EPS.Type.KRYLOVSCHUR)
     eps.setWhichEigenpairs(SLEPc.EPS.Which.LARGEST_MAGNITUDE)
     eps.setDimensions(nev=nev, ncv=ncv)
-    eps.setTolerances(tol=tol, max_it=_seed._SEED_RESTARTS)  # noqa: SLF001
+    if restarts is None:
+        restarts = _seed._SEED_RESTARTS  # noqa: SLF001
+    eps.setTolerances(tol=tol, max_it=restarts)
 
 
 def _set_from_options(eps) -> None:
@@ -305,6 +309,8 @@ def shift_invert(
     nev: int,
     *,
     tol: float,
+    restarts: int | None = None,
+    static: bool = True,
     options: Mapping[str, PetscValue] | PetscOptions = (),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Up to ``nev`` eigenpairs ``(k, x)`` of ``T`` nearest ``op.shift``.
@@ -314,6 +320,9 @@ def shift_invert(
         project: The divergence-free projection, ``x -> x``.
         nev: How many pairs to ask SLEPc for.
         tol: SLEPc's relative tolerance on the shift-inverted eigenvalues.
+        restarts: The restart bound, in place of ``_SEED_RESTARTS``.
+        static: Whether static fields count as pairs; if not, they are left out at
+            twice the shift solves (`gfem._eigen.seed.SeedOperator.without_static`).
         options: ``SolverOptions.petsc_options``. Its ``eps_ncv`` sets the
             subspace size (at least ``nev + 1``); its other SLEPc options
             (`gfem.options.split_petsc_options`) reach the EPS, in PETSc's
@@ -335,6 +344,8 @@ def shift_invert(
     SLEPc = _petsc.require_slepc()
     PETSc = _petsc.require_petsc("eigen_solver")
     seed = seed_operator(op, project)
+    if not static:
+        seed = seed.without_static()
     nev, ncv, pairs = _dimensions(seed, nev, options)
 
     plan = _Plan.of(op, seed, PETSc)
@@ -358,7 +369,7 @@ def shift_invert(
             created.append(eps)
             mat.setUp()
             prefix = _petsc.next_prefix()
-            _configure(eps, mat, prefix, nev=nev, ncv=ncv, tol=tol)
+            _configure(eps, mat, prefix, nev=nev, ncv=ncv, tol=tol, restarts=restarts)
             eps.setStoppingTest(_stopping_test(shell, row))
             # SLEPc reads its viewer options (eps_view, eps_error_*, ...) at
             # the end of the solve: the options stay in the database across it

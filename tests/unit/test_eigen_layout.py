@@ -9,13 +9,17 @@ selection's span tests on ghosted columns must give the plain problem's
 results, as they will on ranks.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from gfem._eigen.adjoint import deflated_solve, polish
 from gfem._eigen.operator import EigenOperator, NonPolynomial
+from gfem._eigen.rational import Rational
 from gfem._eigen.refine import Refined, refine
 from gfem._eigen.search import _in_span, _orthonormal_multiples, _outside, _same
+from gfem._eigen.seed import seed_operator
 from gfem._linalg.layout import ONE_PROCESS, RankLayout
 
 N = 14
@@ -166,6 +170,38 @@ def test_the_operators_functionals_are_the_plain_ones_on_ghosted_columns():
     assert ghosted.backward_error(k, gx) == pytest.approx(
         plain.backward_error(k, x), rel=1e-12
     )
+
+
+def test_a_state_becomes_the_load_that_sums_to_it():
+    state = GHOSTED.state(_vector(12))
+    load = GHOSTED.state_load(state)
+    np.testing.assert_array_equal(GHOSTED.exchange(load), state)
+    assert ONE_PROCESS.state_load(state) is state
+
+
+def test_a_materials_unknowns_count_once_however_many_ranks_hold_them():
+    law = Rational(0.3 + 0j, 0.1 + 0j, (0.5j, 1.0 + 0.2j), (0.4j, 0.7 + 0j))
+    plain, ghosted = (
+        dataclasses.replace(
+            op,
+            nonpolynomial=tuple(
+                dataclasses.replace(t, value=law, rational=law)
+                for t in op.nonpolynomial
+            ),
+        )
+        for op in _pair()
+    )
+    one, many = (seed_operator(op, lambda x: x) for op in (plain, ghosted))
+    # [x; v; w_1; w_2], a material's unknowns on its own rows: every free one here
+    parts = [_vector(20), _vector(21), _vector(22)[1:], _vector(23)[1:]]
+    copies = [GHOSTED.state(p) for p in (parts[0], parts[1])]
+    copies += [GHOSTED.state(_vector(i))[GHOSTED.of != FIXED] for i in (22, 23)]
+    got = many.apply(np.concatenate(copies))
+    x, v, w1, w2 = np.split(one.apply(np.concatenate(parts)), [N, 2 * N, 3 * N - 1])
+    free = GHOSTED.of[GHOSTED.of != FIXED] - 1
+    expected = np.concatenate([GHOSTED.state(x), GHOSTED.state(v), w1[free], w2[free]])
+    # dense solves of 14 unknowns: round-off is far below 1e-12 of the largest entry
+    np.testing.assert_allclose(got, expected, atol=1e-12 * abs(expected).max())
 
 
 def test_the_norm_start_is_a_state_of_the_one_process_numbers():

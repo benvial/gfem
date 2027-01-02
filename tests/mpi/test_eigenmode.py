@@ -13,6 +13,7 @@ traced. `on_ranks` checks that every rank holds the same bits. Every solve needs
 the MPI PETSc stack (SLEPc), so the tests skip without it.
 """
 
+import warnings
 from pathlib import Path
 
 import eigen_cases
@@ -21,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import structured_meshes as sm
 from ranks import on_ranks
 
 import gfem
@@ -65,7 +67,37 @@ def _model(directory, case):
         resonator = cases.layered_resonator(directory)
         model = cases.dispersive_resonator(resonator, cases.EIGEN_LAWS["lorentz"])
         return model, gfem.Eigenmode(cases.RESONATOR_TARGET)
+    if case in METAL_BOXES:
+        plasma, target = METAL_BOXES[case]
+        model = _metal_box(directory, plasma, 0.01 if case == "lossy" else 0.0)
+        return model, gfem.Eigenmode(target, n_modes=3)
     raise ValueError(case)
+
+
+#: Half a box of a Drude metal: its plasma frequency and the target (Hz). "surface":
+#: modes with charge on the metal's surface. "low": a target nearer the metal's static
+#: fields than any mode, so the seed solve is made again from a higher shift, and modes
+#: that vary faster than the mesh can follow. "lossy": "surface" with a loss in the
+#: layer farthest from the metal, which a rank may have nothing of.
+METAL_BOXES = {"surface": (30e9, 28e9), "low": (40e9, 8e9), "lossy": (30e9, 28e9)}
+
+
+def _metal_box(directory, plasma, loss):
+    path = directory / "metal.msh"
+    layers = (("metal", 4.0), ("air", 2.0), ("lid", 2.0))
+    sm.write_msh22(path, sm.plate(10.0, 8.0, layers, (4, 3, 2)))
+    law = gfem.PermittivityLaw(
+        eps_inf=1.5, terms=[gfem.Drude(plasma_frequency=plasma, damping=0.3e9)]
+    )
+    return gfem.Model(
+        gfem.Mesh.from_gmsh(path, length_unit="mm"),
+        materials={
+            "metal": gfem.Material(eps_r=law),
+            "air": gfem.Material(),
+            "lid": gfem.Material(tan_delta=loss),
+        },
+        boundaries=[gfem.PEC(name) for name in ("bottom", "top", "side")],
+    )
 
 
 def _points(mesh, n=12, seed=5):
@@ -169,6 +201,31 @@ def test_a_dispersive_cover_has_one_process_modes(tmp_path):
         _modes, tmp_path, "dispersive", "direct", "auto", ranks=2, limit=LIMIT
     )
     _assert_same_modes(got, one)
+
+
+def _warns_of_a_crowd(directory, case, eigen_solver):
+    """Whether the solve warns. Only rank 0 shows it; a filter acts on every rank."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", gfem.ModeCrowdWarning)
+        try:
+            _modes(directory, case, "direct", eigen_solver)
+        except gfem.ModeCrowdWarning:
+            return True
+    return False
+
+
+@pytest.mark.parametrize("ranks", [2, 3])
+@pytest.mark.parametrize("case", list(METAL_BOXES))
+def test_a_box_half_of_metal_has_one_process_modes(tmp_path, case, ranks):
+    one = _one(tmp_path, case)
+    got, *_ = on_ranks(
+        _modes, tmp_path, case, "direct", "auto", ranks=ranks, limit=LIMIT
+    )
+    _assert_same_modes(got, one)
+    warned = on_ranks(
+        _warns_of_a_crowd, tmp_path, case, "auto", ranks=ranks, limit=LIMIT
+    )
+    assert warned == [case == "low"] * ranks
 
 
 @pytest.mark.parametrize("ranks", RANKS)
