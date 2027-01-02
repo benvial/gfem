@@ -165,6 +165,13 @@ _FLOOR = 10.0
 # Two candidates whose overlaps with the tracked mode differ by less than
 # this cannot be told apart.
 _AMBIGUOUS = 0.05
+# Two vectors are the same mode when the sine of their angle is below this.
+_SAME = 0.1
+# A candidate resembles the tracked mode from this overlap on.
+_KNOWN = 0.5
+# The shift beside a tracked mode sits off its estimated eigenvalue by this fraction of
+# it: the estimate can be the eigenvalue itself.
+_BESIDE = 1e-3
 # Relative distance of two propagation constants that are one degenerate mode.
 _DEGENERATE = 1e-8
 #: How to fix a degenerate requested mode, ending its error.
@@ -1361,6 +1368,18 @@ class _Candidates:
     share: np.ndarray | None = None
     #: The solve's shift-invert factor while a mode derivative may need it.
     factor: ShiftInvert | None = None
+    #: How many of the modes were read beside a tracked one (`_Greedy._added`). The
+    #: search itself found the others.
+    added: int = 0
+    #: The sweep has looked beside the modes of the frequency before it, and found
+    #: nothing new: it does not look there in every round.
+    revisited: bool = False
+
+
+def _is_new(x: np.ndarray, known: np.ndarray) -> bool:
+    """Whether ``x`` is another mode than all the columns of ``known`` (`_SAME`)."""
+    q, _ = np.linalg.qr(known)
+    return bool(np.linalg.norm(x - q @ (q.conj().T @ x)) > _SAME * np.linalg.norm(x))
 
 
 class _Scan(NamedTuple):
@@ -2175,6 +2194,10 @@ class _Greedy:
         would hold hundreds of MiB each on a large section).
         """
         new = j not in self.candidates
+        above = self.candidates.get(j + 1)
+        if above is not None and above.revisited and picks != self.pick.get(j):
+            # the modes that it was compared with have changed
+            self.candidates[j + 1] = dataclasses.replace(above, revisited=False)
         if self.dispersive_modes:
             self._derive(j, cand, picks)
             cand = dataclasses.replace(cand, factor=None)
@@ -2349,6 +2372,7 @@ class _Greedy:
         else:
             cand = self._solve(i)
         x_ref = self.reduced.lift(self.coords_at(i, k))
+        cand = self._completed(i, cand, [x_ref])
         p = int(np.argmax(_overlaps(self.space.mass, x_ref, cand.vecs)))
         return self._mode_derivative(i, cand, p, self._factor_of(i, cand))
 
@@ -2367,10 +2391,128 @@ class _Greedy:
             cand = self._solve(j, tracked)
         else:
             cand = self._solve(j)
+            cand = self._completed(j, cand, self._modes_at(ref))
+        self._check_gone(j, cand, ref, certain=certain)
+        self._keep(j, cand, self._closest(j, cand, ref, certain=certain))
+
+    def _check_gone(
+        self, j: int, cand: _Candidates, ref: int, *, certain: bool
+    ) -> None:
+        """Raise where a mode at ``ref`` has no candidate left at ``j``.
+
+        Raises:
+            PortModeError: ``cand`` has fewer modes than the ports ask for, or, on a
+                section that cuts a layer, no candidate resembles one of the modes.
+                A mode that may go below cutoff (`_opted`) goes by its rank then,
+                unless the search ended below the highest rank asked for.
+        """
         if len(cand.lam) < len(self.modes):
             # too few candidates for distinct modes
             raise self._evanescent_error(j, self._lost(cand, ref, certain=certain))
-        self._keep(j, cand, self._closest(j, cand, ref, certain=certain))
+        short = len(cand.lam) - cand.added < max(self.modes)
+        if self.space.section.layer is not None and (certain or short):
+            # the modes that are left may all be others
+            gone = [
+                k
+                for k, x in enumerate(self._modes_at(ref))
+                if (short or not self._opted(k))
+                and _overlaps(self.space.mass, x, cand.vecs).max() < _KNOWN
+            ]
+            if gone:
+                raise self._evanescent_error(
+                    j,
+                    gone,
+                    cause="a cutoff in the band, or too long a step from "
+                    f"{hertz(self.f[ref])} to tell it from the others",
+                )
+
+    def _modes_at(self, ref: int) -> list[np.ndarray]:
+        """Each mode's vector at grid index ``ref``."""
+        return [
+            self.reduced.lift(self.coords_at(ref, k)) for k in range(len(self.modes))
+        ]
+
+    def _holds(self, cand: _Candidates, refs: list[np.ndarray]) -> bool:
+        r"""Whether no mode missing in ``cand`` can matter to the modes of ``refs``.
+
+        Modes orthogonal in the mass product (nearly so with a loss or a layer) have
+        squared overlaps with a vector that add up to at most 1. So with a
+        candidate at the overlap :math:`c`, a mode that is not listed has at most
+        :math:`\sqrt{1 - c^2}`. It is neither the closest mode nor an ambiguous
+        second (`_closest`) where that is below :math:`c` by more than `_AMBIGUOUS`.
+        """
+        if not len(cand.lam):
+            return False
+        best = np.array([_overlaps(self.space.mass, x, cand.vecs).max() for x in refs])
+        return bool(np.all(best - _AMBIGUOUS > np.sqrt(np.maximum(1 - best**2, 0))))
+
+    def _completed(
+        self, j: int, cand: _Candidates, refs: list[np.ndarray]
+    ) -> _Candidates:
+        """``cand``, or a longer list at ``j`` where it may lack a mode of ``refs``.
+
+        On a section that cuts a layer, layer modes crowd the shift, and a list ends
+        soon after the highest rank asked for. Where others have overtaken the mode
+        that the port follows, it is not there: the pairs beside it are read and added
+        (`_added`).
+        """
+        if (
+            self.space.section.layer is None
+            or self.bent
+            or self.plasmon[j] is not None
+            or cand.revisited
+            or self._holds(cand, refs)
+        ):
+            return cand
+        return self._added(j, cand, refs)
+
+    def _added(self, j: int, cand: _Candidates, refs: list[np.ndarray]) -> _Candidates:
+        r"""``cand`` at ``j`` with the modes that lie beside those of ``refs``.
+
+        The pencil is complex symmetric, so the quotient
+        :math:`x^\mathsf{T}Ax/x^\mathsf{T}Bx` of a mode's vector at a neighbouring
+        frequency gives its eigenvalue here to second order in the change of the
+        vector. As many pairs are read there as a first scan reads. Without a new
+        mode among them the answer is ``cand`` itself.
+        """
+        a, b = pencil = self.space.pencil.at(self.k0[j])
+        want = min(max(6, 2 * max(self.modes) + 4), a.shape[0] - 2)
+        for x in refs:
+            if self._holds(cand, [x]):
+                continue
+            lam = complex((x @ (a @ x)) / (x @ (b @ x)))
+            if not _propagates(np.sqrt(-lam + 0j), self.k_max[j]):
+                continue  # a mode that is kept below cutoff goes by its rank
+            try:
+                factor = ShiftInvert.factor(a, b, lam.real - _BESIDE * abs(lam))
+                scan = self._scan(
+                    self.space, j, pencil=pencil, factor=factor, want=want
+                )
+            except RuntimeError:  # a singular matrix, to working precision, or ARPACK
+                continue
+            cand = self._joined(j, cand, scan)
+        return cand
+
+    def _joined(self, j: int, cand: _Candidates, scan: _Scan) -> _Candidates:
+        """``cand`` with the candidates of ``scan`` that it lacks, in rank order."""
+        new = [
+            i
+            for i in np.flatnonzero(scan.ok)
+            if not len(cand.lam) or _is_new(scan.vecs[:, i], cand.vecs)
+        ]
+        if not new:
+            return cand
+        share = np.zeros(len(cand.lam)) if cand.share is None else cand.share
+        lam = np.append(cand.lam, scan.lam[new])
+        order = self._ranked(lam, np.ones(len(lam), bool), self.shift[j], j)
+        return dataclasses.replace(
+            cand,
+            lam=lam[order],
+            vecs=np.column_stack([cand.vecs, scan.vecs[:, new]])[:, order],
+            residual=np.append(cand.residual, scan.res[new])[order],
+            share=np.append(share, scan.share[new])[order],
+            added=cand.added + len(new),
+        )
 
     def _lost(self, cand: _Candidates, ref: int, *, certain: bool) -> list[int]:
         """The modes left without a candidate when ``cand`` has too few.
@@ -2476,6 +2618,26 @@ class _Greedy:
 
     # --- reduced solves -----------------------------------------------------------
 
+    def _stands(self, i: int) -> bool:
+        """Whether the sample at ``i`` keeps its modes by those of its neighbour below.
+
+        If it does not, it is kept anew, with other modes or a longer list.
+        """
+        cand, refs = self.candidates[i], self._modes_at(i - 1)
+        full = self._completed(i, cand, refs)
+        self._check_gone(i, full, i - 1, certain=True)
+        if full is not cand:
+            # a new list of candidates: what was kept by position goes
+            self.candidates.pop(i)
+            self.derivatives.pop(i, None)
+        elif not self._holds(cand, refs):
+            full = self.candidates[i] = dataclasses.replace(cand, revisited=True)
+        picks = self._closest(i, full, i - 1, certain=True)
+        if i in self.candidates and picks == self.pick[i]:
+            return True
+        self._keep(i, full, picks)
+        return False
+
     def _tabulate(self) -> np.ndarray | None:
         """Walk up the grid, filling unsolved frequencies from the reduced model.
 
@@ -2496,12 +2658,8 @@ class _Greedy:
                 self.tolerance, _FLOOR * self.residual[:, nearest]
             )
             if self.solved[i]:
-                if i > 0 and passed[i - 1]:
-                    cand = self.candidates[i]
-                    picks = self._closest(i, cand, i - 1, certain=True)
-                    if picks != self.pick[i]:
-                        self._keep(i, cand, picks)
-                        return None
+                if i > 0 and passed[i - 1] and not self._stands(i):
+                    return None
                 for k in range(n_modes):
                     self.coords[k][i] = self.coords_at(i, k)
             else:
@@ -2762,7 +2920,9 @@ class _Greedy:
         fc = math.sqrt(kc2) / self.k0[hi] * self.f[hi]
         return min(max(fc, f_lo), f_hi)
 
-    def _evanescent_error(self, j: int, lost: list[int]) -> PortModeError:
+    def _evanescent_error(
+        self, j: int, lost: list[int], *, cause: str = "a cutoff in the band"
+    ) -> PortModeError:
         """Modes ``lost`` (indices into ``modes``) stop propagating at ``j``."""
         if len(lost) == 1:
             (k,) = lost
@@ -2770,7 +2930,7 @@ class _Greedy:
             return PortModeError(
                 f"{self._who(k)}: the tracked mode {self.modes[k]} stops "
                 f"propagating at {hertz(self.f[j])} inside the band "
-                f"{self._band()} (a cutoff in the band). {remedy}"
+                f"{self._band()} ({cause}). {remedy}"
             )
         *rest, last = (str(self.modes[k]) for k in lost)
         label = wave_port_label([self.ports[k] for k in lost], lone_surface=True)
@@ -2778,7 +2938,7 @@ class _Greedy:
         return PortModeError(
             f"{label}: the tracked modes {', '.join(rest)} and {last} stop "
             f"propagating at {hertz(self.f[j])} inside the band "
-            f"{self._band()} (a cutoff in the band). {remedy}"
+            f"{self._band()} ({cause}). {remedy}"
         )
 
     def _check_degenerate(self, first: _Candidates, k: int) -> None:
